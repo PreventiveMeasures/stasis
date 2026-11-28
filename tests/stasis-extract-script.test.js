@@ -367,7 +367,7 @@ test('stasis-extract.mjs refuses, where stasis takes them, a tar repeating an en
   const entries = entriesOf(APP)
   const cases = [
     [Buffer.concat([unended(entries), pack([entries[1]])]), 'its tar holds bin/run.sh twice, or as a file and a directory'],
-    [Buffer.concat([unended(entries.slice(0, 1)), extended('x', [['comment', 'hi'], ['path', 'bin/run.sh']]), pack(entries.slice(1))]), 'the pax record "comment" at byte'],
+    [Buffer.concat([unended(entries.slice(0, 1)), extended('x', [['comment', 'hi'], ['path', 'bin/run.sh']]), pack(entries.slice(1))]), 'unsupported pax record "comment" at byte'],
     [Buffer.concat([extended('g', [['comment', 'hi']]), pack(entries)]), 'the entry at byte 0 is of type "g"'],
   ]
   t.mock.method(console, 'warn', () => {})
@@ -388,7 +388,7 @@ test('stasis-extract.mjs refuses a tgz of another name, anything else under its 
     writeFileSync(join(tmp, name), tgz)
     const r = runScript(['-o', join(tmp, 'out'), join(tmp, name)])
     t.assert.equal(r.status, 1, name)
-    t.assert.ok(r.stderr.includes(`extract: ${join(tmp, name)} is a tgz, which is read as stasis.tgz or <name>.stasis.tgz alone`), r.stderr)
+    t.assert.ok(r.stderr.includes(`extract: ${join(tmp, name)}: a tgz must be named stasis.tgz or <name>.stasis.tgz`), r.stderr)
   }
   writeFileSync(join(tmp, 'br.stasis.tgz'), brotliCompressSync(JSON.stringify(APP)))
   const brotli = runScript(['-o', join(tmp, 'out'), join(tmp, 'br.stasis.tgz')])

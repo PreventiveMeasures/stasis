@@ -35,7 +35,7 @@ function notABundle(bundleAbs, read) {
 function readBundle(bundleAbs) {
   const raw = notABundle(bundleAbs, () => readFileSync(bundleAbs))
   if (/(?:^|\.)stasis\.tgz$/su.test(basename(bundleAbs))) return notABundle(bundleAbs, () => readTgz(raw))
-  assert(raw[0] !== 0x1f || raw[1] !== 0x8b, `extract: ${bundleAbs} is a tgz, which is read as stasis.tgz or <name>.stasis.tgz alone`)
+  assert(raw[0] !== 0x1f || raw[1] !== 0x8b, `extract: ${bundleAbs}: a tgz must be named stasis.tgz or <name>.stasis.tgz`)
   return notABundle(bundleAbs, () => {
     const { buffer, engine } = brotliDecompressSync(raw, { info: true })
     assert(engine.bytesWritten === raw.length, 'trailing bytes after the brotli stream')
@@ -72,21 +72,21 @@ function bucketFiles({ config, sources, modules = {}, formats = {}, executable =
 // UTF-8; no directory capture, nor content for a payload-free stat record.
 function readTgz(raw) {
   const files = new Map(untar(gunzip(raw)).filter(({ dir }) => !dir).map((entry) => [entry.name, entry]))
-  assert(files.has(LOCK_FILE), `it holds no ${LOCK_FILE} at its top`)
+  assert(files.has(LOCK_FILE), `no top-level ${LOCK_FILE}`)
   const lockfile = JSON.parse(utf8(files.get(LOCK_FILE).data))
   assert(lockfile.version === 0, `unsupported ${LOCK_FILE} version ${lockfile.version}`)
-  for (const [key, format] of Object.entries(lockfile.formats ?? {})) assert(format !== 'directory', `its ${LOCK_FILE} records '${key}' as a directory capture, which a .stasis.tgz can't carry`)
+  for (const [key, format] of Object.entries(lockfile.formats ?? {})) assert(format !== 'directory', `${LOCK_FILE}: a .stasis.tgz can't hold directory capture '${key}'`)
   const read = new Set([LOCK_FILE])
   const out = bucketFiles(lockfile).map(({ path, key, value, format, exec }) => {
     const entry = files.get(key)
-    assert(entry !== undefined, `${key}, which its ${LOCK_FILE} attests, is not in it`)
+    assert(entry !== undefined, `${key} is in ${LOCK_FILE} but missing`)
     read.add(key)
-    assert(`sha512-${createHash('sha512').update(entry.data).digest('base64')}` === value, `${key} does not match its ${LOCK_FILE}`)
-    assert(((entry.mode & 0o111) !== 0) === exec, `${key}'s execute bit is not the one its ${LOCK_FILE} attests`)
-    assert(!format?.startsWith('stat:'), `${key} is a payload-free '${format}' record, yet carries content`)
+    assert(`sha512-${createHash('sha512').update(entry.data).digest('base64')}` === value, `${key} does not match ${LOCK_FILE}`)
+    assert(((entry.mode & 0o111) !== 0) === exec, `${key}'s execute bit differs from ${LOCK_FILE}`)
+    assert(!format?.startsWith('stat:'), `${key}: a '${format}' record carries no content`)
     return [path, format?.endsWith(':base64') ? entry.data.toString('base64') : utf8(entry.data), format, exec]
   })
-  for (const name of files.keys()) assert(read.has(name), `${name} is in it, but not in its ${LOCK_FILE}`)
+  for (const name of files.keys()) assert(read.has(name), `${name} is not in ${LOCK_FILE}`)
   return out
 }
 
@@ -133,7 +133,7 @@ function paxPath(data, at) {
     const equals = record.indexOf('=')
     const key = record.slice(0, equals)
     assert(equals > 0 && !keys.has(key), `a pax record at byte ${at} has no key=value, or repeats one`)
-    assert(key === 'path' || PAX_IGNORED.has(key), `the pax record ${JSON.stringify(key)} at byte ${at} is not one this script reads`)
+    assert(key === 'path' || PAX_IGNORED.has(key), `unsupported pax record ${JSON.stringify(key)} at byte ${at}`)
     keys.set(key, record.slice(equals + 1))
     pos = end
   }
@@ -190,7 +190,7 @@ function untar(tar) {
       pax = { path: paxPath(data, at) }
     } else {
       const dir = type === '5'
-      assert(dir || type === '0' || type === '\0' || type === '7', `the entry at byte ${at} is of type ${JSON.stringify(type)}, which no ${LOCK_FILE} attests: a file or a directory alone`)
+      assert(dir || type === '0' || type === '\0' || type === '7', `the entry at byte ${at} is of type ${JSON.stringify(type)}, not a file or directory`)
       assert(longname === undefined || pax?.path === undefined, `both a long name and a pax path name the entry at byte ${at}`)
       assert(block[157] === 0 && (!dir || size === 0), `the ${dir ? 'directory' : 'file'} at byte ${at} has a link target or a size`)
       const name = cleanName(longname ?? pax?.path ?? storedName(block, gnu), dir, at)

@@ -33,14 +33,14 @@ export async function readBundle(source, { onFile, signal, format } = {}) {
   assert(format === undefined || BUNDLE_FORMATS.has(format), `readBundle: format must be br or tgz (got ${JSON.stringify(format)})`)
   // A tgz is told by the name it is read under, as the built-in readers tell one, else by `format`; never by its bytes.
   const path = typeof source === 'string' ? source : source instanceof URL ? fileURLToPath(source) : undefined
-  if (path !== undefined) assertFormatOf(path, format, `readBundle: format ${format}`)
+  if (path !== undefined) assertFormatOf(path, format, `readBundle: format=${format}`)
   const tgz = (format ?? (path === undefined ? 'br' : formatOf(path))) === 'tgz'
   let input = source
   if (path !== undefined) input = createReadStream(source)
   else if (source instanceof ArrayBuffer) input = [new Uint8Array(source)]
   else if (ArrayBuffer.isView(source)) input = [new Uint8Array(source.buffer, source.byteOffset, source.byteLength)]
   if (tgz) return untilAborted(readTgz(input, { onFile, signal }), signal)
-  return readBr(input, { onFile, signal }, path === undefined ? "the bundle is a tgz, which readBundle reads with format 'tgz' alone" : misnamedTgz(path))
+  return readBr(input, { onFile, signal }, path === undefined ? "readBundle: the bundle is a tgz; pass format: 'tgz'" : misnamedTgz(path))
 }
 
 async function readBr(input, { onFile, signal }, misnamed) {

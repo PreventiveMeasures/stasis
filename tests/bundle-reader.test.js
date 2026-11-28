@@ -611,14 +611,14 @@ test('readBundle tells a .stasis.tgz by its name or format alone, and takes an e
   // gzip's leading bytes are refused as a stasis.code.br's, however few the first chunk holds.
   for (const name of ['app.tgz', 'app.stasis.code.br', 'stasis.tgz.br']) {
     writeFileSync(join(tmp, name), buf)
-    await t.assert.rejects(readBundle(join(tmp, name)), { message: `${join(tmp, name)} is a tgz, which is read as stasis.tgz or <name>.stasis.tgz alone` })
+    await t.assert.rejects(readBundle(join(tmp, name)), { message: `${join(tmp, name)}: a tgz must be named stasis.tgz or <name>.stasis.tgz` })
   }
-  const nameless = { message: "the bundle is a tgz, which readBundle reads with format 'tgz' alone" }
+  const nameless = { message: "readBundle: the bundle is a tgz; pass format: 'tgz'" }
   for (const source of [buf, chunked(buf, 1)]) await t.assert.rejects(readBundle(source), nameless)
   await t.assert.rejects(readBundle(buf, { format: 'br', onFile() {} }), nameless)
-  await t.assert.rejects(readBundle(join(tmp, 'app.tgz'), { format: 'tgz' }), { name: 'RangeError', message: `readBundle: format tgz names a .stasis.tgz, stasis.tgz or <name>.stasis.tgz, not '${join(tmp, 'app.tgz')}'` })
+  await t.assert.rejects(readBundle(join(tmp, 'app.tgz'), { format: 'tgz' }), { name: 'RangeError', message: `readBundle: format=tgz, but '${join(tmp, 'app.tgz')}' isn't a .stasis.tgz` })
   writeFileSync(join(tmp, 'app.stasis.tgz'), buf)
-  await t.assert.rejects(readBundle(join(tmp, 'app.stasis.tgz'), { format: 'br' }), { name: 'RangeError', message: `readBundle: format br names a stasis.code.br, not '${join(tmp, 'app.stasis.tgz')}', a .stasis.tgz's name` })
+  await t.assert.rejects(readBundle(join(tmp, 'app.stasis.tgz'), { format: 'br' }), { name: 'RangeError', message: `readBundle: format=br, but '${join(tmp, 'app.stasis.tgz')}' is a .stasis.tgz` })
   await t.assert.rejects(readBundle(buf, { format: 'zip' }), { message: 'readBundle: format must be br or tgz (got "zip")' })
   await t.assert.rejects(readBundle(join(tmp, 'missing.stasis.tgz')), { code: 'ENOENT' })
 
