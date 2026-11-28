@@ -102,7 +102,7 @@ describe('a plugin build reads a .stasis.tgz bundle', { concurrency: 4 }, () => 
       writeFileSync(misnamed, tgzOfDir(join(here, 'fixtures', fixture)))
       const other = await build(bundler, tmp, { lock: 'none', bundle: 'load', bundleFile: misnamed })
       t.assert.notEqual(other.status, 0)
-      t.assert.match(other.stderr, new RegExp(`${RegExp.escape(misnamed)} is a tgz, which is read as stasis\\.tgz or <name>\\.stasis\\.tgz alone`, 'u'))
+      t.assert.match(other.stderr, new RegExp(`${RegExp.escape(misnamed)}: a tgz must be named stasis\\.tgz or <name>\\.stasis\\.tgz`, 'u'))
     }))
   }
 
@@ -121,7 +121,7 @@ describe('a plugin build reads a .stasis.tgz bundle', { concurrency: 4 }, () => 
 
     const written = await build('esbuild', tmp, { lock: 'none', bundle: 'add', bundleFile: join(tmp, 'stasis.tgz') })
     t.assert.notEqual(written.status, 0)
-    t.assert.match(written.stderr, /bundle=add writes .*stasis\.tgz, but a \.stasis\.tgz is read \(load or frozen\), never written/u)
+    t.assert.match(written.stderr, /stasis\.tgz: a \.stasis\.tgz is read-only \(bundle = load or frozen\)/u)
   }))
 
   // Metro's worker half: a worker process, whose load State comes of the env (and stasis.config.json) alone.
