@@ -1243,8 +1243,8 @@ attests (what `tar -czf` makes of what `stasis extract --lock=add` writes),
 named `stasis.tgz` or `<name>.stasis.tgz`. `stasis bundle` and `stasis
 github-bundle` write one with `--format=tgz` or an `--output` so named, and
 `stasis bundle` with the config's `format` too; `stasis add` adds to one.
-`stasis validate`, `run` (`--bundle=load` or `frozen`), `build`, `audit`,
-`diff` and `sbom` read it as the bundle of its files, with its lockfile beside
+`stasis validate`, `run` (`--bundle=load` or `frozen`), `build`, `extract`,
+`audit`, `diff` and `sbom` read it as the bundle of its files, with its lockfile beside
 it; a tgz under any other name (by gzip's leading bytes), and anything else
 under its name, is refused. It is refused, naming the path, unless it holds:
 
