@@ -1635,7 +1635,7 @@ test('stasis github-bundle stamps the repo `private: true` in the bundle and the
   const warn = t.mock.method(console, 'warn', () => {})
   const files = { 'package.json': json({ name: 'p', version: '1.0.0' }), 'pnpm-lock.yaml': lockfile('.'), 'src/a.js': 'module.exports = 1\n' }
   const NAME = 'ExodusOSS-example.aaaaaaa'
-  // Each build in a directory of its own, so no lockfile there holds the next.
+  // A directory each: a lockfile left there would hold the next build.
   const built = async (label, client) => {
     const cwd = join(tmp, label)
     await mkdir(cwd)
@@ -1646,15 +1646,15 @@ test('stasis github-bundle stamps the repo `private: true` in the bundle and the
   }
   const repo = { github: GITHUB, directory: '', commit: SHA }
   const stamped = { ...repo, private: true }
-  for (const [visibility, expected] of [['private', stamped], ['internal', stamped], [404, stamped], [{ private: true }, stamped], ['public', repo], [{ private: false }, repo]]) {
+  const cases = [['private', stamped], ['internal', stamped], [404, stamped], [{ private: true }, stamped], ['public', repo], [{ private: false }, repo]]
+  for (const [i, [visibility, expected]] of cases.entries()) {
     // eslint-disable-next-line no-await-in-loop -- one build at a time
-    t.assert.deepStrictEqual(await built(String(JSON.stringify(visibility)).replaceAll(/\W/gu, ''), fakeClient(files, { visibility: { [GITHUB]: visibility } })), { bundle: expected, lock: expected }, JSON.stringify(visibility))
+    t.assert.deepStrictEqual(await built(String(i), fakeClient(files, { visibility: { [GITHUB]: visibility } })), { bundle: expected, lock: expected }, JSON.stringify(visibility))
   }
-  // GitHub saying nothing of it (a rate limit) stamps nothing, and says so.
   const limited = fakeClient(files)
   limited.getRepo = async () => { throw new HttpError(403, 'GET /repos 403: rate limited') }
   t.assert.deepStrictEqual(await built('limited', limited), { bundle: repo, lock: repo })
-  t.assert.ok(warn.mock.calls.some(({ arguments: [text] }) => text === `${GITHUB}: GitHub doesn't say whether it is public, so it isn't stamped private`))
+  t.assert.ok(warn.mock.calls.some(({ arguments: [text] }) => text === `${GITHUB}: GitHub doesn't say whether it is public; not stamped private`))
 })
 
 test('stampPrivateRepos stamps the bundle\'s own repo and its GitHub repo dependencies\' that GitHub says aren\'t public, each asked once', async (t) => {
@@ -1684,7 +1684,11 @@ test('stampPrivateRepos stamps the bundle\'s own repo and its GitHub repo depend
   t.assert.deepStrictEqual(repoOf('lib/unknown'), { github: 'acme/unknown', directory: '', commit }, 'GitHub saying neither: not stamped')
   t.assert.equal(repoOf('lib/norepo'), undefined)
   t.assert.deepStrictEqual(client.calls.map(([, repo]) => repo).toSorted(), ['acme/app', 'acme/gone', 'acme/open', 'acme/secret', 'acme/unknown'], 'each asked once; a stamped one, or none, not asked')
-  t.assert.deepStrictEqual(warn.mock.calls.map(({ arguments: [text] }) => text), ["acme/unknown: GitHub doesn't say whether it is public, so it isn't stamped private"])
+  t.assert.deepStrictEqual(warn.mock.calls.map(({ arguments: [text] }) => text), ["acme/unknown: GitHub doesn't say whether it is public; not stamped private"])
+
+  const unnamed = new Bundle({ config: { scope: 'full' }, entries: new Set(['src/Main.sol']), modules: new Map([['.', modules.get('.')]]), repo: { directory: '' } })
+  await stampPrivateRepos(client, unnamed)
+  t.assert.deepStrictEqual({ ...unnamed.repo }, { directory: '' }, 'a repo naming no GitHub repository')
 })
 
 test('stasis github-bundle names its output after the repo and commit by default', async (t) => {

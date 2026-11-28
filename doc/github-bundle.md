@@ -356,24 +356,18 @@ the build is refused:
 owner-name.0123456.stasis.lock.json records the repo owner/name@<another commit>, and the build is of owner/name@0123456789abcdef0123456789abcdef01234567
 ```
 
-One recording none is still checked. A `private` stamp is not matched, as a
-build may not give one: the bundle and the lockfile written take it from the
-local lockfile. A `repo` in the repository's committed `stasis.lock.json` is
-ignored.
+One recording none is still checked. A `private` stamp is not matched; the
+bundle and the lockfile written take it from the local lockfile. A `repo` in
+the repository's committed `stasis.lock.json` is ignored.
 
 ## Private repositories
 
-Each GitHub repository the bundle records, its own and each GitHub repo
-dependency's (Foundry's `lib/` submodules), is asked of GitHub's API once,
-with `GITHUB_TOKEN` if set, and stamped `"private": true` in its
-[`repo`](file-formats.md#stasiscodebr) where GitHub says it isn't public: any
-`visibility` but `public` (`private`, `internal`), or 404, a repository gone or
-not shown to the token, which a public one always is. The lockfile written
-records the bundle's own stamped too. One GitHub doesn't say of (a rate limit,
-an error) is not stamped, with a warning, as a stamp is kept through every
-merge. [`stasis audit`](audit.md#osv-and-private-packages) never sends a
-stamped GitHub repo dependency to OSV. `stasis bundle --deptree` stamps its
-bundle alike.
+The bundle's own repo and each `lib/` submodule's are looked up on GitHub's
+API, with `GITHUB_TOKEN` if set, and stamped `"private": true` in their
+[`repo`](file-formats.md#stasiscodebr) unless GitHub shows them as `public`; a
+404 stamps too. The lockfile written takes the bundle's stamp. A lookup GitHub
+doesn't answer (a rate limit) stamps nothing and warns. `stasis bundle
+--deptree` stamps the same way.
 
 ## Prisma
 

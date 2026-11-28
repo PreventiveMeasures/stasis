@@ -2115,13 +2115,12 @@ async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, ou
   if (deptree) {
     // The disk read through the tree, what is fetched cached where setCacheDir says (the CLI's user cache directory).
     const [{ createClient }, { stampPrivateRepos }] = await Promise.all([import('@preventive/upstream/github.js'), import('../vfs-bundle/github.js')])
-    const reads = client ?? createClient({ token: env.GITHUB_TOKEN || null })
+    client ??= createClient({ token: env.GITHUB_TOKEN || null })
     const built = await withNpmToken(home, () => buildFromLockfile('bundleCommand', diskHost, {
-      cwd: resolve(cwd), lockfile, lazy: false, client: reads,
+      cwd: resolve(cwd), lockfile, lazy: false, client,
     }, { env, plan: { builds: plans, bundleExtra }, outputsAt, refuseInstalled: true, why: '--deptree lays out the dependencies from a lockfile' }))
     console.warn(unpackedSummary(built.stats))
-    // A repo GitHub says isn't public stamped `private: true`: its own, and its lib/ submodules'.
-    await stampPrivateRepos(reads, built.bundle)
+    await stampPrivateRepos(client, built.bundle)
     root = built.root
     // A lockfile of JS builds alone, as unionOfBuilds has one.
     union = { bundle: built.bundle, lockfile: kinds.every((kind) => kind === 'js') ? () => built.lockfile : undefined, accounts: built.accounts, accountsOf: built.accountsOf }

@@ -227,9 +227,8 @@ export async function suggestedRepoEntries(repo, resolution) {
   return tree.entries ?? defaultEntries('suggestedEntries', tree.host, tree.cwd, tree.packageManagers, resolution).entries
 }
 
-// Whether GitHub says `github` is public, by its repository's `visibility` (`private` where an older GitHub Enterprise
-// Server gives none): true where `public`; false where any other (`internal` too), or where it answers 404, gone or
-// unseen by this client, which a public one never is; undefined where it doesn't say (a rate limit, an error).
+// By `visibility`, else `private` (an older GitHub Enterprise Server). A 404 is not public: GitHub shows a public repo to
+// anyone. Undefined where GitHub doesn't answer.
 async function isPublicRepo(client, github) {
   let info
   try {
@@ -241,21 +240,20 @@ async function isPublicRepo(client, github) {
   return typeof info?.private === 'boolean' ? !info.private : undefined
 }
 
-// `bundle` with `private: true` stamped on each repo it records that GitHub says isn't public: its own and its GitHub
-// repo dependencies' (ecosystem `github`), whose names `stasis audit` would send to OSV. One GitHub doesn't say of is
-// stamped nothing, as a stamp is kept for good: a warning says so.
+// The bundle's repo and its GitHub repo dependencies'. One GitHub doesn't answer for is left unstamped: a stamp
+// outlives every merge.
 export async function stampPrivateRepos(client, bundle) {
-  const own = bundle.repo?.github
-  const deps = [...bundle.modules].filter(([dir, { ecosystem, repo }]) => dependencyEcosystem(dir, ecosystem) === 'github' && repo?.github !== undefined && repo.private !== true)
-  // Each repository once, by its first spelling, as GitHub takes a name in any case.
+  const deps = [...bundle.modules].filter(([dir, { ecosystem }]) => dependencyEcosystem(dir, ecosystem) === 'github')
   const names = new Map()
-  for (const name of [...own === undefined || bundle.repo.private === true ? [] : [own], ...deps.map(([, { repo }]) => repo.github)]) {
-    if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), name)
+  for (const repo of [bundle.repo, ...deps.map(([, record]) => record.repo)]) {
+    if (repo?.github !== undefined && repo.private !== true && !names.has(repo.github.toLowerCase())) names.set(repo.github.toLowerCase(), repo.github)
   }
   const answers = new Map(await Promise.all([...names].map(async ([key, name]) => [key, await isPublicRepo(client, name)])))
-  for (const [key, name] of names) if (answers.get(key) === undefined) console.warn(`${name}: GitHub doesn't say whether it is public, so it isn't stamped private`)
-  const isPrivate = (github) => answers.get(github.toLowerCase()) === false
-  if (own !== undefined && isPrivate(own)) bundle.repo = { ...bundle.repo, private: true }
-  for (const [dir, record] of deps) if (isPrivate(record.repo.github)) bundle.modules.set(dir, moduleInfo({ ...record, repo: Object.freeze({ ...record.repo, private: true }) }))
-  return bundle
+  for (const [key, name] of names) if (answers.get(key) === undefined) console.warn(`${name}: GitHub doesn't say whether it is public; not stamped private`)
+  const stamped = (repo) => (answers.get(repo?.github?.toLowerCase()) === false ? Object.freeze({ ...repo, private: true }) : repo)
+  bundle.repo = stamped(bundle.repo)
+  for (const [dir, record] of deps) {
+    const repo = stamped(record.repo)
+    if (repo !== record.repo) bundle.modules.set(dir, moduleInfo({ ...record, repo }))
+  }
 }
