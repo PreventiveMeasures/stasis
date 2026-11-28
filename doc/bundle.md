@@ -56,7 +56,8 @@ directory. `--output` is relative to the cwd; with `--output=-` the summary
 goes to stderr.
 
 A [`.stasis.tgz`](file-formats.md#stasistgz) holds the bundle's files and
-their lockfile; every command that reads a bundle accepts one. `--format=tgz`,
+their lockfile; every command that reads a bundle, and a bundler plugin's
+build, accepts one. `--format=tgz`,
 an `--output` named `stasis.tgz` or `<name>.stasis.tgz`, or the config's
 `format: "tgz"` (or a run's `EXODUS_STASIS_FORMAT=tgz`) writes one, and all
 that are given must agree. Without `--output` the bundle is the root's, in the
