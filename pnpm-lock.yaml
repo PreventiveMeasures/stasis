@@ -245,8 +245,8 @@ importers:
         specifier: ^1.4.1
         version: 1.4.1(@noble/hashes@2.4.0)
       '@preventive/deptree':
-        specifier: ^1.5.3
-        version: 1.5.3(@noble/hashes@2.4.0)(oxc-parser@0.152.0)
+        specifier: ^1.5.4
+        version: 1.5.4(@noble/hashes@2.4.0)(oxc-parser@0.152.0)
       '@preventive/lockfile':
         specifier: ^1.3.0
         version: 1.3.0(@noble/hashes@2.4.0)
@@ -254,8 +254,8 @@ importers:
         specifier: 1.0.0-alpha.8
         version: 1.0.0-alpha.8(esbuild@0.27.3)(flow-remove-types@2.322.0)(oxc-parser@0.152.0)
       '@preventive/upstream':
-        specifier: ^1.9.0
-        version: 1.9.0(@noble/hashes@2.4.0)
+        specifier: ^1.9.1
+        version: 1.9.1(@noble/hashes@2.4.0)
       '@preventive/vfs':
         specifier: ^1.1.0
         version: 1.1.0
@@ -912,8 +912,8 @@ packages:
       oxfmt:
         optional: true
 
-  '@preventive/deptree@1.5.3':
-    resolution: {integrity: sha512-9PBfczo8dk7uPmRiH4K6JFKcSjPm9i1dymV/fvrkMCxrXhTLfiqoTIktLAvfWLmTm+xY9bP4NrSNPaFPCn5AWQ==, tarball: https://registry.npmjs.org/@preventive/deptree/-/deptree-1.5.3.tgz}
+  '@preventive/deptree@1.5.4':
+    resolution: {integrity: sha512-99E24zDOpOrg6ODeq8HyghHj6itphIgVafhjQDQcT/smdJFg1v2hd/U38VZAr7t3uRLrc0zRw3EVOmM3M90idQ==, tarball: https://registry.npmjs.org/@preventive/deptree/-/deptree-1.5.4.tgz}
     engines: {node: '>=24.14.0'}
     hasBin: true
 
@@ -944,8 +944,8 @@ packages:
       oxc-parser:
         optional: true
 
-  '@preventive/upstream@1.9.0':
-    resolution: {integrity: sha512-ngbFIy/niKJJp8acOldCP0ZDRja5QUivOpk9ZCuth9ihAkUghb2Kmm8ABoj1wVlcz2OOO/QUs3K+xhfnajX2Ag==, tarball: https://registry.npmjs.org/@preventive/upstream/-/upstream-1.9.0.tgz}
+  '@preventive/upstream@1.9.1':
+    resolution: {integrity: sha512-MvosYMMTFJFgGrW+T43ayZV/sAwP6nHrBzvau8SKZESveijlFtUXNXJ32tiNaofHFPDHKAJ/fePvJszOWK1+WA==, tarball: https://registry.npmjs.org/@preventive/upstream/-/upstream-1.9.1.tgz}
     engines: {node: '>=24.14.0'}
     peerDependencies:
       semver: ^7.5.2
@@ -3446,7 +3446,7 @@ snapshots:
     transitivePeerDependencies:
       - '@noble/hashes'
 
-  '@preventive/deptree@1.5.3(@noble/hashes@2.4.0)(oxc-parser@0.152.0)':
+  '@preventive/deptree@1.5.4(@noble/hashes@2.4.0)(oxc-parser@0.152.0)':
     dependencies:
       '@chalker/queue': 1.0.1
       '@exodus/bytes': 1.16.0(@noble/hashes@2.4.0)
@@ -3454,7 +3454,7 @@ snapshots:
       '@preventive/compare': 1.2.14(@noble/hashes@2.4.0)(oxc-parser@0.152.0)
       '@preventive/diff': 1.1.1
       '@preventive/lockfile': 1.3.0(@noble/hashes@2.4.0)
-      '@preventive/upstream': 1.9.0(@noble/hashes@2.4.0)
+      '@preventive/upstream': 1.9.1(@noble/hashes@2.4.0)
       '@preventive/vfs': 1.1.0
     transitivePeerDependencies:
       - '@noble/hashes'
@@ -3478,7 +3478,7 @@ snapshots:
       flow-remove-types: 2.322.0
       oxc-parser: 0.152.0
 
-  '@preventive/upstream@1.9.0(@noble/hashes@2.4.0)':
+  '@preventive/upstream@1.9.1(@noble/hashes@2.4.0)':
     dependencies:
       '@preventive/archive': 1.4.1(@noble/hashes@2.4.0)
       '@preventive/lockfile': 1.3.0(@noble/hashes@2.4.0)

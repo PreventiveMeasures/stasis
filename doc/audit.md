@@ -96,7 +96,7 @@ stub). The ecosystem the artifact tags it with (see
 | `cargo` | crates vendored from a registry | OSV |
 | `composer` | Composer packages | OSV, and Packagist's advisories (with the FriendsOfPHP ones OSV lacks); a dev version (`dev-main`, `1.x-dev`) is listed as not audited |
 | `soldeer` | Soldeer packages | the advisories their GitHub repository publishes: for a git dependency the one its artifact records, else the one Soldeer's registry names |
-| `github` | GitHub repos (Foundry's `lib/`) | the advisories the repository publishes, and OSV's records of it as a GitHub Action, unless its repo is stamped private (see [OSV and private packages](#osv-and-private-packages)) |
+| `github` | GitHub repos (Foundry's `lib/`) | the advisories the repository publishes, and OSV's records of it as a GitHub Action, where github.com serves it to anyone and its repo isn't stamped private (see [OSV and private packages](#osv-and-private-packages)) |
 | `cargo-git`, `cargo-unknown` | crates vendored from git, or with no `.cargo-checksum.json` | nothing: listed as not audited, never sent to OSV |
 | `npm:directory` | npm packages installed from a directory (a `file:` one) | nothing: listed as not audited, its name never sent to a public database |
 
@@ -162,6 +162,11 @@ in any spelling and whether or not it carries code, stamps its `repo`
 `"private": true` (see `repo` in [file formats](file-formats.md)): then it is
 checked against its repository's advisories alone. No build writes the stamp.
 Other ecosystems send OSV package names, never a repository's.
+
+An unstamped one is first asked of github.com as `git ls-remote` asks it,
+with no credentials. Only one it serves to anyone goes to OSV; a private,
+internal or gone one is checked against its repository's advisories alone.
+A public answer is cached for a month.
 
 ## Repository advisories
 

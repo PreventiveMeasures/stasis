@@ -1309,12 +1309,17 @@ test('audit() lists only the installed versions a range covers, and drops ranges
 
 const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
 
+// github.com's answer of a repository it serves to anyone, which upstream asks before OSV is asked of it.
+const REFS = /^https:\/\/github\.com\/([^/]+\/[^/]+)\.git\/info\/refs\?service=git-upload-pack$/u
+const served = () => new Response('000eversion 2\n0000')
+
 // A fake @preventive/upstream/github.js client answering `listRepoAdvisories`, over repos neither
 // renamed nor transferred (getRepo).
 const githubClient = (listRepoAdvisories) => ({ listRepoAdvisories, getRepo: async ({ repo }) => ({ full_name: repo }) })
 
 // npm's, OSV's, Packagist's and Soldeer's answers for ECOSYSTEMS_BUNDLE: an advisory on the crate serde alone.
 const ecosystemsFetch = ({ url, opts }) => {
+  if (REFS.test(url)) return served()
   if (url === 'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk') return json({})
   // None, as PHP writes an empty array.
   if (url === 'https://packagist.org/api/security-advisories/') return json({ advisories: [] })
@@ -1688,6 +1693,7 @@ test('printAuditReport: npm\'s malware advisories told where --reason\'s consume
 
 test('audit() asks about a GitHub repo versioned by its .gitmodules branch `.` as the 0.0.0 every range covers', withFetch(
   ({ url, opts }) => {
+    if (REFS.test(url)) return served()
     if (url === 'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk') return json({})
     // OSV has no record of either as a GitHub Action.
     if (url === 'https://api.osv.dev/v1/querybatch') return json({ results: JSON.parse(opts.body).queries.map(() => ({})) })
@@ -1716,6 +1722,7 @@ test('audit() asks about a GitHub repo versioned by its .gitmodules branch `.` a
 
 test('audit() asks a GitHub repo its record stamps private of its repository alone, its name sent to OSV never', withFetch(
   ({ url, opts }) => {
+    if (REFS.test(url)) return served()
     if (url === 'https://api.osv.dev/v1/querybatch') return json({ results: JSON.parse(opts.body).queries.map(() => ({})) })
     throw new Error(`unexpected request: ${url}`)
   },
@@ -1764,8 +1771,29 @@ test('audit() asks a GitHub repo its record stamps private of its repository alo
   }
 ))
 
+test('audit() sends OSV no GitHub repo github.com doesn\'t serve to anyone, stamped or not', withFetch(
+  ({ url, opts }) => {
+    if (REFS.test(url)) return REFS.exec(url)[1] === 'acme/hidden' ? new Response('Repository not found.', { status: 401 }) : served()
+    if (url === 'https://api.osv.dev/v1/querybatch') return json({ results: JSON.parse(opts.body).queries.map(() => ({})) })
+    throw new Error(`unexpected request: ${url}`)
+  },
+  async (t, calls) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'stasis-audit-'))
+    try {
+      const lib = (name) => ({ name, version: '1.0.0', ecosystem: 'github', repo: { github: name, directory: '' }, files: { 'src/A.sol': '' } })
+      const sources = { '.': { name: 'top-pkg', version: '9.9.9', files: { 'src/entry.js': '' } }, 'lib/hidden': lib('acme/hidden'), 'lib/open': lib('acme/open') }
+      await audit([writeBundle(tmp, 'snapshot.br', { ...ECOSYSTEMS_BUNDLE, sources, modules: {} })], { github: githubClient(async () => []) })
+      const queries = calls.filter((call) => call.url === 'https://api.osv.dev/v1/querybatch').flatMap((call) => JSON.parse(call.opts.body).queries)
+      t.assert.deepStrictEqual(queries, [{ package: { name: 'acme/open', ecosystem: 'GitHub Actions' } }])
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  }
+))
+
 test('audit() takes a private stamp from any record of the repository, one carrying no code, of another ecosystem, or the bundle\'s own', withFetch(
   ({ url, opts }) => {
+    if (REFS.test(url)) return served()
     if (url === 'https://api.osv.dev/v1/querybatch') return json({ results: JSON.parse(opts.body).queries.map(() => ({})) })
     throw new Error(`unexpected request: ${url}`)
   },
