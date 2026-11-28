@@ -17,7 +17,7 @@ For Solidity, PHP, Bash, Rust and TEAL, see [Other languages](#other-languages).
 | - | - |
 | `--output` / `-o` | Where to write, see [Output](#output). `-` streams to stdout. |
 | `--add` | Merge the fresh build into the bundle already at `--output` instead of replacing it. Not with `--output=-`. |
-| `--format=(br\|tgz)` | Write a `stasis.code.br` (`br`) or a [`.stasis.tgz`](file-formats.md#stasistgz) (`tgz`). Default: `tgz` for an `--output` named `stasis.tgz` or `<name>.stasis.tgz`, else `br`. Refused if it disagrees with the `--output` name, or with `--brotli-quality` for a tgz. |
+| `--format=(br\|tgz)` | Write a `stasis.code.br` (`br`) or a [`.stasis.tgz`](file-formats.md#stasistgz) (`tgz`). Default: the config's `format` (or `EXODUS_STASIS_FORMAT`), else `tgz` for an `--output` named `stasis.tgz` or `<name>.stasis.tgz`, else the root's bundle's, else `br` (see [Output](#output)). Refused if it disagrees with the config's `format`, `EXODUS_STASIS_FORMAT` or the `--output` name, or with `--brotli-quality` for a tgz. |
 | `--deptree` | Lay out the dependencies from the lockfile, with nothing installed, see [Dependencies from the lockfile](#dependencies-from-the-lockfile---deptree). JS and Solidity. |
 | `--lockfile=path` | Also write a `stasis.lock.json` attesting every bundled file, see [Companion lockfile](#companion-lockfile---lockfile). |
 | `--lockfile-only` | Write only the lockfile, see [Companion lockfile](#companion-lockfile---lockfile). Not with `--output`, `--add`, `--format` or `--brotli-quality`. |
@@ -56,10 +56,13 @@ directory. `--output` is relative to the cwd; with `--output=-` the summary
 goes to stderr.
 
 A [`.stasis.tgz`](file-formats.md#stasistgz) holds the bundle's files and
-their lockfile; every command that reads a bundle accepts one. Without
-`--output` it is written as `stasis.tgz` where the `stasis.code.br` would go.
-It records no `reason` for `stasis audit --reason` and `--why`. `--add` merges
-into one as into a `stasis.code.br`.
+their lockfile; every command that reads a bundle accepts one. `--format=tgz`,
+an `--output` named `stasis.tgz` or `<name>.stasis.tgz`, or the config's
+`format: "tgz"` (or a run's `EXODUS_STASIS_FORMAT=tgz`) writes one, and all
+that are given must agree. Without `--output` the bundle is the root's, found
+as a run finds it ([discovery](file-formats.md#discovery)). It records no
+`reason` for `stasis audit --reason` and `--why`. `--add` merges into one as
+into a `stasis.code.br`.
 
 Under `--add`, a file both bundles carry with different content fails; with
 no bundle on disk, it is a plain write.
@@ -860,9 +863,12 @@ stasis add [--lockfile-only] path/to/(file|dir) ...
 
 `stasis add` adds the listed files to the project's bundle(s) as they are,
 with no dependency resolution. The bundles and resource allowlist come from
-`stasis.config.json`, which is required (`bundleFile`, `resourcesBundleFile`,
-`resources`, `brotliQuality`, all optional). What it adds, and what the
-bundles and lockfile already carry, are held to its
+`stasis.config.json`, which is required (`bundleFile`, `format`,
+`resourcesBundleFile`, `resources`, `brotliQuality`, all optional); without
+`bundleFile`, the bundle is found as a [run finds it](file-formats.md#discovery).
+A [`.stasis.tgz`](file-formats.md#stasistgz) bundle is read and written like a
+`stasis.code.br`. What it adds, and what the bundles and lockfile already
+carry, are held to its
 [allowed and disallowed paths and modules](file-formats.md#allowed-and-disallowed-paths-and-modules).
 
 A `stasis.lock.json` there is added to as the bundles are (`add`): a file it
@@ -872,7 +878,7 @@ bundles as the add leaves them. What they record of a dependency's
 [`integrity` and `patch`](file-formats.md#stasiscodebr) is checked against how
 it is installed and against each other, a split bundle's untouched half
 included. `stasis-core add` is the same without reading the package manager's
-install record.
+install record or a `.stasis.tgz`.
 
 A directory expands to every file under it, minus:
 
@@ -882,7 +888,8 @@ A directory expands to every file under it, minus:
   Apple prebuilt slice (`ios-arm64`, ...) directory below the named root
   (`stasis add src/examples` takes its files);
 - type declarations (`.d.ts`, `.d.mts`, `.d.cts`), `*.env` files, stasis's own
-  artifacts (`stasis.lock.json`, `*.stasis.lock.json`, `*stasis*.br`) and the
+  artifacts (`stasis.lock.json`, `*.stasis.lock.json`, `*stasis*.br`, `stasis.tgz`,
+  `*.stasis.tgz`) and the
   bundles this run writes to;
 - what a native walk leaves out: `*.md`, `*.log`, `*.map`, `*.flow` and
   `*.swiftdoc` files (and `*.bat` off Windows), `LICENSE`/`LICENCE`/

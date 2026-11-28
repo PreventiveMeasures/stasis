@@ -75,10 +75,12 @@ project root, see [discovery](file-formats.md#discovery).
 ## A .stasis.tgz
 
 `--bundle-file` (or the config's `bundleFile`) may name a
-[`.stasis.tgz`](file-formats.md#stasistgz) under `--bundle=load` or `frozen`;
-it is never written. Its files must be exactly those of its own
-`stasis.lock.json`, or the run fails before anything runs. `--lock` still means
-the project's lockfile. `stasis-core run` refuses a tgz.
+[`.stasis.tgz`](file-formats.md#stasistgz) under `--bundle=load` or `frozen`,
+and a `stasis.tgz` at the root is found as a `stasis.code.br` is (see
+[discovery](file-formats.md#discovery)); it is never written. Its files must be
+exactly those of its own `stasis.lock.json`, or the run fails before anything
+runs. `--lock` still means the project's lockfile. `stasis-core run` refuses a
+tgz.
 
 ```sh
 stasis run --bundle=load --bundle-file=app.stasis.tgz app.js                 # run from the tgz alone
