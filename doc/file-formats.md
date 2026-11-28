@@ -746,9 +746,9 @@ throws, as do `sources`, `serialize()` and `merge()`.
 
 ### Streaming reader (`@exodus/stasis/bundle-reader`)
 
-`readBundle` decompresses and parses a bundle chunk by chunk, where the
-built-in readers, which the stasis commands use, peak at several times its
-decompressed size.
+`readBundle` decompresses and parses a bundle, or a [`.stasis.tgz`](#stasistgz),
+chunk by chunk, where the built-in readers, which the stasis commands use, peak
+at several times its decompressed size.
 
 ```js
 import { readBundle } from '@exodus/stasis/bundle-reader'
@@ -760,11 +760,17 @@ const bundle = await readBundle('app.stasis.code.br')
 const meta = await readBundle('app.stasis.code.br', {
   onFile: async (file, contents, { signal, format }) => { /* ... */ },
 })
+
+// A .stasis.tgz, by its name, or as `format` says of bytes or chunks.
+const tgz = await readBundle(response.body, { format: 'tgz' })
 ```
 
 - `source`: a path or file `URL`, the compressed bytes (any `ArrayBuffer` or
   view), or an (async) iterable of compressed chunks such as a `Readable`.
   Bytes after the brotli stream are refused.
+- `format`: `br` (a `stasis.code.br`) or `tgz` (a `.stasis.tgz`). A path's comes
+  from its name, which `format` must agree with; bytes or chunks are `br`
+  unless it says `tgz`, and gzip's bytes read as `br` are refused.
 - `signal` aborts the read at once, queued `onFile` calls included; `onFile`
   gets it too.
 - Without `onFile`, it accepts exactly what `Bundle.parse` accepts.
@@ -781,6 +787,13 @@ const meta = await readBundle('app.stasis.code.br', {
   - a repeated JSON key that carries file contents
   - a v0 bundle with `modules`
   - a non-string content value, or a `files` array instead of an object
+- A tgz is gunzipped as it streams (each gzip member, then zeros alone; a tar
+  of at most 1 GiB). Without `onFile`, its tar is unpacked whole into
+  `Bundle.fromTar`'s `Bundle`, as the built-in readers do. With `onFile`, the
+  tar streams too: a file goes to `onFile` once the `stasis.lock.json` has
+  streamed by (files before it are held until then), and only if it has the
+  bytes and execute bit the lockfile attests. This mode refuses what the other
+  does, and also a tar that names an entry twice.
 
 ### Source-language bundles (Solidity / PHP / Bash / Rust / TEAL)
 
