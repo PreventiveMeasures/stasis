@@ -584,7 +584,8 @@ bundle: node_modules/dep/.npmrc is a file no bundle may carry
   never attested, never checked against a `package.json` or another artifact.
   A run fills it in where a record has none, and a merge (`stasis add`,
   `--add`, `bundle = add`) takes the side that records one, or the existing
-  bundle's whole where both do. `stasis audit` looks up advisories by it, else
+  bundle's whole where both do, with a `private` stamp either side gives the
+  same repository. `stasis audit` looks up advisories by it, else
   by the one the bundled `package.json` names.
 
   A build from disk also holds every npm package to the lockfile beside its
@@ -677,13 +678,15 @@ bundle: node_modules/dep/.npmrc is a file no bundle may carry
   | `github` | a GitHub `owner/name`: the owner 1–39 alphanumerics or single inner hyphens, the name 1–100 characters of `[A-Za-z0-9._-]`, not `.` or `..` |
   | `directory` | a string, the bundle root's repo-relative POSIX path, at most 1024 characters: `""` for the repository root, else `/`-separated segments of `[A-Za-z0-9._~@+-]`, none empty, `.` or `..` (safe unencoded in a GitHub URL). Missing means "unknown", never "the root" |
   | `commit` | a full lowercase git object id (a 40-hex SHA-1 or a 64-hex SHA-256) |
+  | `private` | `true`: the repository isn't public. No build writes it; `stasis audit` never sends a GitHub repo dependency stamped so to OSV (see [audit](audit.md#osv-and-private-packages)) |
 
   Unknown keys and invalid values are rejected on serialize and parse; a
   `Bundle` freezes the value and validates a new one assigned. It is **purely
   informational**: never attested, never written to the lockfile but by
   `stasis github-bundle`, and ignored by every verification. Adding to a bundle
   (`stasis add`, `stasis bundle --add`, `bundle = add`) keeps only the fields
-  both agree on, and none if `github` differs or the new build has none.
+  both agree on, and none if `github` differs or the new build has none; a
+  `private` stamp either side gives the same repository is kept.
 
   `stasis run` (and the bundler plugins), `stasis bundle` and `stasis add` fill
   it in from the nearest work tree root (a directory holding `.git`) at or above
