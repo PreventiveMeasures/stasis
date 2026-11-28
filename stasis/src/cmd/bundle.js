@@ -1880,9 +1880,14 @@ export async function buildBundle({ cwd = process.cwd(), env = process.env, ...g
 // Run `stasis bundle` (doc/bundle.md).
 export async function bundleCommand({ cwd = process.cwd(), output, format: asked, lockfile, lockfileOnly = false, brotliQuality, add = false, ...options } = {}) {
   if (add && output === '-') throw new Error('bundleCommand: --add cannot be combined with --output=-')
-  // The flags', before the build; then the root's too: its config's format, and which bundle is there.
-  bundleFormat('bundleCommand: ', { lockfileOnly, lockfile, output, add, brotliQuality, format: asked })
-  const formatAt = (root) => bundleFormat('bundleCommand: ', { format: asked, configured: readConfigFile('bundleCommand', root)?.format, output, brotliQuality, exists: lockfileOnly ? undefined : (name) => existsSync(join(root, name)) })
+  // A run's EXODUS_STASIS_FORMAT, as the build's State reads it: stasis.config.json's format, where set, agrees with it.
+  const fromEnv = { configured: (options.env ?? process.env).EXODUS_STASIS_FORMAT || undefined, configuredBy: 'EXODUS_STASIS_FORMAT' }
+  // The flags' and env's, before the build; then the root's too: its config's format, and which bundle is there.
+  bundleFormat('bundleCommand: ', { lockfileOnly, lockfile, output, add, brotliQuality, format: asked, ...fromEnv })
+  const formatAt = (root) => {
+    const configured = readConfigFile('bundleCommand', root)?.format
+    return bundleFormat('bundleCommand: ', { format: asked, ...(configured === undefined ? fromEnv : { configured }), output, brotliQuality, exists: lockfileOnly ? undefined : (name) => existsSync(join(root, name)) })
+  }
   const built = await buildOfCommand({ ...options, cwd, output, formatAt, lockfile, lockfileOnly, add })
   const { root } = built
   const format = formatAt(root)

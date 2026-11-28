@@ -41,12 +41,13 @@ export function summarize(count, modules, from, { held, dest, added, locked }) {
   else if (locked !== undefined) said('Locked', locked)
 }
 
-// The format a bundle is written in: `format` (--format, br or tgz), else `configured` (stasis.config.json's format), else
-// its `output`'s name's (a .stasis.tgz's tgz), else that of the bundle `exists(name)` finds at the root, where given
-// (defaultBundleName's), else br. Refused, its message `prefix`ed, where any two disagree, a tgz is to be compressed
-// with brotli, or --lockfile-only (`lockfileOnly`) is given with an option of the bundle's or an empty --lockfile (a
-// lockfile left out is named by the command); `brotliQuality` counts as given, parsed or not.
-export function bundleFormat(prefix, { lockfileOnly, lockfile, output, add = false, brotliQuality, format, configured, exists }) {
+// The format a bundle is written in: `format` (--format, br or tgz), else `configured` (stasis.config.json's format, or
+// whichever `configuredBy` names), else its `output`'s name's (a .stasis.tgz's tgz), else that of the bundle
+// `exists(name)` finds at the root, where given (defaultBundleName's), else br. Refused, its message `prefix`ed, where
+// any two disagree, a tgz is to be compressed with brotli, or --lockfile-only (`lockfileOnly`) is given with an option
+// of the bundle's or an empty --lockfile (a lockfile left out is named by the command); `brotliQuality` counts as
+// given, parsed or not.
+export function bundleFormat(prefix, { lockfileOnly, lockfile, output, add = false, brotliQuality, format, configured, configuredBy = `${CONFIG_FILE}'s format`, exists }) {
   const refusal = lockfileOnly && [
     [lockfile === '', "--lockfile can't be empty: give a path, or leave it out for the default name"],
     [output !== undefined, "--lockfile-only can't be combined with --output (no bundle is written)"],
@@ -55,12 +56,12 @@ export function bundleFormat(prefix, { lockfileOnly, lockfile, output, add = fal
     [format !== undefined, "--lockfile-only can't be combined with --format (no bundle is written)"],
   ].find(([refused]) => refused)
   if (refusal) throw new Error(`${prefix}${refusal[1]}`)
-  for (const [value, what] of [[format, '--format'], [configured, `${CONFIG_FILE}'s format`]]) {
+  for (const [value, what] of [[format, '--format'], [configured, configuredBy]]) {
     if (value !== undefined && !BUNDLE_FORMATS.has(value)) throw new Error(`${prefix}${what} must be br or tgz (got '${value}')`)
   }
-  if (format !== undefined && configured !== undefined && format !== configured) throw new Error(`${prefix}--format=${format}, but ${CONFIG_FILE} sets format=${configured}`)
+  if (format !== undefined && configured !== undefined && format !== configured) throw new Error(`${prefix}--format=${format}, but ${configuredBy} is ${configured}`)
   const asked = format ?? configured
-  const what = format !== undefined ? `--format=${format}` : `${CONFIG_FILE}: format=${configured}`
+  const what = format !== undefined ? `--format=${format}` : `${configuredBy} is ${configured}`
   const named = output === undefined || output === '-' ? undefined : formatOf(output)
   if (asked === 'tgz' && named === 'br') throw new Error(`${prefix}${what}, but --output=${output} isn't a .stasis.tgz`)
   if (asked === 'br' && named === 'tgz') throw new Error(`${prefix}${what}, but --output=${output} is a .stasis.tgz`)

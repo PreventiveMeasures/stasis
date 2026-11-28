@@ -83,9 +83,9 @@ test('bundleFormat: stasis.config.json\'s format where no --format is given, els
     bundleFormat('', { output: 'x.br', exists: there('stasis.tgz') }), bundleFormat('', { configured: 'br', exists: there('stasis.tgz') }),
   ], ['tgz', 'tgz', 'br', 'tgz', 'br', 'br', 'br', 'br'])
   const refused = (options, message) => t.assert.throws(() => bundleFormat('p: ', options), { message: `p: ${message}` })
-  refused({ format: 'br', configured: 'tgz' }, '--format=br, but stasis.config.json sets format=tgz')
-  refused({ configured: 'tgz', output: 'app.br' }, "stasis.config.json: format=tgz, but --output=app.br isn't a .stasis.tgz")
-  refused({ configured: 'br', output: 'app.stasis.tgz' }, 'stasis.config.json: format=br, but --output=app.stasis.tgz is a .stasis.tgz')
+  refused({ format: 'br', configured: 'tgz' }, "--format=br, but stasis.config.json's format is tgz")
+  refused({ configured: 'tgz', output: 'app.br' }, "stasis.config.json's format is tgz, but --output=app.br isn't a .stasis.tgz")
+  refused({ configured: 'br', output: 'app.stasis.tgz' }, "stasis.config.json's format is br, but --output=app.stasis.tgz is a .stasis.tgz")
   refused({ configured: 'zip' }, "stasis.config.json's format must be br or tgz (got 'zip')")
   t.assert.throws(() => bundleFormat('', { exists: there('stasis.code.br', 'stasis.tgz') }), /both stasis\.code\.br and stasis\.tgz exist/u)
 })
@@ -96,7 +96,7 @@ test('stasis bundle writes the root\'s bundle as stasis.config.json\'s format sa
   writeFileSync(join(cwd, 'stasis.config.json'), JSON.stringify({ format: 'tgz' }))
   await bundleCommand({ cwd, entries: ['src/a.js'] })
   t.assert.deepStrictEqual([existsSync(join(cwd, 'stasis.tgz')), existsSync(join(cwd, 'stasis.code.br'))], [true, false])
-  await t.assert.rejects(bundleCommand({ cwd, entries: ['src/a.js'], format: 'br' }), { message: 'bundleCommand: --format=br, but stasis.config.json sets format=tgz' })
+  await t.assert.rejects(bundleCommand({ cwd, entries: ['src/a.js'], format: 'br' }), { message: "bundleCommand: --format=br, but stasis.config.json's format is tgz" })
   // No format: the stasis.tgz there, added to.
   writeFileSync(join(cwd, 'stasis.config.json'), JSON.stringify({}))
   await bundleCommand({ cwd, entries: ['src/b.js'], add: true })
@@ -107,6 +107,18 @@ test('stasis bundle writes the root\'s bundle as stasis.config.json\'s format sa
   writeFileSync(join(cwd, 'stasis.config.json'), JSON.stringify({ bundleFile: 'run.stasis.tgz' }))
   await bundleCommand({ cwd, entries: ['src/a.js'], output: 'other.stasis.code.br' })
   t.assert.ok(existsSync(join(cwd, 'other.stasis.code.br')))
+}))
+
+test('stasis bundle writes the bundle EXODUS_STASIS_FORMAT names, as a run reads it, where stasis.config.json names none; refused where it, the config or --format disagree', withTmp(async (t, tmp) => {
+  t.mock.method(console, 'warn', () => {})
+  const cwd = project(tmp)
+  const tgzEnv = { ...env, EXODUS_STASIS_FORMAT: 'tgz' }
+  await bundleCommand({ cwd, entries: ['src/a.js'], env: tgzEnv })
+  t.assert.deepStrictEqual([existsSync(join(cwd, 'stasis.tgz')), existsSync(join(cwd, 'stasis.code.br'))], [true, false])
+  await t.assert.rejects(bundleCommand({ cwd, entries: ['src/a.js'], env: tgzEnv, format: 'br' }), { message: 'bundleCommand: --format=br, but EXODUS_STASIS_FORMAT is tgz' })
+  await t.assert.rejects(bundleCommand({ cwd, entries: ['src/a.js'], env: tgzEnv, output: 'app.br' }), { message: "bundleCommand: EXODUS_STASIS_FORMAT is tgz, but --output=app.br isn't a .stasis.tgz" })
+  writeFileSync(join(cwd, 'stasis.config.json'), JSON.stringify({ format: 'br' }))
+  await t.assert.rejects(bundleCommand({ cwd, entries: ['src/a.js'], env: tgzEnv }), { message: 'Flags/env can not override stasis.config.json' })
 }))
 
 test('stasis bundle with stasis.config.json\'s format: tgz rebuilds against the lockfile there, held to it (lock = frozen)', withTmp(async (t, tmp) => {
