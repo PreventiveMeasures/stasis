@@ -1885,8 +1885,9 @@ export async function bundleCommand({ cwd = process.cwd(), output, format: asked
   // The flags' and env's, before the build; then the root's too: its config's format, and which bundle is there.
   bundleFormat('bundleCommand: ', { lockfileOnly, lockfile, output, add, brotliQuality, format: asked, ...fromEnv })
   const formatAt = (root) => {
-    const configured = readConfigFile('bundleCommand', root)?.format
-    return bundleFormat('bundleCommand: ', { format: asked, ...(configured === undefined ? fromEnv : { configured }), output, brotliQuality, exists: lockfileOnly ? undefined : (name) => existsSync(join(root, name)) })
+    const { format: configured, bundleFile } = readConfigFile('bundleCommand', root) ?? {}
+    const found = lockfileOnly ? {} : { bundleFile, exists: (name) => existsSync(join(root, name)) }
+    return bundleFormat('bundleCommand: ', { format: asked, ...(configured === undefined ? fromEnv : { configured }), output, brotliQuality, ...found })
   }
   const built = await buildOfCommand({ ...options, cwd, output, formatAt, lockfile, lockfileOnly, add })
   const { root } = built

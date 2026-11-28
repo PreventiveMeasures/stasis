@@ -75,7 +75,7 @@ test('stasis bundle --format: to stdout, refused as a usage error where it confl
   t.assert.equal(readFileSync(join(cwd, 'src', 'a.js'), 'utf8'), "console.log('a')\n")
 }))
 
-test('bundleFormat: stasis.config.json\'s format where no --format is given, else the bundle at the root; each held to the other and to the --output', (t) => {
+test('bundleFormat: stasis.config.json\'s format where no --format is given, else its bundleFile\'s, else the bundle at the root; each held to the other and to the --output', (t) => {
   const there = (...names) => (name) => names.includes(name)
   t.assert.deepStrictEqual([
     bundleFormat('', { configured: 'tgz' }), bundleFormat('', { format: 'tgz', configured: 'tgz' }), bundleFormat('', { configured: 'br', output: 'x.br' }),
@@ -88,9 +88,13 @@ test('bundleFormat: stasis.config.json\'s format where no --format is given, els
   refused({ configured: 'br', output: 'app.stasis.tgz' }, "stasis.config.json's format is br, but --output=app.stasis.tgz is a .stasis.tgz")
   refused({ configured: 'zip' }, "stasis.config.json's format must be br or tgz (got 'zip')")
   t.assert.throws(() => bundleFormat('', { exists: there('stasis.code.br', 'stasis.tgz') }), /both stasis\.code\.br and stasis\.tgz exist/u)
+  t.assert.deepStrictEqual([
+    bundleFormat('', { bundleFile: 'stasis.tgz', exists: there('stasis.code.br', 'stasis.tgz') }), bundleFormat('', { bundleFile: 'app.br', exists: there('stasis.tgz') }),
+    bundleFormat('', { bundleFile: 'run.stasis.tgz', output: 'x.br' }), bundleFormat('', { configured: 'br', bundleFile: 'stasis.tgz' }),
+  ], ['tgz', 'br', 'br', 'br'])
 })
 
-test('stasis bundle writes the root\'s bundle as stasis.config.json\'s format says, else as the bundle there is', withTmp(async (t, tmp) => {
+test('stasis bundle writes the root\'s bundle as stasis.config.json\'s format says, else its bundleFile, else as the bundle there is', withTmp(async (t, tmp) => {
   t.mock.method(console, 'warn', () => {})
   const cwd = project(tmp)
   writeFileSync(join(cwd, 'stasis.config.json'), JSON.stringify({ format: 'tgz' }))
@@ -103,6 +107,10 @@ test('stasis bundle writes the root\'s bundle as stasis.config.json\'s format sa
   t.assert.deepStrictEqual([[...parseFile(join(cwd, 'stasis.tgz')).sources.keys()], existsSync(join(cwd, 'stasis.code.br'))], [['src/a.js', 'src/b.js'], false])
   writeFileSync(join(cwd, 'stasis.code.br'), 'either\n')
   await t.assert.rejects(bundleCommand({ cwd, entries: ['src/a.js'] }), /both stasis\.code\.br and stasis\.tgz exist/u)
+  // The config's bundleFile naming the one, as for a run: that one written, the other left as it is.
+  writeFileSync(join(cwd, 'stasis.config.json'), JSON.stringify({ bundleFile: 'stasis.tgz' }))
+  await bundleCommand({ cwd, entries: ['src/b.js'] })
+  t.assert.deepStrictEqual([[...parseFile(join(cwd, 'stasis.tgz')).sources.keys()], readFileSync(join(cwd, 'stasis.code.br'), 'utf8')], [['src/b.js'], 'either\n'])
   // A run's bundleFile naming a .stasis.tgz is no write of the build's, which writes its own output.
   writeFileSync(join(cwd, 'stasis.config.json'), JSON.stringify({ bundleFile: 'run.stasis.tgz' }))
   await bundleCommand({ cwd, entries: ['src/a.js'], output: 'other.stasis.code.br' })

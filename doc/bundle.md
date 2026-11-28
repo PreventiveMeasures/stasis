@@ -17,7 +17,7 @@ For Solidity, PHP, Bash, Rust and TEAL, see [Other languages](#other-languages).
 | - | - |
 | `--output` / `-o` | Where to write, see [Output](#output). `-` streams to stdout. |
 | `--add` | Merge the fresh build into the bundle already at `--output` instead of replacing it. Not with `--output=-`. |
-| `--format=(br\|tgz)` | Write a `stasis.code.br` (`br`) or a [`.stasis.tgz`](file-formats.md#stasistgz) (`tgz`). Default: the config's `format` (or `EXODUS_STASIS_FORMAT`), else `tgz` for an `--output` named `stasis.tgz` or `<name>.stasis.tgz`, else the root's bundle's, else `br` (see [Output](#output)). Refused if it disagrees with the config's `format`, `EXODUS_STASIS_FORMAT` or the `--output` name, or with `--brotli-quality` for a tgz. |
+| `--format=(br\|tgz)` | Write a `stasis.code.br` (`br`) or a [`.stasis.tgz`](file-formats.md#stasistgz) (`tgz`). Default: the config's `format` (or `EXODUS_STASIS_FORMAT`), else `tgz` for an `--output` named `stasis.tgz` or `<name>.stasis.tgz`, else that of the config's `bundleFile` or the root's bundle, else `br` (see [Output](#output)). Refused if it disagrees with the config's `format`, `EXODUS_STASIS_FORMAT` or the `--output` name, or with `--brotli-quality` for a tgz. |
 | `--deptree` | Lay out the dependencies from the lockfile, with nothing installed, see [Dependencies from the lockfile](#dependencies-from-the-lockfile---deptree). JS and Solidity. |
 | `--lockfile=path` | Also write a `stasis.lock.json` attesting every bundled file, see [Companion lockfile](#companion-lockfile---lockfile). |
 | `--lockfile-only` | Write only the lockfile, see [Companion lockfile](#companion-lockfile---lockfile). Not with `--output`, `--add`, `--format` or `--brotli-quality`. |
@@ -59,8 +59,9 @@ A [`.stasis.tgz`](file-formats.md#stasistgz) holds the bundle's files and
 their lockfile; every command that reads a bundle accepts one. `--format=tgz`,
 an `--output` named `stasis.tgz` or `<name>.stasis.tgz`, or the config's
 `format: "tgz"` (or a run's `EXODUS_STASIS_FORMAT=tgz`) writes one, and all
-that are given must agree. Without `--output` the bundle is the root's, found
-as a run finds it ([discovery](file-formats.md#discovery)). It records no
+that are given must agree. Without `--output` the bundle is the root's, in the
+format of the config's `bundleFile` where it names one, else found as a run
+finds it ([discovery](file-formats.md#discovery)). It records no
 `reason` for `stasis audit --reason` and `--why`. `--add` merges into one as
 into a `stasis.code.br`.
 

@@ -42,12 +42,13 @@ export function summarize(count, modules, from, { held, dest, added, locked }) {
 }
 
 // The format a bundle is written in: `format` (--format, br or tgz), else `configured` (stasis.config.json's format, or
-// whichever `configuredBy` names), else its `output`'s name's (a .stasis.tgz's tgz), else that of the bundle
-// `exists(name)` finds at the root, where given (defaultBundleName's), else br. Refused, its message `prefix`ed, where
+// whichever `configuredBy` names), else its `output`'s name's (a .stasis.tgz's tgz), else that of the bundle a run at
+// the root reads: `bundleFile`'s (stasis.config.json's), else the one `exists(name)` finds there, where given
+// (defaultBundleName's), else br. Refused, its message `prefix`ed, where
 // any two disagree, a tgz is to be compressed with brotli, or --lockfile-only (`lockfileOnly`) is given with an option
 // of the bundle's or an empty --lockfile (a lockfile left out is named by the command); `brotliQuality` counts as
 // given, parsed or not.
-export function bundleFormat(prefix, { lockfileOnly, lockfile, output, add = false, brotliQuality, format, configured, configuredBy = `${CONFIG_FILE}'s format`, exists }) {
+export function bundleFormat(prefix, { lockfileOnly, lockfile, output, add = false, brotliQuality, format, configured, configuredBy = `${CONFIG_FILE}'s format`, bundleFile, exists }) {
   const refusal = lockfileOnly && [
     [lockfile === '', "--lockfile can't be empty: give a path, or leave it out for the default name"],
     [output !== undefined, "--lockfile-only can't be combined with --output (no bundle is written)"],
@@ -65,7 +66,7 @@ export function bundleFormat(prefix, { lockfileOnly, lockfile, output, add = fal
   const named = output === undefined || output === '-' ? undefined : formatOf(output)
   if (asked === 'tgz' && named === 'br') throw new Error(`${prefix}${what}, but --output=${output} isn't a .stasis.tgz`)
   if (asked === 'br' && named === 'tgz') throw new Error(`${prefix}${what}, but --output=${output} is a .stasis.tgz`)
-  const found = output === undefined && asked === undefined && exists !== undefined ? formatOf(defaultBundleName(undefined, exists)) : undefined
+  const found = output !== undefined || asked !== undefined ? undefined : bundleFile !== undefined ? formatOf(bundleFile) : exists && formatOf(defaultBundleName(undefined, exists))
   const resolved = asked ?? named ?? found ?? 'br'
   if (resolved === 'tgz' && brotliQuality !== undefined) throw new Error(`${prefix}--brotli-quality doesn't apply to a .stasis.tgz`)
   return resolved
