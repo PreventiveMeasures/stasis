@@ -21,7 +21,7 @@ import { installedRecords, nameAt, pinInstalled } from '../installed.js'
 import { State } from '@exodus/stasis-core/state'
 import { bundledIntegrity, readFileSyncMaybe } from '@exodus/stasis-core/state-util'
 import { checkoutCommit, detectRepo, normalizeEntries, packageLookup, packageJSONStat, packageType, parseGithubRepository, readJson, readModuleManifest, readPackageJson, readRegularFileOrNull, scopeManifestOf } from '@exodus/stasis-core/bundle-util'
-import { attestsAny, BUNDLE_FILE, CONFIG_FILE, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub } from '@exodus/stasis-core/util'
+import { attestsAny, BUNDLE_FILE, CONFIG_FILE, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo } from '@exodus/stasis-core/util'
 import { diskHost } from '@exodus/stasis-core/host'
 import { linksOn, moduleExcluder, parsePolicy, recordedIn } from '@exodus/stasis-core/policy'
 import { compressBundleText, parseBundleBytes } from '@exodus/stasis-core/brotli'
@@ -2044,8 +2044,13 @@ export function heldToLockfile(built, lockAbs, label, mode, { host = diskHost, b
   }
   const merged = lock.mergeAgreeing(fresh, label, { held: true })
   heldToAccounts(lock.modules, accounts, `${label}: `)
-  // What it alone records of a package no account tells the install of is the build's too: kept.
-  for (const to of bundle ? [fresh, bundle] : [fresh]) withAttested(to, merged)
+  // What it alone records of a package no account tells the install of is the build's too: kept. So is a private stamp
+  // it gives the build's repo, which no build gives one.
+  for (const to of bundle ? [fresh, bundle] : [fresh]) {
+    withAttested(to, merged)
+    const stamped = stampedRepo(to.repo, lock.repo)
+    if (stamped) to.repo = stamped
+  }
   if (mode === 'frozen') {
     const recorded = moduleFileKeys(lock.modules, { scope: lock.config.scope })
     for (const file of moduleFileKeys(fresh.modules, { scope: fresh.config.scope })) {
@@ -2055,8 +2060,8 @@ export function heldToLockfile(built, lockAbs, label, mode, { host = diskHost, b
   return fresh
 }
 
-// Each field `recorded` has is `repo`'s: `github` in any case, as GitHub takes it.
-const repoAttested = (recorded, repo) => Object.entries(recorded).every(([key, value]) => (key === 'github' ? sameGithub(value, repo.github) : value === repo[key]))
+// Each field `recorded` has is `repo`'s, `github` in any case, as GitHub takes it: but a private stamp, no build's.
+const repoAttested = (recorded, repo) => Object.entries(recorded).every(([key, value]) => key === 'private' || (key === 'github' ? sameGithub(value, repo.github) : value === repo[key]))
 const repoLabel = ({ github = '?', commit = '?', directory }) => `${github}@${commit}${directory ? `/${directory}` : ''}`
 
 // --add to an artifact whose paths are relative to another root would key its records and the build's apart, never
