@@ -1,10 +1,10 @@
 import { posix } from 'node:path'
 
 import { isValidRepoField } from '@exodus/stasis-core/bundle'
-import { CONFIG_FILE, memoized, posixPathEscapes } from '@exodus/stasis-core/util'
+import { CONFIG_FILE, dependencyEcosystem, memoized, moduleInfo, posixPathEscapes } from '@exodus/stasis-core/util'
 import { decompress } from '@preventive/archive/compression.js'
 import { ArchiveError, unpack } from '@preventive/archive/tar.js'
-import { createClient } from '@preventive/upstream/github.js'
+import { HttpError, createClient } from '@preventive/upstream/github.js'
 import { vfsFromEntries } from '@preventive/vfs'
 import { buildVfsBundle, configuredLockfiles, debugTimed, prismaClientsOf } from '../cmd/bundle.js'
 import { ancestors } from '../loaders/paths.js'
@@ -225,4 +225,37 @@ export async function repoPrismaClients({ github, sha, directory, client }) {
 export async function suggestedRepoEntries(repo, resolution) {
   const tree = await repoTree('suggestedEntries', repo, resolution)
   return tree.entries ?? defaultEntries('suggestedEntries', tree.host, tree.cwd, tree.packageManagers, resolution).entries
+}
+
+// Whether GitHub says `github` is public, by its repository's `visibility` (`private` where an older GitHub Enterprise
+// Server gives none): true where `public`; false where any other (`internal` too), or where it answers 404, gone or
+// unseen by this client, which a public one never is; undefined where it doesn't say (a rate limit, an error).
+async function isPublicRepo(client, github) {
+  let info
+  try {
+    info = await client.getRepo({ repo: github, followRedirect: true })
+  } catch (error) {
+    return error instanceof HttpError && error.status === 404 ? false : undefined
+  }
+  if (typeof info?.visibility === 'string') return info.visibility === 'public'
+  return typeof info?.private === 'boolean' ? !info.private : undefined
+}
+
+// `bundle` with `private: true` stamped on each repo it records that GitHub says isn't public: its own and its GitHub
+// repo dependencies' (ecosystem `github`), whose names `stasis audit` would send to OSV. One GitHub doesn't say of is
+// stamped nothing, as a stamp is kept for good: a warning says so.
+export async function stampPrivateRepos(client, bundle) {
+  const own = bundle.repo?.github
+  const deps = [...bundle.modules].filter(([dir, { ecosystem, repo }]) => dependencyEcosystem(dir, ecosystem) === 'github' && repo?.github !== undefined && repo.private !== true)
+  // Each repository once, by its first spelling, as GitHub takes a name in any case.
+  const names = new Map()
+  for (const name of [...own === undefined || bundle.repo.private === true ? [] : [own], ...deps.map(([, { repo }]) => repo.github)]) {
+    if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), name)
+  }
+  const answers = new Map(await Promise.all([...names].map(async ([key, name]) => [key, await isPublicRepo(client, name)])))
+  for (const [key, name] of names) if (answers.get(key) === undefined) console.warn(`${name}: GitHub doesn't say whether it is public, so it isn't stamped private`)
+  const isPrivate = (github) => answers.get(github.toLowerCase()) === false
+  if (own !== undefined && isPrivate(own)) bundle.repo = { ...bundle.repo, private: true }
+  for (const [dir, record] of deps) if (isPrivate(record.repo.github)) bundle.modules.set(dir, moduleInfo({ ...record, repo: Object.freeze({ ...record.repo, private: true }) }))
+  return bundle
 }

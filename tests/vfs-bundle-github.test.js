@@ -16,6 +16,8 @@ import { LOCK_FILE } from '@exodus/stasis-core/util'
 import { buildBundle } from '../stasis/src/cmd/bundle.js'
 import { githubBundleCommand, githubBundleFile } from '../stasis/src/cmd/github-bundle.js'
 import { Vfs, buildGitHubBundle, buildVfsBundle, suggestedEntries } from '../stasis/src/vfs-bundle.js'
+import { stampPrivateRepos } from '../stasis/src/vfs-bundle/github.js'
+import { HttpError } from '../stasis/src/validate.js'
 import { HEAD, HIDE_MINIMATCH, fakeClient, json, lockfile, vfsOf } from './vfs-bundle-github.helper.js'
 import { NOT_UTF8_NPMRC, NPM_TOKEN, npmTokenVars, tokenHome, withoutNpmTokenVars } from './tokens.helper.js'
 
@@ -1625,6 +1627,64 @@ test('stasis github-bundle records the repo in the lockfile it writes, and holds
   await rm(join(tmp, NAME))
   await bundle({ files: { ...repo, 'stasis.lock.json': committed.serialize() }, lockfileOnly: true })
   t.assert.deepStrictEqual({ ...(await parsed()).repo }, { github: GITHUB, directory: '', commit: SHA })
+})
+
+test('stasis github-bundle stamps the repo `private: true` in the bundle and the lockfile where GitHub says it isn\'t public', async (t) => {
+  const tmp = await mkdtemp(join(tmpdir(), 'stasis-vfs-bundle-github-private-'))
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  const warn = t.mock.method(console, 'warn', () => {})
+  const files = { 'package.json': json({ name: 'p', version: '1.0.0' }), 'pnpm-lock.yaml': lockfile('.'), 'src/a.js': 'module.exports = 1\n' }
+  const NAME = 'ExodusOSS-example.aaaaaaa'
+  // Each build in a directory of its own, so no lockfile there holds the next.
+  const built = async (label, client) => {
+    const cwd = join(tmp, label)
+    await mkdir(cwd)
+    await githubBundleCommand({ cwd, github: GITHUB, sha: SHA, packageManager: 'pnpm', client, entries: ['src/a.js'], lockfile: `${NAME}.stasis.lock.json` })
+    const bundle = Bundle.parse(brotliDecompressSync(await readFile(join(cwd, `${NAME}.stasis.code.br`))).toString('utf8'))
+    const lock = Lockfile.parse(await readFile(join(cwd, `${NAME}.stasis.lock.json`), 'utf8'))
+    return { bundle: { ...bundle.repo }, lock: { ...lock.repo } }
+  }
+  const repo = { github: GITHUB, directory: '', commit: SHA }
+  const stamped = { ...repo, private: true }
+  for (const [visibility, expected] of [['private', stamped], ['internal', stamped], [404, stamped], [{ private: true }, stamped], ['public', repo], [{ private: false }, repo]]) {
+    // eslint-disable-next-line no-await-in-loop -- one build at a time
+    t.assert.deepStrictEqual(await built(String(JSON.stringify(visibility)).replaceAll(/\W/gu, ''), fakeClient(files, { visibility: { [GITHUB]: visibility } })), { bundle: expected, lock: expected }, JSON.stringify(visibility))
+  }
+  // GitHub saying nothing of it (a rate limit) stamps nothing, and says so.
+  const limited = fakeClient(files)
+  limited.getRepo = async () => { throw new HttpError(403, 'GET /repos 403: rate limited') }
+  t.assert.deepStrictEqual(await built('limited', limited), { bundle: repo, lock: repo })
+  t.assert.ok(warn.mock.calls.some(({ arguments: [text] }) => text === `${GITHUB}: GitHub doesn't say whether it is public, so it isn't stamped private`))
+})
+
+test('stampPrivateRepos stamps the bundle\'s own repo and its GitHub repo dependencies\' that GitHub says aren\'t public, each asked once', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  const commit = 'c'.repeat(40)
+  const lib = (name, repo) => ({ name, version: '1.0.0', ecosystem: 'github', ...(repo && { repo }), files: { 'src/A.sol': 'contract A {}\n' } })
+  const modules = new Map([
+    ['.', { name: 'app', version: '1.0.0', files: { 'src/Main.sol': 'contract M {}\n' } }],
+    ['lib/secret', lib('acme/secret', { github: 'acme/secret', directory: '', commit })],
+    ['lib/secret-again', lib('ACME/Secret', { github: 'ACME/Secret', directory: '', commit })],
+    ['lib/open', lib('acme/open', { github: 'acme/open', directory: '', commit })],
+    ['lib/gone', lib('acme/gone', { github: 'acme/gone', directory: '', commit })],
+    ['lib/unknown', lib('acme/unknown', { github: 'acme/unknown', directory: '', commit })],
+    ['lib/stamped', lib('acme/stamped', { github: 'acme/stamped', directory: '', commit, private: true })],
+    ['lib/norepo', lib('acme/norepo')],
+  ])
+  const bundle = new Bundle({ config: { scope: 'full' }, entries: new Set(['src/Main.sol']), modules, repo: { github: 'acme/app', directory: '' } })
+  const client = fakeClient({}, { visibility: { 'acme/app': 'internal', 'acme/secret': 'private', 'acme/gone': 404, 'acme/unknown': {} } })
+  await stampPrivateRepos(client, bundle)
+  const parsed = Bundle.parse(bundle.serialize())
+  const repoOf = (dir) => parsed.modules.get(dir).repo && { ...parsed.modules.get(dir).repo }
+  t.assert.deepStrictEqual({ ...parsed.repo }, { github: 'acme/app', directory: '', private: true }, 'its own, internal')
+  t.assert.deepStrictEqual(repoOf('lib/secret'), { github: 'acme/secret', directory: '', commit, private: true })
+  t.assert.deepStrictEqual(repoOf('lib/secret-again'), { github: 'ACME/Secret', directory: '', commit, private: true }, 'in any spelling')
+  t.assert.deepStrictEqual(repoOf('lib/gone'), { github: 'acme/gone', directory: '', commit, private: true }, 'gone, or not shown')
+  t.assert.deepStrictEqual(repoOf('lib/open'), { github: 'acme/open', directory: '', commit })
+  t.assert.deepStrictEqual(repoOf('lib/unknown'), { github: 'acme/unknown', directory: '', commit }, 'GitHub saying neither: not stamped')
+  t.assert.equal(repoOf('lib/norepo'), undefined)
+  t.assert.deepStrictEqual(client.calls.map(([, repo]) => repo).toSorted(), ['acme/app', 'acme/gone', 'acme/open', 'acme/secret', 'acme/unknown'], 'each asked once; a stamped one, or none, not asked')
+  t.assert.deepStrictEqual(warn.mock.calls.map(({ arguments: [text] }) => text), ["acme/unknown: GitHub doesn't say whether it is public, so it isn't stamped private"])
 })
 
 test('stasis github-bundle names its output after the repo and commit by default', async (t) => {

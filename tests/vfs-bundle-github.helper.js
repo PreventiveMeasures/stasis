@@ -68,8 +68,10 @@ export const vfsOf = (files) => {
 
 // `tags` maps each tag to the commit it names. `history` maps each branch to the commits in its history, the first
 // its head (main's is HEAD, wherever it is listed); without it, every commit is in main's history, as of a repo's own.
-// One in no branch's history, nor at a tag, GitHub's compare finds `diverged`, as it finds a fork's.
-export const fakeClient = (files, { tags = {}, history } = {}) => {
+// One in no branch's history, nor at a tag, GitHub's compare finds `diverged`, as it finds a fork's. `visibility` maps
+// a repo to the one GitHub gives it, `public` where it maps none; to 404 for one it has none of, or doesn't show; or to
+// the fields GitHub answers with in place of `visibility` and `private` (an older GitHub Enterprise Server's).
+export const fakeClient = (files, { tags = {}, history, visibility = {} } = {}) => {
   const calls = []
   const branches = history ?? { main: [] }
   const headOf = (branch) => (branch === 'main' ? HEAD : branches[branch][0])
@@ -91,7 +93,9 @@ export const fakeClient = (files, { tags = {}, history } = {}) => {
     // A repo neither renamed nor transferred.
     async getRepo({ repo }) {
       calls.push(['getRepo', repo])
-      return { full_name: repo }
+      const shown = visibility[repo] ?? 'public'
+      if (shown === 404) throw new HttpError(404, `GET /repos/${repo} 404`)
+      return { full_name: repo, ...(typeof shown === 'string' ? { visibility: shown, private: shown !== 'public' } : shown) }
     },
     // A branch the repo hasn't is a 404, as GitHub's ref of it is.
     async getRepoHead({ repo, branch = 'main' }) {
