@@ -1605,6 +1605,18 @@ test('stasis github-bundle records the repo in the lockfile it writes, and holds
     const kept = (await parsed()).repo // eslint-disable-line no-await-in-loop -- one lockfile, read after each
     t.assert.deepStrictEqual(kept && { ...kept }, recorded, JSON.stringify(recorded))
   }
+  // Stamped private, as no build stamps one: held to all the same, frozen left as it is, and the stamp the bundle's and,
+  // in add, the lockfile's it writes. Another commit is refused, stamp or not.
+  const stamped = { github: GITHUB, directory: '', commit: SHA, private: true }
+  await recording(stamped)
+  await bundle()
+  t.assert.deepStrictEqual({ ...(await parsed()).repo }, stamped, 'frozen: left as it is')
+  const stampedBundle = Bundle.parse(brotliDecompressSync(await readFile(join(tmp, 'ExodusOSS-example.aaaaaaa.stasis.code.br'))).toString('utf8'))
+  t.assert.deepStrictEqual({ ...stampedBundle.repo }, stamped, "the bundle's repo stamped as the lockfile's is")
+  await bundle({ lock: 'add', lockfileOnly: true })
+  t.assert.deepStrictEqual({ ...(await parsed()).repo }, stamped, 'add: the lockfile written keeps it')
+  await recording({ ...stamped, commit: other })
+  await t.assert.rejects(bundle(), { message: refused }, 'another commit, stamped')
   // The stasis.lock.json the repo commits: held to (lock = add), the repo it records no matter, as of any but the local one.
   await rm(join(tmp, NAME))
   await bundle({ lockfileOnly: true })

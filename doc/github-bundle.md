@@ -356,8 +356,10 @@ the build is refused:
 owner-name.0123456.stasis.lock.json records the repo owner/name@<another commit>, and the build is of owner/name@0123456789abcdef0123456789abcdef01234567
 ```
 
-One recording none is still checked. A `repo` in the repository's committed
-`stasis.lock.json` is ignored.
+One recording none is still checked. A `private` stamp is not matched, as no
+build gives one: the bundle and the lockfile written take it from the local
+lockfile. A `repo` in the repository's committed `stasis.lock.json` is
+ignored.
 
 ## Prisma
 
