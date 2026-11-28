@@ -5,7 +5,7 @@ import { relative, resolve } from 'node:path'
 import { compressBundle } from '@exodus/stasis-core/brotli'
 import { BUNDLE_FILE, LOCK_FILE, bundleFileOf } from '@exodus/stasis-core/util'
 import { createClient } from '@preventive/upstream/github.js'
-import { buildGitHubBundle } from '../vfs-bundle/github.js'
+import { buildGitHubBundle, stampPrivateRepos } from '../vfs-bundle/github.js'
 import { debugTimed, heldToLockfile } from './bundle.js'
 import { githubToken, withNpmToken } from './tokens.js'
 import { bundleFormat, stasisTgzOf, summarize, unpackedSummary, writeFile, writeOutput } from './output.js'
@@ -39,8 +39,11 @@ export async function githubBundleCommand({ cwd = process.cwd(), env = process.e
   const mode = env.EXODUS_STASIS_LOCK || 'frozen'
   if (locks && (mode === 'ignore' || mode === 'none')) throw new Error(`githubBundleCommand: ${lockfile === undefined ? '--lockfile-only' : '--lockfile'}: lock = ${mode} writes no lockfile`)
   // buildGitHubBundle reads only whether a lockfile is asked for, refusing one but of a JS bundle; it writes none.
-  const built = await withNpmToken(home, () => buildGitHubBundle({ ...options, lockfile: locks ? lockfile ?? LOCK_FILE : undefined, lock: env.EXODUS_STASIS_LOCK || undefined, client: client ?? createClient({ token: githubToken({ env, home }) }) }))
+  client ??= createClient({ token: githubToken({ env, home }) })
+  const built = await withNpmToken(home, () => buildGitHubBundle({ ...options, lockfile: locks ? lockfile ?? LOCK_FILE : undefined, lock: env.EXODUS_STASIS_LOCK || undefined, client }))
   const { directory, bundle } = built
+  // Before the lockfile is read: it takes the bundle's repo.
+  await stampPrivateRepos(client, bundle)
   const named = (suffix) => githubBundleFile({ github: options.github, directory, commit: bundle.repo.commit }, suffix)
   const lockTarget = lockfile ?? named(LOCK_FILE)
   const lockAbs = resolve(cwd, lockTarget)

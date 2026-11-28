@@ -2097,7 +2097,7 @@ export async function buildCommandBundle(options = {}) {
 }
 
 // bundleCommand's build, not written; `extra` never takes in `output` and `lockfile`, where it would write.
-async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, output, formatAt, lockfile, lockfileOnly = false, add = false, builds, deptree, ...given } = {}) {
+async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, output, formatAt, lockfile, lockfileOnly = false, add = false, builds, deptree, client, ...given } = {}) {
   const options = entryOptionsOf(given)
   if (builds !== undefined) {
     if (!nonEmpty(builds)) throw new TypeError('bundleCommand: builds must be a non-empty array')
@@ -2114,11 +2114,13 @@ async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, ou
   let union, root
   if (deptree) {
     // The disk read through the tree, what is fetched cached where setCacheDir says (the CLI's user cache directory).
-    const { createClient } = await import('@preventive/upstream/github.js')
+    const [{ createClient }, { stampPrivateRepos }] = await Promise.all([import('@preventive/upstream/github.js'), import('../vfs-bundle/github.js')])
+    client ??= createClient({ token: env.GITHUB_TOKEN || null })
     const built = await withNpmToken(home, () => buildFromLockfile('bundleCommand', diskHost, {
-      cwd: resolve(cwd), lockfile, lazy: false, client: createClient({ token: env.GITHUB_TOKEN || null }),
+      cwd: resolve(cwd), lockfile, lazy: false, client,
     }, { env, plan: { builds: plans, bundleExtra }, outputsAt, refuseInstalled: true, why: '--deptree lays out the dependencies from a lockfile' }))
     console.warn(unpackedSummary(built.stats))
+    await stampPrivateRepos(client, built.bundle)
     root = built.root
     // A lockfile of JS builds alone, as unionOfBuilds has one.
     union = { bundle: built.bundle, lockfile: kinds.every((kind) => kind === 'js') ? () => built.lockfile : undefined, accounts: built.accounts, accountsOf: built.accountsOf }

@@ -160,7 +160,9 @@ A GitHub repo dependency (ecosystem `github`) is sent to OSV by its
 repository's name, as a GitHub Action, unless any record of it in the files,
 in any spelling and whether or not it carries code, stamps its `repo`
 `"private": true` (see `repo` in [file formats](file-formats.md)): then it is
-checked against its repository's advisories alone. No build writes the stamp.
+checked against its repository's advisories alone. `stasis github-bundle` and
+`stasis bundle --deptree` write the stamp (see
+[github-bundle](github-bundle.md#private-repositories)).
 Other ecosystems send OSV package names, never a repository's.
 
 An unstamped one is first asked of github.com as `git ls-remote` asks it,

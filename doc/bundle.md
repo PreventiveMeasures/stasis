@@ -150,6 +150,8 @@ stasis bundle --deptree --lockfile=stasis.lock.json src/index.js
   tarball in npm's cache or stasis's own is read from there. A Soldeer git
   dependency on GitHub is fetched with `GITHUB_TOKEN` if set, a private npm
   package with the token `github-bundle` uses.
+- Repos GitHub doesn't show as public are stamped `"private": true`, as by
+  [`github-bundle`](github-bundle.md#private-repositories).
 - `entries` and `extra` apply as without the flag, and
   [`installDevDependencies`](github-bundle.md#devdependencies-installdevdependencies)
   and a [`.yarnclean`](github-bundle.md#yarnclean) as in `github-bundle`. No

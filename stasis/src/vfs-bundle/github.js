@@ -1,10 +1,10 @@
 import { posix } from 'node:path'
 
 import { isValidRepoField } from '@exodus/stasis-core/bundle'
-import { CONFIG_FILE, memoized, posixPathEscapes } from '@exodus/stasis-core/util'
+import { CONFIG_FILE, dependencyEcosystem, memoized, moduleInfo, posixPathEscapes } from '@exodus/stasis-core/util'
 import { decompress } from '@preventive/archive/compression.js'
 import { ArchiveError, unpack } from '@preventive/archive/tar.js'
-import { createClient } from '@preventive/upstream/github.js'
+import { HttpError, createClient } from '@preventive/upstream/github.js'
 import { vfsFromEntries } from '@preventive/vfs'
 import { buildVfsBundle, configuredLockfiles, debugTimed, prismaClientsOf } from '../cmd/bundle.js'
 import { ancestors } from '../loaders/paths.js'
@@ -225,4 +225,35 @@ export async function repoPrismaClients({ github, sha, directory, client }) {
 export async function suggestedRepoEntries(repo, resolution) {
   const tree = await repoTree('suggestedEntries', repo, resolution)
   return tree.entries ?? defaultEntries('suggestedEntries', tree.host, tree.cwd, tree.packageManagers, resolution).entries
+}
+
+// By `visibility`, else `private` (an older GitHub Enterprise Server). A 404 is not public: GitHub shows a public repo to
+// anyone. Undefined where GitHub doesn't answer.
+async function isPublicRepo(client, github) {
+  let info
+  try {
+    info = await client.getRepo({ repo: github, followRedirect: true })
+  } catch (error) {
+    return error instanceof HttpError && error.status === 404 ? false : undefined
+  }
+  if (typeof info?.visibility === 'string') return info.visibility === 'public'
+  return typeof info?.private === 'boolean' ? !info.private : undefined
+}
+
+// The bundle's repo and its GitHub repo dependencies'. One GitHub doesn't answer for is left unstamped: a stamp
+// outlives every merge.
+export async function stampPrivateRepos(client, bundle) {
+  const deps = [...bundle.modules].filter(([dir, { ecosystem }]) => dependencyEcosystem(dir, ecosystem) === 'github')
+  const names = new Map()
+  for (const repo of [bundle.repo, ...deps.map(([, record]) => record.repo)]) {
+    if (repo?.github !== undefined && repo.private !== true && !names.has(repo.github.toLowerCase())) names.set(repo.github.toLowerCase(), repo.github)
+  }
+  const answers = new Map(await Promise.all([...names].map(async ([key, name]) => [key, await isPublicRepo(client, name)])))
+  for (const [key, name] of names) if (answers.get(key) === undefined) console.warn(`${name}: GitHub doesn't say whether it is public; not stamped private`)
+  const stamped = (repo) => (answers.get(repo?.github?.toLowerCase()) === false ? Object.freeze({ ...repo, private: true }) : repo)
+  bundle.repo = stamped(bundle.repo)
+  for (const [dir, record] of deps) {
+    const repo = stamped(record.repo)
+    if (repo !== record.repo) bundle.modules.set(dir, moduleInfo({ ...record, repo }))
+  }
 }

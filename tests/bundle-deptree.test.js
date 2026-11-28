@@ -1,13 +1,15 @@
 import { describe, test } from 'node:test'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { stripVTControlCharacters } from 'node:util'
+import { brotliDecompressSync } from 'node:zlib'
 
+import { Bundle } from '@exodus/stasis-core/bundle'
 import { bundleCommand } from '../stasis/src/cmd/bundle.js'
-import { lockfile } from './vfs-bundle-github.helper.js'
+import { fakeClient, lockfile } from './vfs-bundle-github.helper.js'
 import { withTmp } from './tmp.helper.js'
 import { NOT_UTF8_NPMRC, NPM_TOKEN, npmTokenVars, tokenHome, withoutNpmTokenVars } from './tokens.helper.js'
 
@@ -202,4 +204,22 @@ test("stasis bundle --deptree gives npm, as a fallback where the environment giv
   process.env.NPM_TOKEN = 'npm-env'
   t.assert.deepStrictEqual(await authorized(audited), ['registry.npmjs.org Bearer npm-env'], "the environment's first")
   t.assert.equal(existsSync(join(tmp, 'out.br')), false, 'nothing is written')
+}))
+
+test('stasis bundle --deptree stamps the repo `private: true` where GitHub says it isn\'t public, asking only of a repo recorded', withTmp(async (t, tmp) => {
+  t.mock.method(console, 'warn', () => {})
+  const commit = 'a'.repeat(40)
+  writeTree(tmp, { 'package.json': '{"name":"p","version":"1.0.0"}\n', 'pnpm-lock.yaml': lockfile('.'), 'index.js': 'module.exports = 1\n' })
+  const built = async (client) => {
+    await bundleCommand({ cwd: tmp, env: {}, entries: ['index.js'], deptree: true, output: 'out.br', client })
+    const { repo } = Bundle.parse(brotliDecompressSync(readFileSync(join(tmp, 'out.br'))).toString('utf8'))
+    return repo && { ...repo }
+  }
+  const none = fakeClient({})
+  t.assert.equal(await built(none), undefined)
+  t.assert.deepStrictEqual(none.calls, [], 'no repo recorded: GitHub asked nothing')
+  writeTree(tmp, { '.git/config': '[remote "origin"]\n\turl = git@github.com:o/app.git\n', '.git/HEAD': `${commit}\n` })
+  const repo = { github: 'o/app', directory: '', commit }
+  t.assert.deepStrictEqual(await built(fakeClient({}, { visibility: { 'o/app': 'internal' } })), { ...repo, private: true })
+  t.assert.deepStrictEqual(await built(fakeClient({}, { visibility: { 'o/app': 'public' } })), repo)
 }))

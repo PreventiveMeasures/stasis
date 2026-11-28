@@ -679,7 +679,7 @@ bundle: node_modules/dep/.npmrc is a file no bundle may carry
   | `github` | a GitHub `owner/name`: the owner 1–39 alphanumerics or single inner hyphens, the name 1–100 characters of `[A-Za-z0-9._-]`, not `.` or `..` |
   | `directory` | a string, the bundle root's repo-relative POSIX path, at most 1024 characters: `""` for the repository root, else `/`-separated segments of `[A-Za-z0-9._~@+-]`, none empty, `.` or `..` (safe unencoded in a GitHub URL). Missing means "unknown", never "the root" |
   | `commit` | a full lowercase git object id (a 40-hex SHA-1 or a 64-hex SHA-256) |
-  | `private` | `true`: the repository isn't public. No build writes it; `stasis audit` never sends a GitHub repo dependency stamped so to OSV (see [audit](audit.md#osv-and-private-packages)) |
+  | `private` | `true`: the repository isn't public. Written by `stasis github-bundle` and `stasis bundle --deptree` (see [github-bundle](github-bundle.md#private-repositories)). `stasis audit` never sends a GitHub repo dependency stamped so to OSV (see [audit](audit.md#osv-and-private-packages)) |
 
   Unknown keys and invalid values are rejected on serialize and parse; a
   `Bundle` freezes the value and validates a new one assigned. It is **purely
