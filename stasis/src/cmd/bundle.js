@@ -2000,8 +2000,8 @@ function heldOf({ bundle, lockfile: built, accounts }, root, { cwd, env, lockfil
   const hold = (other, options) => heldToLockfile(other, at, label, lock, { host, ...options })
   const fresh = hold(built, { bundle, accounts })
   // That `written` (its serialized `bytes`), to be written at `bundleAt`, loads beside the lockfile as `stasis run
-  // --lock=frozen --bundle=load` loads them; stasis.config.json is read without the bundle paths it names. Of a
-  // build of none (a Solidity one), nothing.
+  // --lock=frozen --bundle=load` loads them; stasis.config.json is read without the bundle paths and format it names.
+  // Of a build of none (a Solidity one), nothing.
   const loads = (written, { bytes, at: bundleAt = join(root, BUNDLE_FILE) } = {}) => {
     if (lock !== 'frozen' || fresh === undefined) return
     // Not EXODUS_STASIS_BROTLI_QUALITY's, which says how a bundle is written.
@@ -2010,7 +2010,7 @@ function heldOf({ bundle, lockfile: built, accounts }, root, { cwd, env, lockfil
       if (path === bundleAt) return compressed
       const data = host.readFile(path)
       if (basename(path) !== CONFIG_FILE) return data
-      const { bundleFile: _bundleFile, resourcesBundleFile: _resourcesBundleFile, ...rest } = JSON.parse(data.toString('utf8'))
+      const { bundleFile: _bundleFile, resourcesBundleFile: _resourcesBundleFile, format: _format, ...rest } = JSON.parse(data.toString('utf8'))
       return Buffer.from(JSON.stringify(rest))
     }
     const served = { ...host, readFile }
