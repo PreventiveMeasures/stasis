@@ -1,12 +1,13 @@
 # `stasis extract`
 
-`stasis extract` writes every source of a `stasis.code.br` bundle to its
-project-relative path, verifying the bundle against the `stasis.lock.json`
-already there, or with `--lock=add` writing a matching one. The zero-dependency
-`stasis-core extract` has the same flags and behaviour.
+`stasis extract` writes every source of a `stasis.code.br` bundle, or of a
+[`.stasis.tgz`](file-formats.md#stasistgz), to its project-relative path,
+verifying the bundle against the `stasis.lock.json` already there, or with
+`--lock=add` writing a matching one. The zero-dependency `stasis-core extract`
+has the same flags and behaviour, but refuses a `.stasis.tgz`.
 
 ```sh
-stasis extract [--output=path/to/dir] [--lock=(frozen|add|replace|ignore|none)] path/to/bundle.stasis.code.br
+stasis extract [--output=path/to/dir] [--lock=(frozen|add|replace|ignore|none)] path/to/(bundle.stasis.code.br|name.stasis.tgz)
 stasis-core extract [--output=path/to/dir] [--lock=(frozen|add|replace|ignore|none)] path/to/bundle.stasis.code.br
 ```
 
@@ -14,7 +15,12 @@ stasis-core extract [--output=path/to/dir] [--lock=(frozen|add|replace|ignore|no
 | --- | --- |
 | `--output` / `-o` | Directory to extract into, created as needed. Defaults to cwd. |
 | `--lock=mode` | What to do with the output dir's `stasis.lock.json`, see [The lockfile](#the-lockfile---lock). Defaults to `frozen` when the file is there, else `none`. |
-| positional | The brotli-compressed `stasis.code.br` bundle to read. |
+| positional | The bundle to read: a brotli-compressed `stasis.code.br`, or a `.stasis.tgz` named `stasis.tgz` or `<name>.stasis.tgz`. |
+
+A `.stasis.tgz` is held to the `stasis.lock.json` at its top, as every command
+holds one, before anything is written; its files are then written as a
+`stasis.code.br`'s. The lockfile `--lock=add` writes is derived from the
+bundle, so it lacks any `repo` the tgz's own lockfile records.
 
 Without any stasis package installed, the repository's
 [`scripts/stasis-extract.mjs`](../scripts/stasis-extract.mjs), a single file of
