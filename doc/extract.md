@@ -26,12 +26,22 @@ Without any stasis package installed, the repository's
 [`scripts/stasis-extract.mjs`](../scripts/stasis-extract.mjs), a single file of
 Node builtins published in no package, writes what `stasis extract --lock=none`
 writes, from v1 bundles only:
-`node scripts/stasis-extract.mjs [--output=path/to/dir] path/to/bundle.stasis.code.br`.
+`node scripts/stasis-extract.mjs [--output=path/to/dir] path/to/(bundle.stasis.code.br|name.stasis.tgz)`.
 It checks nothing of the bundle beyond what decides what is written (the scope,
 the files, their formats and execute bits). It refuses an output dir holding a
-`stasis.lock.json` or, for a `<name>.stasis.code.br` bundle, a
-`<name>.stasis.lock.json`, and a bundle carrying a forbidden file (see
+`stasis.lock.json` or, for a `<name>.stasis.code.br` or `<name>.stasis.tgz`
+bundle, a `<name>.stasis.lock.json`, and a bundle carrying a forbidden file (see
 [Untrusted input](#untrusted-input)), naming it.
+
+It reads a `.stasis.tgz`, told by its name, with node:zlib and its own tar
+reader, as strictly as stasis: gzip members then zeros only (a tar of at most
+1 GiB); checksummed headers, zero-padded bodies and the end marker, then zeros
+only; only regular files and directories, named by the header (with its ustar
+prefix), a GNU long name or a pax `path`, none twice or inside a file. The tar
+must hold exactly the files its `stasis.lock.json` attests, with their sha512
+bytes, execute bits and code as UTF-8, and no directory capture or content for
+a `stat:*` record. Beyond stasis, it also refuses a repeated entry, a pax record
+other than `path`, times and owners, and a global header.
 
 ## What it writes
 
