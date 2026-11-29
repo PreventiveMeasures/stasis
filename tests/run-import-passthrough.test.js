@@ -32,11 +32,12 @@ import { stripVTControlCharacters } from 'node:util'
 import { brotliDecompressSync } from 'node:zlib'
 
 import { hardlinkCopy } from './hardlink-copy.helper.js'
+import { npmFixture } from './npm-fixtures.helper.js'
 import { withTmp } from './tmp.helper.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const cli = join(here, '..', 'stasis', 'bin', 'stasis.js')
-const fixture = join(here, 'fixtures', 'cli-run-import-tsx')
+const fixture = npmFixture('cli-run-import-tsx')
 
 // The deterministic stdout of both fixture entries (the enum transpiles to Color.Green === 2).
 const expectedOutput = 'color:2\n'

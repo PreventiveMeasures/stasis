@@ -9,6 +9,7 @@ import { brotliDecompressSync } from 'node:zlib'
 
 import { Bundle } from '@exodus/stasis-core/bundle'
 import { bundleCommand } from '../stasis/src/cmd/bundle.js'
+import { npmFixtureFiles } from './npm-fixtures.helper.js'
 import { fakeClient, lockfile } from './vfs-bundle-github.helper.js'
 import { withTmp } from './tmp.helper.js'
 import { NOT_UTF8_NPMRC, NPM_TOKEN, npmTokenVars, tokenHome, withoutNpmTokenVars } from './tokens.helper.js'
@@ -49,12 +50,9 @@ const writeTree = (dir, files) => {
   }
 }
 
-// The pnpm fixture's files, copied to `dir` without anything installed. -> its real path
+// The pnpm fixture's files, written to `dir` without anything installed. -> its real path
 const pnpmProject = (dir) => {
-  for (const file of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'src/entry.js']) {
-    mkdirSync(dirname(join(dir, file)), { recursive: true })
-    cpSync(join(fixtures, 'pnpm-bundle', file), join(dir, file))
-  }
+  writeTree(dir, npmFixtureFiles('pnpm-bundle'))
   return realpathSync(dir)
 }
 
@@ -125,7 +123,7 @@ describe('stasis bundle --deptree refusals, before anything is fetched', { concu
 
   test('with more than one lockfile that installs cwd', withTmp(async (t, tmp) => {
     const real = pnpmProject(tmp)
-    cpSync(join(fixtures, 'yarn1-bundle', 'yarn.lock'), join(tmp, 'yarn.lock'))
+    writeTree(tmp, { 'yarn.lock': npmFixtureFiles('yarn1-bundle')['yarn.lock'] })
     await refused(t, ['bundle', '--deptree', 'src/entry.js'], tmp, new RegExp(`^Error: bundleCommand: --deptree lays out the dependencies from a lockfile, and more than one lockfile installs ${real}: ${real}/pnpm-lock\\.yaml \\(pnpm\\), ${real}/yarn\\.lock \\(yarn1\\)$`, 'mu'))
   }))
 

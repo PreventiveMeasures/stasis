@@ -29,13 +29,18 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: pnpm
-          # Include every pnpm-lock.yaml in the cache key so fixture lockfiles
-          # invalidate the store cache too — otherwise tests/fixtures/*/pnpm-lock.yaml
-          # changes don't trigger a fresh store, and a stale cache could mask a
-          # dep update.
-          cache-dependency-path: '**/pnpm-lock.yaml'
+          # Include the fixtures' lockfiles in the cache key so they invalidate the
+          # store cache too — otherwise their changes don't trigger a fresh store,
+          # and a stale cache could mask a dep update. Those installed from the
+          # registry are in tests/fixtures/npm-installs.json.br.
+          cache-dependency-path: |
+            **/pnpm-lock.yaml
+            tests/fixtures/npm-installs.json.br
           registry-url: 'https://registry.npmjs.org'
       - run: pnpm i --frozen-lockfile
+      # Writes tests/fixtures/<project>/ out for each fixture project in
+      # tests/fixtures/npm-installs.json.br, for the installs below.
+      - run: node tests/npm-fixtures.helper.js unpack
       # The popular-npm-modules and cli-run-import-tsx fixtures have their own
       # (sub-)workspaces with real npm deps; the tests install from them.
       # Install here so the tests don't pay the network cost (or fail under

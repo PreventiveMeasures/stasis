@@ -13,6 +13,7 @@ import { Bundle } from '@exodus/stasis-core/bundle'
 import { Lockfile } from '@exodus/stasis-core/lockfile'
 import { Vfs, buildVfsBundle, loadNodeModules, setCacheDir } from '../stasis/src/vfs-bundle.js'
 import { hardlinkCopy } from './hardlink-copy.helper.js'
+import { npmFixture, npmFixtureFiles } from './npm-fixtures.helper.js'
 import { withTmp } from './tmp.helper.js'
 
 // @exodus/stasis/vfs-bundle builds from a lockfile alone: @preventive/deptree fetches the tarballs
@@ -26,8 +27,8 @@ const cli = join(here, '..', 'stasis', 'bin', 'stasis.js')
 
 const MANAGERS = {
   pnpm: {
-    fixture: join(here, 'fixtures', 'pnpm-bundle'),
-    files: ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'src/entry.js'],
+    fixture: npmFixture('pnpm-bundle'),
+    files: npmFixtureFiles('pnpm-bundle'),
     installed: join('node_modules', '.pnpm'),
     install: ['pnpm', ['install', '--frozen-lockfile', '--prefer-offline', '--ignore-scripts']],
     stats: { projects: 1, snapshots: 86, installed: 86, skipped: 0, tarballs: 86 },
@@ -44,8 +45,8 @@ const MANAGERS = {
     tampered: 'ms@2.1.3',
   },
   yarn1: {
-    fixture: join(here, 'fixtures', 'yarn1-bundle'),
-    files: ['package.json', 'yarn.lock', 'src/entry.js'],
+    fixture: npmFixture('yarn1-bundle'),
+    files: npmFixtureFiles('yarn1-bundle'),
     installed: join('node_modules', '.yarn-integrity'),
     install: ['npx', ['--yes', 'yarn@1.22.22', 'install', '--frozen-lockfile', '--ignore-scripts', '--non-interactive']],
     stats: { packages: 86, skipped: 0, installed: 92, links: 0 },
@@ -59,8 +60,8 @@ const MANAGERS = {
     tampered: 'ms@2.1.3',
   },
   npm: {
-    fixture: join(here, 'fixtures', 'npm-bundle'),
-    files: ['package.json', 'package-lock.json', 'src/entry.js'],
+    fixture: npmFixture('npm-bundle'),
+    files: npmFixtureFiles('npm-bundle'),
     installed: join('node_modules', '.package-lock.json'),
     install: ['npx', ['--yes', 'npm@11.21.0', 'ci', '--ignore-scripts', '--no-audit', '--no-fund']],
     stats: { packages: 92, installed: 92, skipped: 0, tarballs: 86, links: 0 },
@@ -150,12 +151,11 @@ before(async () => {
       const [status] = await once(child, 'close')
       if (status !== 0) throw new Error(`Failed to install fixture deps in ${m.fixture}: ${Buffer.concat(stderrChunks).toString('utf-8')}`)
     }
-    const files = Object.fromEntries(await Promise.all(m.files.map(async (f) => [f, await readFile(join(m.fixture, f), 'utf8')])))
     const installedCopy = await mkdtemp(join(tmpdir(), `stasis-vfs-bundle-${packageManager}-`))
     await hardlinkCopy(m.fixture, installedCopy)
     const r = await run(['bundle', '--scope=full', `--output=${join(installedCopy, 'real.br')}`, `--lockfile=${join(installedCopy, 'real.lock.json')}`, 'src/entry.js'], { cwd: installedCopy })
     if (r.status !== 0) throw new Error(`Failed to build the ${packageManager} oracle bundle: ${r.stderr}`)
-    oracles[packageManager] = { files, installedCopy, bundle: decode(await readFile(join(installedCopy, 'real.br'))), lockfile: await readFile(join(installedCopy, 'real.lock.json'), 'utf-8') }
+    oracles[packageManager] = { files: m.files, installedCopy, bundle: decode(await readFile(join(installedCopy, 'real.br'))), lockfile: await readFile(join(installedCopy, 'real.lock.json'), 'utf-8') }
   }))
 })
 
