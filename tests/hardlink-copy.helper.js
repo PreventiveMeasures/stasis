@@ -1,4 +1,4 @@
-import fsp from 'node:fs/promises'
+import fs from 'node:fs'
 import { join } from 'node:path'
 
 // A clone of the tree at `src` under `dst`, for a test to work on a copy of a fixture: each file
@@ -11,25 +11,31 @@ import { join } from 'node:path'
 // Where `dst` is on another filesystem than `src` (a runner whose tmpdir() is not the checkout's
 // disk), link() fails with EXDEV, and the file is copied instead.
 //
+// One entry at a time, with sync calls: issued all at once through fs/promises, popular-npm-modules'
+// ~2,600 link()/mkdir()/symlink() calls contend on the threadpool and in the kernel, for 2-4x the
+// system CPU in the same wall time -- and its suites copy it once per test, several at a time. The
+// copy is still short enough not to hold up a concurrent test's event loop for long.
+//
 // fs calls go through the module object rather than named imports, so hardlink-copy.test.js can
-// stub link().
-export const hardlinkCopy = async (src, dst) => {
-  await fsp.mkdir(dst, { recursive: true })
-  const entries = await fsp.readdir(src, { withFileTypes: true })
-  await Promise.all(entries.map(async (entry) => {
+// stub linkSync().
+export const hardlinkCopy = async (src, dst) => copyTree(src, dst)
+
+const copyTree = (src, dst) => {
+  fs.mkdirSync(dst, { recursive: true })
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
     const s = join(src, entry.name)
     const d = join(dst, entry.name)
-    if (entry.isDirectory()) await hardlinkCopy(s, d)
-    else if (entry.isSymbolicLink()) await fsp.symlink(await fsp.readlink(s), d)
-    else await linkOrCopy(s, d)
-  }))
+    if (entry.isDirectory()) copyTree(s, d)
+    else if (entry.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(s), d)
+    else linkOrCopy(s, d)
+  }
 }
 
-const linkOrCopy = async (s, d) => {
+const linkOrCopy = (s, d) => {
   try {
-    await fsp.link(s, d)
+    fs.linkSync(s, d)
   } catch (err) {
     if (err.code !== 'EXDEV') throw err
-    await fsp.copyFile(s, d)
+    fs.copyFileSync(s, d)
   }
 }
