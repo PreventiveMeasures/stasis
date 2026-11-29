@@ -17,9 +17,9 @@ stasis-core extract [--output=path/to/dir] [--lock=(frozen|add|replace|ignore|no
 | `--lock=mode` | What to do with the output dir's `stasis.lock.json`, see [The lockfile](#the-lockfile---lock). Defaults to `frozen` when the file is there, else `none`. |
 | positional | The bundle to read: a brotli-compressed `stasis.code.br`, or a `.stasis.tgz` named `stasis.tgz` or `<name>.stasis.tgz`. |
 
-A `.stasis.tgz` is held to the `stasis.lock.json` at its top, as every command
-holds one, before anything is written; its files are then written as a
-`stasis.code.br`'s. The lockfile `--lock=add` writes is derived from the
+A `.stasis.tgz` is held to the `stasis.lock.json` at its top, its first entry,
+as every command holds one, before anything is written; its files are then
+written as a `stasis.code.br`'s. The lockfile `--lock=add` writes is derived from the
 bundle, so it lacks any `repo` the tgz's own lockfile records.
 
 Without any stasis package installed, the repository's
