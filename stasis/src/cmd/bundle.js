@@ -1480,10 +1480,13 @@ function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, mani
   return kind
 }
 
+// The defines a JS build's scan folds by: under `metro`, Metro's release build's beneath those given.
+const scannedDefine = ({ metro, define }) => (metro ? { ...METRO_RELEASE_DEFINE, ...define } : define)
+
 // By the legacy-field resolver with `mainFields` or `metro`, whose per-platform edges a State can't hold.
 async function buildJs(options) {
   const { metro, mainFields } = options
-  if (metro) options = { ...options, mainFields: METRO_MAIN_FIELDS, jsx: true, flow: true, define: { ...METRO_RELEASE_DEFINE, ...options.define } }
+  if (metro) options = { ...options, mainFields: METRO_MAIN_FIELDS, jsx: true, flow: true, define: scannedDefine(options) }
   if (metro || mainFields !== undefined) return buildResolvedJsBundle({ ...options, platforms: metro ? options.platforms : [null] })
   const state = await buildJsBundle(options)
   const bundle = state.sourceBundle
@@ -1538,7 +1541,7 @@ function withExtra(built, cwd, { outputs = [], resources, host = diskHost, name 
 async function buildOfKind(kind, { name, cwd, outputsAt = () => [], extra = true, ...options }) {
   const withExtraOf = (built, resources) => (extra ? withExtra(built, cwd, { outputs: outputsAt(resolve(cwd)), resources }) : built)
   if (kind !== 'js') return withExtraOf({ bundle: await KINDS[kind].build({ ...options, cwd }), root: resolve(cwd) })
-  const built = await buildJs({ ...options, cwd, entries: withNextEntries(name, options.entries, cwd), extra, outputsAt })
+  const built = await buildJs({ ...options, cwd, entries: withNextEntries(name, options.entries, cwd, { define: scannedDefine(options) }), extra, outputsAt })
   return built.stateBuilt ? built : withExtraOf(built, options.resources)
 }
 
@@ -1679,7 +1682,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   const { builds: planned, bundleExtra } = plan ?? { builds: configured?.builds ?? [withConfigDefine(name, options, { cwd, host: project })], bundleExtra: configured !== null }
   if (planned.length === 0) throw new Error(`${name}: no entries given, and ${CONFIG_FILE}'s entries name none`)
   // A next.config.* entry with the files of its app, as each is read below: checked, and reached for Prisma.
-  const builds = planned.map((build) => ({ ...build, entries: withNextEntries(name, build.entries, cwd, project) }))
+  const builds = planned.map((build) => ({ ...build, entries: withNextEntries(name, build.entries, cwd, { host: project, define: scannedDefine(build) }) }))
   // That the Vfs can be globbed for `extra` is checked before anything is fetched.
   if (parseExtraOption(CONFIG_FILE, readConfigFile(name, cwd, project)?.extra).some((pattern) => !pattern.startsWith('!'))) checkGlob()
   const installDevDependencies = installsDevDependencies(name, cwd, project)

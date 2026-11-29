@@ -161,6 +161,56 @@ test('nextAppFiles takes the pageExtensions the config lists, and refuses those 
   t.assert.deepStrictEqual(filesOf(join(tmp, 'broken'), { 'app/page.tsx': '', 'app/page.page.tsx': '', 'next.config.mjs': 'export default { pageExtensions: [\n' }), ['app/page.tsx'])
 }))
 
+const PRODUCTION = { 'process.env.NODE_ENV': 'production' }
+const DEVELOPMENT = { 'process.env.NODE_ENV': 'development' }
+const IS_DEV = "const isDev = process.env.NODE_ENV !== 'production'\n"
+const BY_NODE_ENV = `${IS_DEV}\nconst nextConfig = {\n  pageExtensions: isDev\n    ? ['tsx', 'ts', 'jsx', 'js', 'dev.tsx', 'dev.ts']\n    : ['tsx', 'ts', 'jsx', 'js'],\n}\n\nexport default nextConfig\n`
+
+test('nextAppFiles reads pageExtensions by the build\'s defines, through a const the config binds once', withTmp((t, tmp) => {
+  const tree = { 'app/page.tsx': '', 'app/debug/page.dev.tsx': '', 'pages/tools.dev.ts': '' }
+  const of = (dir, source, define, config = 'next.config.mjs') => {
+    writeTree(dir, { ...tree, [config]: source })
+    return nextAppFiles('t', join(dir, config), { define })
+  }
+  // In a pages directory, `tools.dev.ts` is a page by `ts` alone.
+  t.assert.deepStrictEqual(of(join(tmp, 'production'), BY_NODE_ENV, PRODUCTION), ['app/page.tsx', 'pages/tools.dev.ts'])
+  t.assert.deepStrictEqual(of(join(tmp, 'development'), BY_NODE_ENV, DEVELOPMENT), ['app/debug/page.dev.tsx', 'app/page.tsx', 'pages/tools.dev.ts'])
+  const decided = {
+    // Tested in place, a side in parentheses.
+    inline: "export default { pageExtensions: process.env.NODE_ENV === 'production' ? ['tsx', 'ts'] : (['tsx', 'ts', 'dev.tsx']) }\n",
+    // A branch the defines keep from running sets nothing.
+    statement: `${IS_DEV}const config = {}\nif (isDev) config.pageExtensions = ['tsx', 'ts', 'dev.tsx']\nelse config.pageExtensions = ['tsx', 'ts']\nexport default config\n`,
+    object: `${IS_DEV}export default isDev ? { pageExtensions: ['tsx', 'ts', 'dev.tsx'] } : { pageExtensions: ['tsx', 'ts'] }\n`,
+    // A const of a const, exported, typed, and the lists `as const`.
+    typed: "export const env: string = process.env.NODE_ENV\nconst isDev = !(env === 'production')\nexport default { pageExtensions: isDev ? ['tsx', 'ts', 'dev.tsx'] as const : ['tsx', 'ts'] as const }\n",
+  }
+  for (const [what, source] of Object.entries(decided)) {
+    const config = what === 'typed' ? 'next.config.ts' : 'next.config.mjs'
+    t.assert.deepStrictEqual(of(join(tmp, what, 'p'), source, PRODUCTION, config), ['app/page.tsx', 'pages/tools.dev.ts'], what)
+    t.assert.deepStrictEqual(of(join(tmp, what, 'd'), source, DEVELOPMENT, config), ['app/debug/page.dev.tsx', 'app/page.tsx', 'pages/tools.dev.ts'], what)
+  }
+  // Undecided: without a define of what the test reads, or through a name that is no const the file binds once, at
+  // its top, before the test.
+  const ternary = "pageExtensions: isDev ? ['tsx', 'dev.tsx'] : ['tsx']"
+  const undecided = {
+    none: [BY_NODE_ENV, undefined],
+    other: [BY_NODE_ENV, { __DEV__: false }],
+    let: [`let isDev = process.env.NODE_ENV !== 'production'\nexport default { ${ternary} }\n`, PRODUCTION],
+    written: [`${IS_DEV}isDev = true\nexport default { ${ternary} }\n`, PRODUCTION],
+    shadowed: [`${IS_DEV}export default (phase, { isDev }) => ({ ${ternary} })\n`, PRODUCTION],
+    nested: [`{\n  ${IS_DEV}}\nexport default { ${ternary} }\n`, PRODUCTION],
+    before: [`export default { ${ternary} }\n${IS_DEV}`, PRODUCTION],
+    // A config that binds `process` reads its own.
+    own: [`const process = { env: {} }\n${IS_DEV}export default { ${ternary} }\n`, PRODUCTION],
+  }
+  for (const [what, [source, define]] of Object.entries(undecided)) {
+    t.assert.throws(() => of(join(tmp, what), source, define), /^Error: t: .*next\.config\.mjs sets pageExtensions by a test the build's defines don't decide \(at offset \d+\): define what it tests, or name the app's entries instead$/u, what)
+  }
+  // The side taken is read as any value is.
+  t.assert.throws(() => of(join(tmp, 'call'), `${IS_DEV}export default { pageExtensions: isDev ? ['tsx'] : ['tsx'].concat([]) }\n`, PRODUCTION), /sets pageExtensions other than as a list of extensions/u)
+  t.assert.throws(() => of(join(tmp, 'twice'), `${IS_DEV}const a = { pageExtensions: isDev ? ['tsx'] : ['ts'] }\nexport default { ...a, pageExtensions: ['tsx'] }\n`, PRODUCTION), /sets pageExtensions to different lists/u)
+}))
+
 test('nextAppFiles follows links as Next lists the app directory', withTmp((t, tmp) => {
   writeTree(tmp, { 'shared/routes/page.tsx': '', 'shared/layout.tsx': '' })
   const app = join(tmp, 'web')
@@ -182,6 +232,10 @@ test('withNextEntries spells an app\'s files from its next.config.* entry, each 
   // A config with no app beside it, and one that isn't there (the build's to refuse), are themselves alone.
   t.assert.deepStrictEqual(withNextEntries('t', ['apps/none/next.config.js', 'apps/gone/next.config.js'], tmp), ['apps/none/next.config.js', 'apps/gone/next.config.js'])
   t.assert.deepStrictEqual(withNextEntries('t', ['apps/cli.ts'], tmp), ['apps/cli.ts'])
+  // Its config read by the build's define.
+  writeTree(join(tmp, 'apps/env'), { 'next.config.mjs': BY_NODE_ENV, 'app/page.tsx': '', 'app/page.dev.tsx': '' })
+  t.assert.deepStrictEqual(withNextEntries('t', ['apps/env/next.config.mjs'], tmp, { define: PRODUCTION }), ['apps/env/next.config.mjs', 'apps/env/app/page.tsx'])
+  t.assert.deepStrictEqual(withNextEntries('t', ['apps/env/next.config.mjs'], tmp, { define: DEVELOPMENT }), ['apps/env/next.config.mjs', 'apps/env/app/page.dev.tsx', 'apps/env/app/page.tsx'])
   t.assert.equal(nextConfigIn(join(tmp, 'apps/web')), 'next.config.ts')
   t.assert.equal(nextConfigIn(join(tmp, 'apps')), undefined)
 }))
@@ -215,6 +269,22 @@ test('stasis bundle builds a next.config.* entry as the app\'s entries, with the
   const configured = readBundle(join(tmp, 'web.br'))
   t.assert.deepStrictEqual([...configured.entries].toSorted(), NEXT_ENTRIES)
   t.assert.deepStrictEqual([...configured.sources.keys()].toSorted(), NEXT_SOURCES)
+}))
+
+// The app, its pageExtensions by NODE_ENV, and a page of its dev build's alone.
+const nextAppByEnv = { ...nextApp, 'next.config.mjs': BY_NODE_ENV, 'app/debug/page.dev.tsx': 'export default function Debug() { return null }\n' }
+const BY_ENV_ENTRIES = ['app/api/hello/route.ts', 'app/layout.tsx', 'app/page.tsx', 'next.config.mjs', 'proxy.ts']
+const BY_ENV_DEV_ENTRIES = [...BY_ENV_ENTRIES, 'app/debug/page.dev.tsx'].toSorted()
+
+test('stasis bundle reads a Next app\'s config by the build\'s define, stasis.config.json\'s too', withTmp(async (t, tmp) => {
+  writeTree(tmp, nextAppByEnv)
+  const dev = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, define: DEVELOPMENT })
+  t.assert.deepStrictEqual([...dev.entries].toSorted(), BY_ENV_DEV_ENTRIES)
+  await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true }), /sets pageExtensions by a test the build's defines don't decide/u)
+  writeTree(tmp, { 'stasis.config.json': json({ define: 'process.env.NODE_ENV="production"', entries: { 'next.config.mjs': { typescript: true } } }) })
+  const r = await runCli(['bundle', '--output=web.br'], tmp)
+  t.assert.equal(r.status, 0, r.stderr)
+  t.assert.deepStrictEqual([...readBundle(join(tmp, 'web.br')).entries].toSorted(), BY_ENV_ENTRIES)
 }))
 
 test('a pattern among stasis.config.json\'s entries stands for each Next app\'s config it matches', withTmp(async (t, tmp) => {
@@ -257,4 +327,11 @@ test('buildGitHubBundle takes a Next app\'s next.config.* for its entries, and s
   const named = { ...workspace, 'apps/web/package.json': json({ name: 'web', version: '1.0.0', main: 'lib/headers.mjs' }) }
   t.assert.deepStrictEqual(await suggestedEntries({ vfs: vfsOf(named), cwd: '/apps/web' }), ['lib/headers.mjs'])
   t.assert.deepStrictEqual(await suggestedEntries({ vfs: vfsOf(workspace), cwd: '/apps/web' }), ['next.config.mjs'])
+})
+
+test('buildGitHubBundle reads a Next app\'s config by the build\'s define', async (t) => {
+  const byEnv = { ...workspace, ...Object.fromEntries(Object.entries(nextAppByEnv).map(([file, content]) => [`apps/web/${file}`, content])) }
+  const build = (define) => buildGitHubBundle({ github: 'ExodusOSS/example', sha: 'a'.repeat(40), packageManager: 'pnpm', client: fakeClient(byEnv), directory: 'apps/web', typescript: true, define })
+  t.assert.deepStrictEqual([...(await build(PRODUCTION)).bundle.entries].toSorted(), BY_ENV_ENTRIES)
+  t.assert.deepStrictEqual([...(await build(DEVELOPMENT)).bundle.entries].toSorted(), BY_ENV_DEV_ENTRIES)
 })

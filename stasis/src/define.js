@@ -43,7 +43,7 @@ export function parseDefineFlags(name, texts) {
 
 const UNKNOWN = Symbol('unknown')
 // Gone by the time Metro folds (Babel keeps no parentheses, and TypeScript's are stripped first).
-const WRAPPERS = new Set(['ParenthesizedExpression', 'TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'TSTypeAssertion'])
+export const WRAPPERS = new Set(['ParenthesizedExpression', 'TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'TSTypeAssertion'])
 const EQUALITY = new Set(['===', '!==', '==', '!='])
 const SKIP_KEYS = new Set(['type', 'loc', 'range', 'start', 'end', 'typeAnnotation', 'returnType', 'typeParameters', 'typeArguments'])
 // The child a node of each type binds or writes; functions, `delete` and for-in/of are ownPaths' own.
@@ -80,10 +80,11 @@ function memberPath(node, written = false) {
   return parts.join('.')
 }
 
-// A declaration of `process` or an assignment to `process.env.NODE_ENV` makes it the file's own, not the define's.
-// What is only declared for the type checker (`declare const __DEV__: boolean`) binds nothing.
+// A declaration of `process` or an assignment to `process.env.NODE_ENV` makes it the file's own, not the define's:
+// each path the file binds or writes, by how many times. What is only declared for the type checker
+// (`declare const __DEV__: boolean`) binds nothing.
 function ownPaths(program) {
-  const paths = new Set()
+  const paths = new Map()
   const target = (node) => {
     if (!node) return
     if (node.type === 'ObjectPattern') for (const p of node.properties) target(p.type === 'RestElement' ? p.argument : p.value)
@@ -94,7 +95,7 @@ function ownPaths(program) {
     else {
       // An identifier, or a member (through any wrapper) as far as it is static; nothing else names a path.
       const path = memberPath(node, true)
-      if (path !== null) paths.add(path)
+      if (path !== null) paths.set(path, (paths.get(path) ?? 0) + 1)
     }
   }
   const visit = (node) => {
@@ -121,13 +122,30 @@ function owned(own, key) {
   return false
 }
 
+// Each `const` of the module's scope (exported or not) by its name, where that declaration is the one binding of the
+// name in the file and nothing writes it: what the name reads anywhere in the file.
+function moduleConstants(program, own) {
+  const constants = new Map()
+  for (const statement of program.body) {
+    const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement
+    if (declaration?.type !== 'VariableDeclaration' || declaration.kind !== 'const' || declaration.declare === true) continue
+    for (const declarator of declaration.declarations) {
+      if (declarator.id.type === 'Identifier' && declarator.init && own.get(declarator.id.name) === 1) constants.set(declarator.id.name, declarator)
+    }
+  }
+  return constants
+}
+
 // For a branch whose test folds, the children to walk: the test and the side that runs. null where no define applies
-// to the file (each one given is the file's own).
-export function branchFolder(defines, program) {
-  if (defines.size === 0) return null
+// to the file (each one given is the file's own). `constants`: a name read after the module's `const` that is its one
+// binding (moduleConstants) folds as that const's value does. The scan leaves it off, folding only what it is sure
+// Metro folds; it is for a file read, not bundled (a next.config.*).
+export function branchFolder(defines, program, { constants = false } = {}) {
+  if (defines.size === 0 && !constants) return null
   const own = ownPaths(program)
   const values = new Map([...defines].filter(([key]) => !owned(own, key)))
-  if (values.size === 0) return null
+  const declared = constants ? moduleConstants(program, own) : new Map()
+  if (values.size === 0 && declared.size === 0) return null
 
   const folded = memoized((node) => evaluate(node))
   const fold = (node) => (node ? folded(node) : UNKNOWN)
@@ -143,7 +161,10 @@ export function branchFolder(defines, program) {
       case 'Identifier':
       case 'MemberExpression': {
         const path = memberPath(node)
-        return path !== null && values.has(path) ? values.get(path) : UNKNOWN
+        if (path !== null && values.has(path)) return values.get(path)
+        // Read before its declaration, a const is no value yet; and so no const's value reads itself.
+        const declarator = node.type === 'Identifier' ? declared.get(node.name) : undefined
+        return declarator !== undefined && declarator.end <= node.start ? fold(declarator.init) : UNKNOWN
       }
       case 'UnaryExpression': {
         // Metro folds a `void` of a literal alone (`void 0`).
