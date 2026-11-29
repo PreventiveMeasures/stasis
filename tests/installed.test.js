@@ -248,7 +248,23 @@ test('npm: a project beneath a directory named node_modules is found by its own 
   for (const [label, byDir] of await bundledEach(dir)) t.assert.deepStrictEqual(byDir['node_modules/dep'], { github: 'o/dep', directory: '', commit: SHA.dep }, `${label}: its own`)
 }))
 
-test("npm's and yarn's records: one missing or unreadable, or both at once, records nothing, and fails no build; a yarn.lock that can't be read does", withTmp(async (t, dir) => {
+// What a build warns of an install record that is there but can't be read, at `tail` (its path from the
+// project), for `why`: nothing, as of one missing, is read of it.
+const unreadRecord = (tail, why) => new RegExp(`^\\[stasis\\] .*[\\\\/]${tail.replaceAll('.', '\\.').replaceAll('/', '[\\\\/]')}: ${why}; read as no install record, so no package installed there records its integrity, patch or commit$`, 'u')
+
+// Each console.warn line `run()` gives, as one string.
+async function warnedBy(t, run) {
+  const lines = []
+  t.mock.method(console, 'warn', (...args) => lines.push(args.join(' ')))
+  try {
+    await run()
+  } finally {
+    console.warn.mock.restore()
+  }
+  return lines
+}
+
+test("npm's and yarn's records: one missing or unreadable, or both at once, records nothing, and fails no build, the unreadable one with a warning; a yarn.lock that can't be read does", withTmp(async (t, dir) => {
   writeProject(dir, ['dep'])
   writePackage(dir, 'node_modules/dep', { name: 'dep', repository: 'github:o/dep' })
   const npm = JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/dep': { version: '1.0.0', resolved: `git+ssh://git@github.com/o/dep.git#${SHA.dep}` } } })
@@ -265,26 +281,44 @@ test("npm's and yarn's records: one missing or unreadable, or both at once, reco
     ['yarn.lock alone', { 'yarn.lock': yarn }],
     ["npm's and yarn's", { 'node_modules/.package-lock.json': npm, 'node_modules/.yarn-integrity': yarnIntegrity, 'yarn.lock': yarn }],
   ]
+  const warns = {
+    'an unreadable hidden lockfile': unreadRecord('node_modules/.package-lock.json', '.+'),
+    'a hidden lockfile of no packages': unreadRecord('node_modules/.package-lock.json', 'not a lockfile'),
+    'an unreadable .yarn-integrity': unreadRecord('node_modules/.yarn-integrity', '.+'),
+  }
   for (const [i, [label, files, repo = { github: 'o/dep' }]] of layouts.entries()) {
     for (const file of ['node_modules/.package-lock.json', 'node_modules/.yarn-integrity', 'yarn.lock']) rmSync(join(dir, file), { force: true })
     for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), text)
+    let modules
     // eslint-disable-next-line no-await-in-loop -- each build reads the records the one before it left
-    t.assert.deepStrictEqual((await bundled(dir, `b${i}`))['node_modules/dep'], repo, label)
+    const lines = (await warnedBy(t, async () => (modules = await bundled(dir, `b${i}`)))).filter((line) => line.includes('install record'))
+    t.assert.deepStrictEqual(modules['node_modules/dep'], repo, label)
+    t.assert.strictEqual(lines.length, warns[label] ? 1 : 0, `${label}: ${lines.join('\n')}`)
+    if (warns[label]) t.assert.match(lines[0], warns[label], label)
   }
+  // .yarn-integrity alone, with a yarn.lock that can't be read: the build stops at it, as the lockfile
+  // beside node_modules, and warns of nothing first, as .yarn-integrity is read with it.
+  rmSync(join(dir, 'node_modules/.package-lock.json'))
   writeFileSync(join(dir, 'yarn.lock'), yarn.replace('# THIS', '# this'))
-  await t.assert.rejects(bundled(dir, 'unreadable'), /yarn\.lock: expected yarn's header/u, 'a yarn.lock yarn would not write')
+  const lines = await warnedBy(t, () => t.assert.rejects(bundled(dir, 'unreadable'), /yarn\.lock: expected yarn's header/u, 'a yarn.lock yarn would not write'))
+  t.assert.deepStrictEqual(lines.filter((line) => line.includes('install record')), [])
 }))
 
-test("pnpm's lockfile copy missing or unreadable records nothing, and fails no build", withTmp(async (t, dir) => {
+test("pnpm's lockfile copy missing or unreadable records nothing, and fails no build, the unreadable one with a warning", withTmp(async (t, dir) => {
   writePnpmProject(dir, [{ name: 'dep', key: `dep@git+https://git@github.com:o/dep.git#${SHA.dep}`, store: `dep@git+https+++git@github.com+o+dep.git+${SHA.dep}`, resolution: `{commit: ${SHA.dep}, repo: 'git@github.com:o/dep.git', type: git}`, pkg: { repository: 'github:o/dep' } }])
   const lock = join(dir, 'node_modules', '.pnpm', 'lock.yaml')
   const text = readFileSync(lock, 'utf8')
-  const cases = [['read', text, { github: 'o/dep', directory: '', commit: SHA.dep }], ['unreadable', text.replace("lockfileVersion: '9.0'", "lockfileVersion: '6.0'")], ['missing', null]]
-  for (const [label, written, repo = { github: 'o/dep' }] of cases) {
+  const unread = unreadRecord('node_modules/.pnpm/lock.yaml', 'lockfileVersion: unsupported version: expected "9\\.0", found the string "6\\.0"')
+  const cases = [['read', text, { github: 'o/dep', directory: '', commit: SHA.dep }], ['unreadable', text.replace("lockfileVersion: '9.0'", "lockfileVersion: '6.0'"), undefined, unread], ['missing', null]]
+  for (const [label, written, repo = { github: 'o/dep' }, warning] of cases) {
     rmSync(lock, { force: true })
     if (written !== null) writeFileSync(lock, written)
+    let modules
     // eslint-disable-next-line no-await-in-loop -- each build reads the lockfile copy the one before it left
-    t.assert.deepStrictEqual(Object.values(await bundled(dir, label)).filter(Boolean), [repo], label)
+    const lines = (await warnedBy(t, async () => (modules = await bundled(dir, label)))).filter((line) => line.includes('install record'))
+    t.assert.deepStrictEqual(Object.values(modules).filter(Boolean), [repo], label)
+    t.assert.strictEqual(lines.length, warning ? 1 : 0, `${label}: ${lines.join('\n')}`)
+    if (warning) t.assert.match(lines[0], warning, label)
   }
 }))
 

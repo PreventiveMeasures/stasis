@@ -2,14 +2,15 @@ import { hash } from 'node:crypto'
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path'
 
 import { isValidRepoField } from '@exodus/stasis-core/bundle'
-import { parseGithubRepository, readJson, readText } from '@exodus/stasis-core/bundle-util'
+import { parseGithubRepository, readText } from '@exodus/stasis-core/bundle-util'
 import { diskHost } from '@exodus/stasis-core/host'
 import { hexIntegrity, isNpmInstalled, isPlainObject, memoized, moduleInfo, relativeEscapes, tarballIntegrityOf, toPosix, upsert, withoutBom } from '@exodus/stasis-core/util'
 import { parsePnpmLockfile } from '@preventive/lockfile/pnpm.js'
 import { parseYaml } from '@preventive/lockfile/yaml.js'
 import { parseYarn1Lockfile } from '@preventive/lockfile/yarn1.js'
 
-// What the package manager that laid out a node_modules recorded there; one missing or unreadable names nothing.
+// What the package manager that laid out a node_modules recorded there; one missing names nothing, and so does
+// one that can't be read, which is said so (RECORD).
 
 function githubCommit(repo, commit) {
   const github = parseGithubRepository(repo)
@@ -49,15 +50,31 @@ const npmCommit = (resolved) => {
 
 const unreadable = (file, cause) => new Error(`${file}: ${cause?.message ?? 'not a lockfile'}`, { cause })
 
-function parseLock(file, host, strict, parse) {
+// What a file that is there but can't be read is taken as, by what reads it: the lockfile beside a
+// node_modules stops the build (LOCKFILE); an install record names nothing, as one missing does, and is
+// said so, once a process for each way it can't be (each build of several reads it anew), as what the
+// packages it installed record goes with it (RECORD); the yarn.lock .yarn-integrity is read with names
+// nothing (QUIET), as the build then reads it as the lockfile beside it, and so does .modules.yaml, whose
+// locations alone go with it, each package then held by its name and version.
+const LOCKFILE = (file, cause) => {
+  throw unreadable(file, cause)
+}
+const warned = new Set()
+const RECORD = (file, cause) => {
+  const warning = `[stasis] ${unreadable(file, cause).message}; read as no install record, so no package installed there records its integrity, patch or commit`
+  if (!warned.has(warning)) console.warn(warning)
+  warned.add(warning)
+  return undefined
+}
+const QUIET = () => undefined
+
+function parseLock(file, host, onUnreadable, parse) {
   const text = readText(host, file)
-  if (text === null && strict && host.stat(file) !== null) throw new Error(`${file}: can't be read`)
-  if (text === null) return undefined
+  if (text === null) return host.stat(file) === null ? undefined : onUnreadable(file, new Error("can't be read"))
   try {
     return parse(withoutBom(text))
   } catch (cause) {
-    if (strict) throw unreadable(file, cause)
-    return undefined
+    return onUnreadable(file, cause)
   }
 }
 
@@ -75,14 +92,11 @@ function byId(entries) {
   return (location, version, name) => (name === undefined ? undefined : find(name, version)) ?? find(nameAt(location), version)
 }
 
-function npmLocks(file, host, strict) {
-  const parsed = parseLock(file, host, strict, (text) => ({ packages: JSON.parse(text).packages }))
+function npmLocks(file, host, onUnreadable) {
+  const parsed = parseLock(file, host, onUnreadable, (text) => ({ packages: JSON.parse(text).packages }))
   if (parsed === undefined) return undefined
   const { packages } = parsed
-  if (!isPlainObject(packages)) {
-    if (strict) throw unreadable(file)
-    return undefined
-  }
+  if (!isPlainObject(packages)) return onUnreadable(file)
   return (location) => {
     const entry = Object.hasOwn(packages, location) ? packages[location] : undefined
     return isPlainObject(entry) ? { version: entry.version, repo: repoAt(npmCommit(entry.resolved)), integrity: entry.integrity } : undefined
@@ -104,7 +118,7 @@ export const yarnDirectory = ({ patterns, resolution }, { linked = true } = {}) 
   : undefined)
 
 // A directory's entry as .yarn-integrity has it resolved, at ''.
-const yarnEntries = (file, host, strict) => parseLock(file, host, strict, (text) => {
+const yarnEntries = (file, host, onUnreadable) => parseLock(file, host, onUnreadable, (text) => {
   const entries = new Set(Object.values(parseYarn1Lockfile(text, { checkVersions: false }).packages))
   return [...entries].map(({ patterns, name, version, resolution }) => {
     const local = yarnDirectory({ patterns, resolution }, { linked: false })
@@ -134,7 +148,7 @@ function patchLocator(file, patchers, host) {
   const base = pnpmBase(file)
   const settings = join(base, 'pnpm-workspace.yaml')
   const named = memoized(() => {
-    const patches = parseLock(settings, host, true, parseYaml)?.patchedDependencies
+    const patches = parseLock(settings, host, LOCKFILE, parseYaml)?.patchedDependencies
     return isPlainObject(patches) ? patches : {}
   })
   // Every file named for the hash held to it; of two of one text, the first named, as deptree records it.
@@ -157,7 +171,7 @@ function patchLocator(file, patchers, host) {
 // Where pnpm hoists, the key of the package it put at each location from `dir` (pnpm 10 to 12 write .modules.yaml as
 // JSON), as its `hoistedLocations` records them; a location given two keys, none. None recorded, or unreadable, none.
 function hoistedAt(dir, host) {
-  const modules = parseLock(join(dir, 'node_modules', '.modules.yaml'), host, false, (text) => {
+  const modules = parseLock(join(dir, 'node_modules', '.modules.yaml'), host, QUIET, (text) => {
     try {
       return JSON.parse(text)
     } catch {
@@ -181,9 +195,12 @@ function hoistedAt(dir, host) {
 // the place of one it left out (a devDependency `pnpm install --prod` skips) holds whatever hoists into it. `named`
 // carries the names this one lists. Any other location's package is, with `hoisted` (hoistedAt's), the one of the key
 // pnpm put there, else (one the lockfile lacks, or none recorded) held by its name and version: a workspace's
-// dependency nested in it, the top-level location of its name may hold another version, hoisted from deeper.
-function pnpmLocks(file, host, strict, { aliases, hoisted } = {}) {
-  const parsed = parseLock(file, host, strict, (text) => ({ lockfile: parsePnpmLockfile(text).lockfile }))
+// dependency nested in it, the top-level location of its name may hold another version, hoisted from deeper. pnpm's
+// copy is its current lockfile, whose snapshots of an install that left devDependencies out keep in their keys the
+// optional peers only those install, and lose their edges to them.
+function pnpmLocks(file, host, onUnreadable, { aliases, hoisted } = {}) {
+  const current = basename(file) === 'lock.yaml'
+  const parsed = parseLock(file, host, onUnreadable, (text) => ({ lockfile: parsePnpmLockfile(text, { current }).lockfile }))
   if (parsed === undefined) return undefined
   const { lockfile } = parsed
   // Of its patches alone: the cache keeps a run's locators, which must not hold the lockfile.
@@ -240,21 +257,26 @@ const MANAGERS = [
     marker: '.package-lock.json',
     lockfiles: ['npm-shrinkwrap.json', 'package-lock.json'],
     installed: (dir, host) => {
-      const locks = npmLocks(join(dir, 'node_modules', '.package-lock.json'), host)
+      const locks = npmLocks(join(dir, 'node_modules', '.package-lock.json'), host, RECORD)
       return locks && ((location, version) => {
         const record = locks(location)
         return record?.version === version ? record : undefined
       })
     },
-    locks: (file, host) => npmLocks(file, host, true),
+    locks: (file, host) => npmLocks(file, host, LOCKFILE),
     none: () => 'it locks none there',
   },
   {
     marker: '.yarn-integrity',
     lockfiles: ['yarn.lock'],
     installed: (dir, host) => {
-      const integrity = readJson(join(dir, 'node_modules', '.yarn-integrity'), host)?.lockfileEntries
-      const entries = isPlainObject(integrity) && yarnEntries(join(dir, 'yarn.lock'), host)
+      const file = join(dir, 'node_modules', '.yarn-integrity')
+      const integrity = parseLock(file, host, RECORD, (text) => {
+        const { lockfileEntries } = JSON.parse(text)
+        if (!isPlainObject(lockfileEntries)) throw new Error('no lockfileEntries')
+        return lockfileEntries
+      })
+      const entries = integrity !== undefined && yarnEntries(join(dir, 'yarn.lock'), host, QUIET)
       if (!entries) return undefined
       // What .yarn-integrity has of an entry installed otherwise: a changed yarn.lock often moves a git dependency's commit.
       const installedAs = ({ patterns, record }) => patterns.map((pattern) => (Object.hasOwn(integrity, pattern) ? integrity[pattern] : 'none')).find((resolved) => resolved !== record.resolved)
@@ -263,7 +285,7 @@ const MANAGERS = [
         return [entry.id, resolved === undefined ? entry.record : { version: entry.record.version, resolved }]
       }))
     },
-    locks: (file, host) => byId(yarnEntries(file, host, true).map(({ id, record }) => [id, record])),
+    locks: (file, host) => byId(yarnEntries(file, host, LOCKFILE).map(({ id, record }) => [id, record])),
     none: (version) => `${version}; it locks none`,
   },
   {
@@ -272,9 +294,9 @@ const MANAGERS = [
     // Its copy of the lockfile missing, .modules.yaml's locations still place what pnpm-lock.yaml locks.
     installed: (dir, host) => {
       const hoisted = hoistedAt(dir, host)
-      return pnpmLocks(join(dir, 'node_modules', '.pnpm', 'lock.yaml'), host, false, { hoisted })?.named ?? (hoisted && Object.assign(() => undefined, { hoisted }))
+      return pnpmLocks(join(dir, 'node_modules', '.pnpm', 'lock.yaml'), host, RECORD, { hoisted })?.named ?? (hoisted && Object.assign(() => undefined, { hoisted }))
     },
-    locks: (file, host, { aliases, hoisted }) => pnpmLocks(file, host, true, { aliases, hoisted }).named,
+    locks: (file, host, { aliases, hoisted }) => pnpmLocks(file, host, LOCKFILE, { aliases, hoisted }).named,
     none: (version) => `${version}; it locks none`,
   },
 ]
@@ -295,7 +317,7 @@ function layoutOf(dir, host) {
 // pnpm's, where it isolates: `store`'s lock.yaml held to the pnpm-lock.yaml of the directory the store is in.
 function storeOf(store, host) {
   const lockfile = join(dirname(dirname(store)), 'pnpm-lock.yaml')
-  return { installed: pnpmLocks(join(store, 'lock.yaml'), host)?.stored ?? NONE, lockfile, locks: pnpmLocks(lockfile, host, true)?.stored, none: () => 'it locks none there' }
+  return { installed: pnpmLocks(join(store, 'lock.yaml'), host, RECORD)?.stored ?? NONE, lockfile, locks: pnpmLocks(lockfile, host, LOCKFILE)?.stored, none: () => 'it locks none there' }
 }
 
 const commitLabel = (repo) => (repo ? `${repo.github}${repo.directory ? `/${repo.directory}` : ''}@${repo.commit}` : 'none')
