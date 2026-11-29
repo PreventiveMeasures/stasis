@@ -511,7 +511,12 @@ bundle: node_modules/dep/.npmrc is a file no bundle may carry
   where installed from its source; a Soldeer zip's `checksum` sha256). A build
   from a lockfile alone records what deptree fetches it with; a build from
   disk, what the package manager's install record names (yarn 1's only where
-  `yarn.lock` locks a sha512).
+  `yarn.lock` locks a sha512). An install record that is there but can't be read
+  (npm's `node_modules/.package-lock.json`, `node_modules/.yarn-integrity`,
+  pnpm's `node_modules/.pnpm/lock.yaml`) names nothing, as one missing does: the
+  packages it installed record no `integrity`, `patch` or commit, and are held
+  to the lockfile beside them by version alone. The build goes on, with a
+  warning naming the record and why it can't be read.
 
   Wherever a build, `--add`, `stasis add` or a run meets a recorded `integrity`
   or `patch`, bundled or not, it is held to how the package was installed: the
@@ -583,7 +588,8 @@ bundle: node_modules/dep/.npmrc is a file no bundle may carry
 
   Each is the publisher's or the package manager's word, checked against no
   repository; an unreadable lockfile, save the one beside a `node_modules`,
-  records none rather than stopping the build. First-party buckets carry none.
+  records none rather than stopping the build (an install record with a
+  warning, as for `integrity`). First-party buckets carry none.
   Like the bundle's own `repo`, it is metadata: never written to the lockfile,
   never attested, never checked against a `package.json` or another artifact.
   A run fills it in where a record has none, and a merge (`stasis add`,
