@@ -2,6 +2,7 @@
 // hardlinks where it can, and copies where link() fails with EXDEV, as it does on a runner whose
 // tmpdir() is on another filesystem than the checkout.
 import { test } from 'node:test'
+import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,7 +26,7 @@ const makeTree = async (src) => {
   await fsp.symlink(join('nested', 'b.txt'), join(src, 'link'))
 }
 
-const failingLink = (code) => async (s, d) => {
+const failingLink = (code) => (s, d) => {
   throw Object.assign(new Error(`${code}: link '${s}' -> '${d}'`), { code, syscall: 'link', path: s, dest: d })
 }
 
@@ -47,7 +48,7 @@ test('hardlinks each file, and keeps a symlink a symlink', withTmp(async (t, src
 
 test('copies a file link() refuses with EXDEV, and keeps a symlink a symlink', withTmp(async (t, src, dst) => {
   await makeTree(src)
-  const link = t.mock.method(fsp, 'link', failingLink('EXDEV'))
+  const link = t.mock.method(fs, 'linkSync', failingLink('EXDEV'))
   await hardlinkCopy(src, dst)
   t.assert.equal(link.mock.callCount(), files.length)
   const [copied, source] = await Promise.all([inodes(dst), inodes(src)])
@@ -59,10 +60,9 @@ test('copies a file link() refuses with EXDEV, and keeps a symlink a symlink', w
   t.assert.equal(await fsp.readFile(join(src, 'a.txt'), 'utf8'), 'a\n')
 }))
 
-// One file, so nothing else is still in flight when the copy rejects and the directory is removed.
 test('rethrows any other link() error', withTmp(async (t, src, dst) => {
   await fsp.mkdir(src)
   await fsp.writeFile(join(src, 'a.txt'), 'a\n')
-  t.mock.method(fsp, 'link', failingLink('EPERM'))
+  t.mock.method(fs, 'linkSync', failingLink('EPERM'))
   await t.assert.rejects(hardlinkCopy(src, dst), { code: 'EPERM' })
 }))

@@ -46,14 +46,31 @@ jobs:
       # Install here so the tests don't pay the network cost (or fail under
       # network outages) on every CI run — each test's before() hook only runs
       # install as a local-dev fallback when node_modules is missing.
-      - run: pnpm -C tests/fixtures/popular-npm-modules i --frozen-lockfile
-      - run: pnpm -C tests/fixtures/cli-run-import-tsx i --frozen-lockfile
+      #
       # pnpm-bundle, yarn1-bundle and npm-bundle are one package set under pnpm's default isolated
       # layout and yarn 1's and npm's hoisted ones: the @exodus/stasis/vfs-bundle tests compare the
       # lockfile-built virtual trees against them. npm is pinned, as the tests reproduce it: Node 24's
       # own npm is older than any npm 11 they do. yarn and npm are the root devDependencies, locked
       # (with integrity) in pnpm-lock.yaml, rather than fetched unverified through npx.
-      - run: pnpm -C tests/fixtures/pnpm-bundle i --frozen-lockfile
-      - run: node_modules/.bin/yarn --cwd tests/fixtures/yarn1-bundle install --frozen-lockfile --ignore-scripts --non-interactive
-      - run: node_modules/.bin/npm --prefix tests/fixtures/npm-bundle ci --ignore-scripts --no-audit --no-fund
+      #
+      # The installs are independent (each in its own directory; pnpm's store and npm's and yarn's
+      # caches take concurrent writers) and mostly wait on the registry, so they run side by side
+      # rather than each waiting its turn. Each is waited on by its pid, so any one failing fails the
+      # step.
+      - name: Install the fixtures' dependencies
+        run: |
+          pids=()
+          pnpm -C tests/fixtures/popular-npm-modules i --frozen-lockfile & pids+=($!)
+          pnpm -C tests/fixtures/cli-run-import-tsx i --frozen-lockfile & pids+=($!)
+          pnpm -C tests/fixtures/pnpm-bundle i --frozen-lockfile & pids+=($!)
+          node_modules/.bin/yarn --cwd tests/fixtures/yarn1-bundle install --frozen-lockfile --ignore-scripts --non-interactive & pids+=($!)
+          node_modules/.bin/npm --prefix tests/fixtures/npm-bundle ci --ignore-scripts --no-audit --no-fund & pids+=($!)
+          for pid in "${pids[@]}"; do wait "$pid"; done
+      # The suite spawns ~2,800 node processes (the CLI, the programs it runs, the bundler helpers),
+      # each of which would compile the modules it loads afresh (~150 for a `stasis bundle`). Node's
+      # compile cache keeps V8's code for them on disk for every later process to load instead (~10%
+      # of the suite's CPU, which bounds its time: the runner's cores are busy throughout). An entry
+      # is used only for the very source it was compiled from.
       - run: node --run test
+        env:
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/node-compile-cache

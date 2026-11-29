@@ -536,14 +536,15 @@ describe('static bundle (stasis bundle) on the 10-package set', { concurrency: C
 })
 
 // --- The lock x bundle matrix, but with the bundle produced by `stasis bundle`
-// (static scan) instead of `stasis run --bundle=add` (runtime). The 23-cell
-// shape is identical; only the bundle source changes. Cells that don't load
-// the bundle (bundle=add, bundle=replace, bundle=none) exercise the runtime
-// path independently and are still useful as cross-checks.
+// (static scan) instead of `stasis run --bundle=add` (runtime): the cells that
+// consume the seeded bundle as-is (bundle=load, bundle=ignore). The others
+// (bundle=add, bundle=replace, bundle=none) seed no bundle, so they would run
+// exactly the runtime matrix's non-mock cells -- same seeded lockText, same
+// args, same assertions -- and are left to it.
 
 describe('lock x bundle matrix with statically-built bundle', { concurrency: CONCURRENCY }, () => {
   for (const lock of LOCK_MODES) {
-    for (const bundle of BUNDLE_MODES) {
+    for (const bundle of ['ignore', 'load']) {
       if (!isValidCombo(lock, bundle)) continue
 
       test(`lock=${lock} bundle=${bundle} (static): runs and leaves the promised lock/bundle state`, withTmp(async (t, tmp) => {
@@ -551,32 +552,24 @@ describe('lock x bundle matrix with statically-built bundle', { concurrency: CON
         const lockPath = join(tmp, 'stasis.lock.json')
         const bundlePath = join(tmp, 'snap.br')
 
+        // The seeded lockfile has to match the seeded STATIC bundle: the static
+        // lockfile attests its bytes (the runtime lockText would not -- the scan
+        // reaches conditional branches the runtime doesn't).
         const seedLock = lock !== 'none'
-        // load/ignore consume the bundle as-is; for those we seed the STATIC bundle.
-        // add/replace produce a fresh bundle (runtime path) and overwrite anything
-        // we'd seed; none doesn't touch a bundle.
-        const seedBundle = bundle === 'load' || bundle === 'ignore'
-        // The seeded lockfile has to match the seeded bundle: when we seed the
-        // static bundle, we seed the static lockfile (which attests its bytes);
-        // when we don't seed the static bundle (add/replace/none + lock!=none),
-        // we seed the runtime lockfile (since the runtime path is what produces
-        // the bundle on this cell, and that's what frozen would attest).
-        const seedText = seedBundle ? staticLockText : lockText
+        const seedText = staticLockText
         if (seedLock) await writeFile(lockPath, seedText)
-        if (seedBundle) await writeFile(bundlePath, staticBundleBuf)
+        await writeFile(bundlePath, staticBundleBuf)
 
         // Fixture is node_modules-scoped; --dependencies opts back into that since
         // ed41d6f flipped `stasis run`'s default scope to 'full'.
-        const args = ['run', `--lock=${lock}`, '--dependencies', `--bundle=${bundle}`]
-        if (bundle !== 'none') args.push(`--bundle-file=${bundlePath}`)
-        args.push('src/entry.js')
+        const args = ['run', `--lock=${lock}`, '--dependencies', `--bundle=${bundle}`, `--bundle-file=${bundlePath}`, 'src/entry.js']
 
         const r = await run(args, { cwd: tmp })
         t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
         t.assert.equal(r.stdout, expectedOutput)
 
         // Same side-effect invariants as the runtime matrix: lockfile is left in
-        // the expected state, bundle file is created/preserved/absent per mode.
+        // the expected state, the static bundle as it was.
         if (lock === 'none') {
           t.assert.ok(!existsSync(lockPath), 'lock=none must not create a lockfile')
         } else if (lock === 'frozen' || lock === 'ignore') {
@@ -584,14 +577,7 @@ describe('lock x bundle matrix with statically-built bundle', { concurrency: CON
         } else {
           parseLock(await readFile(lockPath, 'utf-8'))
         }
-
-        if (bundle === 'none') {
-          t.assert.ok(!existsSync(join(tmp, 'stasis.code.br')), 'bundle=none must not write a bundle')
-        } else if (bundle === 'load' || bundle === 'ignore') {
-          t.assert.deepStrictEqual(await readFile(bundlePath), staticBundleBuf, `bundle=${bundle} must not modify the static bundle`)
-        } else {
-          decodeBundle(await readFile(bundlePath))
-        }
+        t.assert.deepStrictEqual(await readFile(bundlePath), staticBundleBuf, `bundle=${bundle} must not modify the static bundle`)
       }))
     }
   }
