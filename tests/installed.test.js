@@ -722,6 +722,34 @@ test('pnpm and npm: the tarball and patch a package was installed with are recor
   await t.assert.rejects(build(join(dir, 'npm')), new RegExp(`package-lock\\.json doesn't lock npm/node_modules/reg as installed \\(installed with ${SRI}; it locks ${OTHER}\\): install from it again$`, 'u'))
 }))
 
+test('pnpm, --prod: a key naming an optional peer only devDependencies install, its edge to it gone from the copy of the lockfile, records its tarball', withTmp(async (t, dir) => {
+  // As pnpm 12.23 writes pnpm-lock.yaml (`full`), and its copy of what `pnpm install --prod` took, where
+  // bufferutil, an optional peer of ws, is a devDependency: the key still names it, as @types/react beside
+  // @radix-ui/react-*.
+  const store = 'ws@8.0.0_bufferutil@4.0.0'
+  writeProject(dir, ['ws'])
+  writePackage(dir, `node_modules/.pnpm/${store}/node_modules/ws`, { name: 'ws', version: '8.0.0', peerDependencies: { bufferutil: '^4.0.0' }, peerDependenciesMeta: { bufferutil: { optional: true } } })
+  symlinkSync(`.pnpm/${store}/node_modules/ws`, join(dir, 'node_modules', 'ws'))
+  const lockfile = (full) => [
+    "lockfileVersion: '9.0'", '', 'settings:', '  autoInstallPeers: true', '  excludeLinksFromLockfile: false', '',
+    'importers:', '', '  .:', '    dependencies:', '      ws:', '        specifier: 8.0.0', '        version: 8.0.0(bufferutil@4.0.0)',
+    ...(full ? ['    devDependencies:', '      bufferutil:', '        specifier: 4.0.0', '        version: 4.0.0'] : []), '',
+    'packages:', '',
+    ...(full ? ['  bufferutil@4.0.0:', `    resolution: {integrity: ${OTHER}}`, ''] : []),
+    '  ws@8.0.0:', `    resolution: {integrity: ${SRI}}`, '    peerDependencies:', '      bufferutil: ^4.0.0', '    peerDependenciesMeta:', '      bufferutil:', '        optional: true', '',
+    'snapshots:', '',
+    ...(full ? ['  bufferutil@4.0.0: {}', '', '  ws@8.0.0(bufferutil@4.0.0):', '    optionalDependencies:', '      bufferutil: 4.0.0'] : ['  ws@8.0.0(bufferutil@4.0.0): {}']), '',
+  ].join('\n')
+  writeFileSync(join(dir, 'pnpm-lock.yaml'), lockfile(true))
+  writeFileSync(join(dir, 'node_modules', '.pnpm', 'lock.yaml'), lockfile(false))
+  const lines = await warnedBy(t, () => bundledEach(dir))
+  t.assert.deepStrictEqual(lines.filter((line) => line.includes('install record')), [])
+  for (const [label] of BUILDS) t.assert.deepStrictEqual(npmRecords(dir, label), { ws: [SRI, undefined] }, label)
+  // Held to pnpm-lock.yaml as any other.
+  writeFileSync(join(dir, 'pnpm-lock.yaml'), lockfile(true).replace(`ws@8.0.0:\n    resolution: {integrity: ${SRI}}`, `ws@8.0.0:\n    resolution: {integrity: ${OTHER}}`))
+  await t.assert.rejects(build(dir), (err) => err.message.endsWith(`as installed (installed with ${SRI}; it locks ${OTHER}): install from it again`))
+}))
+
 test("pnpm: a patch's file is the one its lockfile names, else (pnpm 11) the settings', held to its hash; none found stops the build", withTmp(async (t, dir) => {
   patchedProject(dir)
   const refused = (why) => new RegExp(`lock\\.yaml patches reg@1\\.0\\.0 with ${PATCH}: ${why}$`, 'u')
