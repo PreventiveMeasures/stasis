@@ -10,11 +10,12 @@ import { stripVTControlCharacters } from 'node:util'
 import { brotliCompressSync, brotliDecompressSync, constants } from 'node:zlib'
 
 import { hardlinkCopy } from './hardlink-copy.helper.js'
+import { npmFixture } from './npm-fixtures.helper.js'
 import { withTmp } from './tmp.helper.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const cli = join(here, '..', 'stasis', 'bin', 'stasis.js')
-const fixture = join(here, 'fixtures', 'popular-npm-modules')
+const fixture = npmFixture('popular-npm-modules')
 
 // The 10 top-level popular packages bundled by the fixture's src/entry.js.
 // The bundle additionally includes their transitive dependencies — express

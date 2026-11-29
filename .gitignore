@@ -1,14 +1,14 @@
 *~
 node_modules
 !tests/fixtures/**/node_modules
-tests/fixtures/popular-npm-modules/node_modules
-tests/fixtures/cli-run-import-tsx/node_modules
 package-lock.json
-!tests/fixtures/npm-bundle/package-lock.json
 coverage
 playground
 *.tgz
-tests/fixtures/pnpm-bundle/node_modules
-tests/fixtures/yarn1-bundle/node_modules
-tests/fixtures/npm-bundle/node_modules
 tests.dist
+# Written out from tests/fixtures/npm-installs.json.br by tests/npm-fixtures.helper.js, and installed there.
+/tests/fixtures/cli-run-import-tsx/
+/tests/fixtures/npm-bundle/
+/tests/fixtures/pnpm-bundle/
+/tests/fixtures/popular-npm-modules/
+/tests/fixtures/yarn1-bundle/
