@@ -6,7 +6,7 @@ import { decompress } from '@preventive/archive/compression.js'
 import { ArchiveError, unpack } from '@preventive/archive/tar.js'
 import { HttpError, createClient } from '@preventive/upstream/github.js'
 import { vfsFromEntries } from '@preventive/vfs'
-import { buildVfsBundle, configuredLockfiles, debugTimed, prismaClientsOf } from '../cmd/bundle.js'
+import { buildVfsBundle, configuredLockfiles, debugTimed, prismaClientsOf, readConfigFile } from '../cmd/bundle.js'
 import { ancestors } from '../loaders/paths.js'
 import { checkAhead, defaultEntries, entryPattern, expandEntries } from './entries.js'
 import { checkNonEmpty, checkTree, detectPackageManager, listsFile, lockfilesListed, lockfilesManagers, noLockfile, packageManagerOf, vfsHost } from './tree.js'
@@ -203,6 +203,9 @@ export async function buildGitHubBundle({ github, sha, tag, branch, directory, p
   built.bundle.repo = { ...repo, ...(isValidRepoField('directory', at) && { directory: at }) }
   // Onto buildVfsBundle's own, not a copy, which would read its lockfile, built only when read.
   built.directory = tree.directory
+  // What its root's stasis.config.json says of its bundle's format, as `stasis bundle` reads its root's (bundleFormat).
+  const { format, bundleFile } = readConfigFile('buildGitHubBundle', built.root, tree.host) ?? {}
+  built.configured = { format, bundleFile }
   // The lockfile records the repo too, as the bundle does: a GitHub build's alone does.
   const { get } = Object.getOwnPropertyDescriptor(built, 'lockfile')
   Object.defineProperty(built, 'lockfile', {

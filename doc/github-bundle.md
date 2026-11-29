@@ -29,7 +29,7 @@ stasis github-bundle (owner/name[/path]|--github=owner/name [--directory=path]) 
 | `--lockfile=path` | The [local lockfile](#local-lockfile) of a JS bundle, instead of the default name. Written if missing, as by [`stasis bundle --lockfile`](bundle.md#companion-lockfile---lockfile). |
 | `--lockfile-only` | Write only the [local lockfile](#local-lockfile), as [`stasis bundle --lockfile-only`](bundle.md#companion-lockfile---lockfile) does. Not with `--output` or `--brotli-quality`; refused before anything is fetched. |
 | `--output` / `-o` | Where to write. Default: a name after the repo and commit, see [Output](#output). `-` streams to stdout. |
-| `--format=(br\|tgz)` | Write a `stasis.code.br` (`br`) or a [`.stasis.tgz`](file-formats.md#stasistgz) (`tgz`). Default: from `--output`'s name, `tgz` for `stasis.tgz` or `<name>.stasis.tgz`, else `br`. Refused if it disagrees with `--output`'s name, with `--brotli-quality` for a tgz, or with `--lockfile-only`. |
+| `--format=(br\|tgz)` | Write a `stasis.code.br` (`br`) or a [`.stasis.tgz`](file-formats.md#stasistgz) (`tgz`). Default: the repo's `stasis.config.json` `format`, else from `--output`'s name (`tgz` for `stasis.tgz` or `<name>.stasis.tgz`), else that of the repo's `bundleFile`, else `br`. Refused if it disagrees with the repo's `format` or `--output`'s name, with `--brotli-quality` for a tgz, or with `--lockfile-only`. |
 | [`stasis bundle`'s options](bundle.md) | For the entries: `--conditions`, `--mainFields`, `--metro --platforms`, `--jsx`, `--flow`, `--typescript`, `--tsconfig`, `--resources`, `--define`, `--package-json`, `--scope`, `--brotli-quality`, and `--mapping`/`--manifests` for Solidity. Not `--metro-resolver`, `--cargo*` or `--add`. |
 
 ```sh
@@ -295,8 +295,9 @@ By default the bundle is written to `owner-name.<commit's first 7>.stasis.code.b
 or `owner-name.<directory>.<commit's first 7>.stasis.code.br` with
 `--directory` (or one from `owner/name/path`), its `/` replaced by `-`. Each
 character outside `[A-Za-z0-9._-]` becomes `_`, and a directory too long for a
-255-character name is cut, with a hash of it appended. With `--format=tgz` it
-is a [`.stasis.tgz`](file-formats.md#stasistgz), named `….stasis.tgz` likewise.
+255-character name is cut, with a hash of it appended. With `--format=tgz`, or
+the repo's `format: "tgz"`, it is a [`.stasis.tgz`](file-formats.md#stasistgz),
+named `….stasis.tgz` likewise.
 On stderr it reports what it unpacked and fetched, then what it bundled:
 
 ```text

@@ -1992,3 +1992,30 @@ test("stasis github-bundle gives npm, as a fallback where the environment gives 
   process.env.NPM_TOKEN = 'npm-env'
   t.assert.deepStrictEqual(await seen(audited), { during: [[undefined, undefined, 'npm-env']], after: [undefined, undefined, 'npm-env'] }, "the environment's first")
 })
+
+test("stasis github-bundle writes the bundle its repo's stasis.config.json format names, or its bundleFile's, where --format and --output name none; refused where they disagree", async (t) => {
+  const tmp = await mkdtemp(join(tmpdir(), 'stasis-vfs-bundle-github-format-'))
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  t.mock.method(console, 'warn', () => {})
+  const repo = (config) => ({ 'package.json': json({ name: 'p', version: '1.0.0' }), 'pnpm-lock.yaml': lockfile('.'), 'src/a.js': 'module.exports = 1\n', 'stasis.config.json': json(config) })
+  const bundled = async (config, options = {}) => {
+    const cwd = await mkdtemp(join(tmp, 'run-'))
+    await githubBundleCommand({ cwd, github: GITHUB, sha: SHA, packageManager: 'pnpm', client: fakeClient(repo(config)), entries: ['src/a.js'], env: {}, ...options })
+    return (await readdir(cwd)).toSorted()
+  }
+  const name = githubBundleFile({ github: GITHUB, commit: SHA }, 'stasis.tgz')
+  t.assert.deepStrictEqual(await bundled({ format: 'tgz' }), [name])
+  t.assert.deepStrictEqual(await bundled({ bundleFile: 'app.stasis.tgz' }), [name])
+  t.assert.deepStrictEqual(await bundled({ format: 'br' }), [githubBundleFile({ github: GITHUB, commit: SHA })])
+  t.assert.deepStrictEqual(await bundled({ format: 'tgz' }, { output: 'x.stasis.tgz' }), ['x.stasis.tgz'])
+  // An --output names the bundle file over the repo's bundleFile, which a run of it reads.
+  t.assert.deepStrictEqual(await bundled({ bundleFile: 'app.stasis.tgz' }, { output: 'x.br' }), ['x.br'])
+  const refused = async (options, message) => {
+    const cwd = await mkdtemp(join(tmp, 'refused-'))
+    await t.assert.rejects(githubBundleCommand({ cwd, github: GITHUB, sha: SHA, packageManager: 'pnpm', client: fakeClient(repo({ format: 'tgz' })), entries: ['src/a.js'], env: {}, ...options }), { message })
+    t.assert.deepStrictEqual(await readdir(cwd), [], 'nothing written')
+  }
+  await refused({ format: 'br' }, "githubBundleCommand: --format=br, but the repo's stasis.config.json format is tgz")
+  await refused({ output: 'x.br' }, "githubBundleCommand: the repo's stasis.config.json format is tgz, but --output=x.br isn't a .stasis.tgz")
+  await refused({ brotliQuality: 5 }, "githubBundleCommand: --brotli-quality doesn't apply to a .stasis.tgz")
+})
