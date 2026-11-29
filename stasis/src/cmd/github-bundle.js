@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 
 import { compressBundle } from '@exodus/stasis-core/brotli'
-import { BUNDLE_FILE, LOCK_FILE, bundleFileOf } from '@exodus/stasis-core/util'
+import { BUNDLE_FILE, CONFIG_FILE, LOCK_FILE, bundleFileOf } from '@exodus/stasis-core/util'
 import { createClient } from '@preventive/upstream/github.js'
 import { buildGitHubBundle, stampPrivateRepos } from '../vfs-bundle/github.js'
 import { debugTimed, heldToLockfile } from './bundle.js'
@@ -33,7 +33,8 @@ export function githubBundleFile({ github, directory, commit }, suffix = BUNDLE_
 // build, and the repo it records the build's, and is left as it is. One not there is written, where `lockfile` or
 // `lockfileOnly` asks for it, recording the repo as the bundle does.
 export async function githubBundleCommand({ cwd = process.cwd(), env = process.env, home, output, format: asked, lockfile, lockfileOnly = false, brotliQuality, client, ...options } = {}) {
-  const format = bundleFormat('githubBundleCommand: ', { lockfileOnly, lockfile, output, brotliQuality, format: asked })
+  // The flags', before the build; then the repo's stasis.config.json's too, as `stasis bundle` takes its root's.
+  bundleFormat('githubBundleCommand: ', { lockfileOnly, lockfile, output, brotliQuality, format: asked })
   const locks = lockfile !== undefined || lockfileOnly
   // The local lockfile's mode is the environment's alone: a repo's `lock: frozen` pins its own stasis.lock.json.
   const mode = env.EXODUS_STASIS_LOCK || 'frozen'
@@ -42,6 +43,8 @@ export async function githubBundleCommand({ cwd = process.cwd(), env = process.e
   client ??= createClient({ token: githubToken({ env, home }) })
   const built = await withNpmToken(home, () => buildGitHubBundle({ ...options, lockfile: locks ? lockfile ?? LOCK_FILE : undefined, lock: env.EXODUS_STASIS_LOCK || undefined, client }))
   const { directory, bundle } = built
+  const { format: configured, bundleFile } = built.configured ?? {}
+  const format = lockfileOnly ? undefined : bundleFormat('githubBundleCommand: ', { format: asked, configured, configuredBy: `the repo's ${CONFIG_FILE} format`, output, brotliQuality, bundleFile })
   // Before the lockfile is read: it takes the bundle's repo.
   await stampPrivateRepos(client, bundle)
   const named = (suffix) => githubBundleFile({ github: options.github, directory, commit: bundle.repo.commit }, suffix)

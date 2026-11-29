@@ -1242,8 +1242,8 @@ A gzipped tar of a `stasis.lock.json` at its top, its first entry, and exactly
 the files it attests (what `tar -czf <name>.stasis.tgz stasis.lock.json src …`
 makes of what `stasis extract --lock=add` writes: `-C dir .` packs a `.` first),
 named `stasis.tgz` or `<name>.stasis.tgz`. `stasis bundle` and `stasis
-github-bundle` write one with `--format=tgz` or an `--output` so named, and
-`stasis bundle` with the config's `format` too; `stasis add` adds to one.
+github-bundle` write one with `--format=tgz`, an `--output` so named, or the
+config's `format` (the repo's, for `github-bundle`); `stasis add` adds to one.
 `stasis validate`, `run` (`--bundle=load` or `frozen`), `build`, `extract`,
 `audit`, `diff` and `sbom` read it as the bundle of its files, with its lockfile beside
 it; a tgz under any other name (by gzip's leading bytes), and anything else
