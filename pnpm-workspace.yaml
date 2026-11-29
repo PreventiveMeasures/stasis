@@ -47,12 +47,11 @@ minimumReleaseAgeExclude:
 
 modulesCacheMaxAge: 0
 
-# Advisories fixed only past the range the parent asks for. @prisma/config 7.10.1 is 7.10.0 with deepmerge-ts 8.0.2,
-# and pins effect 3.20.0 still. terser-webpack-plugin 1 calls only serialize-javascript's serialize(), and webpack 4
-# only micromatch's isMatch(path, glob, { matchBase }), which the fixed majors keep.
+# webpack 4's toolchain, past advisories its ranges stop short of. terser-webpack-plugin 1 calls only
+# serialize-javascript's serialize(), and webpack 4 only micromatch's isMatch(path, glob, { matchBase }), which the
+# fixed majors keep. node-libs-browser only require.resolve()s crypto-browserify, whose elliptic has no fixed release.
 overrides:
-  '@prisma/config>deepmerge-ts': ^8.0.2
-  '@prisma/config>effect': ^3.22.1
+  'node-libs-browser>crypto-browserify': link:./stubs/crypto-browserify
   'terser-webpack-plugin@1>serialize-javascript': ^7.1.3
   'webpack@4>micromatch': ^4.0.8
 
