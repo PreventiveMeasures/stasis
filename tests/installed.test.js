@@ -535,6 +535,106 @@ ${kind ? `\n  reg@1.0.0:${kind === 'optionalDependencies' ? '\n    optional: tru
   }
 }))
 
+test("pnpm, hoisted, a workspace: a top-level location holds what .modules.yaml's hoistedLocations puts there, not a workspace's dependency of that name, nested in the workspace", withTmp(async (t, tmp) => {
+  // The workspace app needs reg@1.0.0, dep reg@1.0.1: pnpm 12 hoists reg@1.0.1 to node_modules/reg, and nests
+  // reg@1.0.0 in app/node_modules/reg.
+  const lockfile = `lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      dep:
+        specifier: 1.0.0
+        version: 1.0.0
+
+  app:
+    dependencies:
+      reg:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+
+  dep@1.0.0:
+    resolution: {integrity: ${SRI}}
+
+  reg@1.0.0:
+    resolution: {integrity: ${SRI}}
+
+  reg@1.0.1:
+    resolution: {integrity: ${OTHER}}
+
+snapshots:
+
+  dep@1.0.0:
+    dependencies:
+      reg: 1.0.1
+
+  reg@1.0.0: {}
+
+  reg@1.0.1: {}
+`
+  // The project installed in tmp/`name`, app's reg@1.0.0 nested in it or (`nested` false) gone from there.
+  const lay = (name, nested = true) => {
+    const at = join(tmp, name)
+    mkdirSync(at)
+    writeJson(join(at, 'package.json'), { name: 'root', version: '1.0.0', private: true })
+    writeFileSync(join(at, 'index.js'), "require('dep')\nrequire('./app')\n")
+    writePackage(at, 'app', { name: 'app', requires: ['reg'] })
+    if (nested) writePackage(at, 'app/node_modules/reg', { name: 'reg' })
+    writePackage(at, 'node_modules/dep', { name: 'dep', requires: ['reg'] })
+    writePackage(at, 'node_modules/reg', { name: 'reg', version: '1.0.1' })
+    // As pnpm 10 to 12 write it: JSON.
+    const hoistedLocations = { 'dep@1.0.0': ['node_modules/dep'], 'reg@1.0.0': ['app/node_modules/reg'], 'reg@1.0.1': ['node_modules/reg'] }
+    writeFileSync(join(at, 'node_modules', '.modules.yaml'), JSON.stringify({ layoutVersion: 5, nodeLinker: 'hoisted', packageManager: 'pnpm@12.17.0', hoistedLocations }, null, 2))
+    mkdirSync(join(at, 'node_modules', '.pnpm'))
+    writeFileSync(join(at, 'node_modules', '.pnpm', 'lock.yaml'), lockfile)
+    writeFileSync(join(at, 'pnpm-lock.yaml'), lockfile)
+    return at
+  }
+  const dir = lay('nested')
+  const copy = join(dir, 'node_modules', '.pnpm', 'lock.yaml')
+  // Its copy of the lockfile there, or none: .modules.yaml alone places what pnpm-lock.yaml locks, a record of which
+  // is held to, never recorded.
+  for (const copied of [true, false]) {
+    if (!copied) rmSync(copy)
+    const [reg0, dep, reg1] = copied ? [SRI, SRI, OTHER] : []
+    const expected = [['app/node_modules/reg', 'reg@1.0.0', reg0, ['index.js']], ['node_modules/dep', 'dep@1.0.0', dep, ['index.js']], ['node_modules/reg', 'reg@1.0.1', reg1, ['index.js']]]
+    for (const [label, options] of BUILDS) {
+      // eslint-disable-next-line no-await-in-loop -- each build writes the bundle the next replaces
+      await bundled(dir, label, options)
+      t.assert.deepStrictEqual(recordsOf(modulesOf(dir, label)).toSorted(([a], [b]) => a.localeCompare(b)), expected, `${label}: ${copied ? 'its copy' : 'no copy'}`)
+    }
+  }
+  writeFileSync(copy, lockfile)
+  const refused = (at, installed, locked) => new RegExp(`pnpm-lock\\.yaml doesn't lock ${at} as installed \\(${installed.replaceAll('.', '\\.')}; it locks ${locked.replaceAll('.', '\\.')}\\)`, 'u')
+  // Each still held where it is, to the version pnpm put there.
+  for (const [at, locked] of [['node_modules/reg', '1.0.1'], ['app/node_modules/reg', '1.0.0']]) {
+    writePackage(dir, at, { name: 'reg', version: '1.0.2' })
+    // eslint-disable-next-line no-await-in-loop -- one location at a time
+    await t.assert.rejects(build(dir), refused(at, '1.0.2', locked), at)
+    writePackage(dir, at, { name: 'reg', version: locked })
+  }
+  // pnpm-lock.yaml moved on since, each version still locked: a project's dependency is held where the project resolves
+  // it, whatever pnpm put there.
+  const [rootDep, appReg] = ['      dep:\n        specifier: 1.0.0\n        version: 1.0.0\n', '      reg:\n        specifier: 1.0.0\n        version: 1.0.0\n']
+  for (const [label, relocked, at, installed, locked] of [
+    ['the root now depends on reg@1.0.0', lockfile.replace(rootDep, `${rootDep}${appReg}`), 'node_modules/reg', '1.0.1', '1.0.0'],
+    ['app now depends on reg@1.0.1, dep on reg@1.0.0', lockfile.replace(appReg, appReg.replace('version: 1.0.0', 'version: 1.0.1')).replace('      reg: 1.0.1\n', '      reg: 1.0.0\n'), 'app/node_modules/reg', '1.0.0', '1.0.1'],
+  ]) {
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), relocked)
+    // eslint-disable-next-line no-await-in-loop -- one lockfile at a time
+    await t.assert.rejects(build(dir), refused(at, installed, locked), label)
+  }
+  // app's reg gone from app/node_modules: app resolves the hoisted reg@1.0.1, of another version than it locks.
+  await t.assert.rejects(build(lay('flat', false)), refused('node_modules/reg', '1.0.1', '1.0.0'), 'none nested in app')
+}))
+
 test('of two lockfiles beside a node_modules, a package is held to the one whose package manager alone left its record there, else the build stops', withTmp(async (t, dir) => {
   const both = /: package-lock\.json and yarn\.lock are both there, and which installed its node_modules isn't known$/u
   npmProject(dir)
