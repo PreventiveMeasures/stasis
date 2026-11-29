@@ -3,7 +3,8 @@
 `stasis github-bundle` builds the bundle `stasis bundle` would build of a
 cloned and installed GitHub repository, without cloning or installing: the
 tree is fetched at a commit, and dependencies are laid out in memory from the
-lockfile alone. No package script runs, and nothing of the repository executes.
+lockfile alone. No package script runs, and nothing of the repository executes;
+what [Electron](#electron)'s install script writes is laid out all the same.
 
 So a workspace package's `tsc` outputs (`dist/`) are missing: with
 [`--typescript`](bundle.md#typescript---typescript), an import of one resolves
@@ -177,6 +178,38 @@ cleaned file is missing to the build.
 
 Matching needs the optional `minimatch`: without it, a `.yarnclean` holding a
 pattern is refused before any package is fetched.
+
+### Electron
+
+What an installed `electron` package's `install.js` writes is laid out in it,
+with nothing of it run, once the build reads any of it, even with
+[`--no-lazy`](#lazy---no-lazy): its `dist/` (the release's executable and
+resources) and `path.txt` (the executable's path in `dist/`). That is its
+`postinstall` through Electron 41; from 42, the first `require('electron')` or
+`install-electron` writes the same. So a build requiring `electron` alone
+fetches nothing for it, and one whose [`extra`](#extra-files) names it carries
+it as a checkout installed with scripts would, byte for byte:
+
+```json
+{ "extra": ["node_modules/electron/path.txt", "node_modules/electron/dist"], "resources": ["txt", "pak", "asar", "bin", "dat", "so", "electron", "version"] }
+```
+
+- The zip is the release's for the tree's os and cpu
+  (`electron-v<version>-<os>-<cpu>.zip`, an `arm` cpu's `armv7l`). It is read
+  from `@electron/get`'s own cache first (`$electron_config_cache`, else the
+  platform's, `~/.cache/electron` on Linux), never written there; else
+  downloaded from `github.com/electron/electron`'s releases and cached as npm
+  tarballs are (or in the `cache` store, as `electron/zips`).
+- It must have the sha256 the package's `checksums.json` gives it, held to the
+  lockfile with the rest of the package: a copy in `@electron/get`'s cache
+  that doesn't is passed over, and one anywhere else is refused.
+- It is unpacked into `dist/` as `install.js`'s extract-zip writes it, modes
+  as under a umask of 022, then `path.txt` is written, with no newline:
+  `Electron.app/Contents/MacOS/Electron` (macOS), `electron` (Linux) or
+  `electron.exe` (Windows). A [`.yarnclean`](#yarnclean) cleans them too.
+- Refused when read: an Electron shipping no `checksums.json` (before 15) or
+  none for the platform, a platform Electron has no build for, and a package
+  holding `dist` or `path.txt` already.
 
 ### Lazy (`--no-lazy`)
 
@@ -466,8 +499,8 @@ To generate none for a repo, whoever bundles it:
   command does, and all of them if given none.
 - `loadNodeModules(options)` lays out only a project's `node_modules`, with
   deptree's `installed`, each package by its `path` with the `commit` its
-  version document names. It installs every package, and detects the one
-  lockfile, taking no `lockfiles`.
+  version document names. It installs every package, lays out no
+  [Electron](#electron), and detects the one lockfile, taking no `lockfiles`.
 - `buildGitHubBundle` and `buildVfsBundle` do as the command does: they add
   the [`extra`](#extra-files) files; check the build against the project's
   `stasis.lock.json` by the lock mode `lock`, as the command by
@@ -489,7 +522,8 @@ To generate none for a repo, whoever bundles it:
   cache; a caller's store, `{ read(type, key), write(type, key, value) }`,
   instead; or `false`, nowhere, though `setCacheDir`'s cache is still read.
   Anything else is a `TypeError`, before anything is fetched. GitHub trees and
-  Soldeer zips always go in `setCacheDir`'s cache.
+  Soldeer zips always go in `setCacheDir`'s cache; Electron's zips go where npm
+  tarballs do.
 - `suggestedEntries({ github, ... } | { vfs, ... })` returns the entries the
   command would take without any; for a `path` to a file, that file.
 - `setCacheDir(dir)` sets where tarballs, zips and trees are cached; the CLI

@@ -90,6 +90,7 @@
     "src/validate-notes.js",
     "src/scan.js",
     "src/vfs-bundle.js",
+    "src/vfs-bundle/electron.js",
     "src/vfs-bundle/entries.js",
     "src/vfs-bundle/github.js",
     "src/vfs-bundle/glob.js",
