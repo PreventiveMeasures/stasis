@@ -1,5 +1,5 @@
 import { hash } from 'node:crypto'
-import { basename, dirname, join, posix, relative, resolve } from 'node:path'
+import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path'
 
 import { isValidRepoField } from '@exodus/stasis-core/bundle'
 import { parseGithubRepository, readJson, readText } from '@exodus/stasis-core/bundle-util'
@@ -154,10 +154,33 @@ function patchLocator(file, patchers, host) {
   })
 }
 
+// Where pnpm hoists, the key of the package it put at each location from `dir` (pnpm 10 to 12 write .modules.yaml as
+// JSON), as its `hoistedLocations` records them; a location given two keys, none. None recorded, or unreadable, none.
+function hoistedAt(dir, host) {
+  const modules = parseLock(join(dir, 'node_modules', '.modules.yaml'), host, false, (text) => {
+    try {
+      return JSON.parse(text)
+    } catch {
+      return parseYaml(text)
+    }
+  })
+  if (!isPlainObject(modules?.hoistedLocations)) return undefined
+  const keys = new Map()
+  for (const [key, locations] of Object.entries(modules.hoistedLocations)) {
+    if (!Array.isArray(locations)) continue
+    for (const location of locations.filter((one) => typeof one === 'string').map((one) => one.split(sep).join('/'))) {
+      keys.set(location, keys.has(location) && keys.get(location) !== key ? undefined : key)
+    }
+  }
+  return keys
+}
+
 // `aliases`, the top-level names pnpm's copy of the lockfile lists where it is read, are those held where they are: where
 // pnpm hoists, the place of one it left out (a devDependency `pnpm install --prod` skips) holds whatever hoists into it,
-// held by its name and version. `named` carries the names this one lists.
-function pnpmLocks(file, host, strict, aliases) {
+// held by its name and version. `named` carries the names this one lists. With `hoisted` (hoistedAt's), a location's
+// package is the one of the key pnpm put there, else (one the lockfile lacks) held by its name and version: a top-level
+// location of a workspace's dependency may hold another version hoisted from deeper, that one nested in the workspace.
+function pnpmLocks(file, host, strict, { aliases, hoisted } = {}) {
   const parsed = parseLock(file, host, strict, (text) => ({ lockfile: parsePnpmLockfile(text).lockfile }))
   if (parsed === undefined) return undefined
   const { lockfile } = parsed
@@ -185,9 +208,10 @@ function pnpmLocks(file, host, strict, aliases) {
   }
   const named = byId(ids)
   const atTop = (location) => (location === `node_modules/${nameAt(location)}` ? top.get(nameAt(location)) : undefined)
+  const placed = hoisted === undefined ? atTop : (location) => keyed.get(hoisted.get(location))
   return {
     stored: (name) => stored.get(name) ?? stored.get(STORE_HASH.exec(name)?.[0]),
-    named: Object.assign((location, ...of) => atTop(location) ?? named(location, ...of), { aliases: new Set(top.keys()) }),
+    named: Object.assign((location, ...of) => placed(location) ?? named(location, ...of), { aliases: new Set(top.keys()), hoisted }),
   }
 }
 
@@ -225,8 +249,12 @@ const MANAGERS = [
   {
     marker: '.modules.yaml',
     lockfiles: ['pnpm-lock.yaml'],
-    installed: (dir, host) => pnpmLocks(join(dir, 'node_modules', '.pnpm', 'lock.yaml'), host)?.named,
-    locks: (file, host, installed) => pnpmLocks(file, host, true, installed.aliases).named,
+    // Its copy of the lockfile missing, .modules.yaml's locations still place what pnpm-lock.yaml locks.
+    installed: (dir, host) => {
+      const hoisted = hoistedAt(dir, host)
+      return pnpmLocks(join(dir, 'node_modules', '.pnpm', 'lock.yaml'), host, false, { hoisted })?.named ?? (hoisted && Object.assign(() => undefined, { hoisted }))
+    },
+    locks: (file, host, { aliases, hoisted }) => pnpmLocks(file, host, true, { aliases, hoisted }).named,
     none: (version) => `${version}; it locks none`,
   },
 ]
