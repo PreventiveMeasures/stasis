@@ -20,6 +20,7 @@ extendNodePath: false
 
 # @exodus/test's optional deps back engines/features the suite doesn't use (other engines and browsers,
 # bundling, coverage, --jest, --esbuild/TS, network replay); test discovery falls back to fs.glob.
+# webpack 4's watchpack loads watchpack-chokidar2 only where chokidar 3 is missing.
 ignoredOptionalDependencies:
   - '@chalker/queue'
   - '@exodus/replay'
@@ -31,6 +32,7 @@ ignoredOptionalDependencies:
   - pretty-format
   - puppeteer-core
   - tsx
+  - watchpack-chokidar2
 
 ignoreWorkspaceRootCheck: true
 
@@ -44,6 +46,14 @@ minimumReleaseAgeExclude:
   - '@preventive/*'
 
 modulesCacheMaxAge: 0
+
+# webpack 4's toolchain, past advisories its ranges stop short of. terser-webpack-plugin 1 calls only
+# serialize-javascript's serialize(), and webpack 4 only micromatch's isMatch(path, glob, { matchBase }), which the
+# fixed majors keep. node-libs-browser only require.resolve()s crypto-browserify, whose elliptic has no fixed release.
+overrides:
+  'node-libs-browser>crypto-browserify': link:./stubs/crypto-browserify
+  'terser-webpack-plugin@1>serialize-javascript': ^7.1.3
+  'webpack@4>micromatch': ^4.0.8
 
 # exodus-test preloads a module.registerHooks resolve hook (loader/remap.cjs, for tape/@jest/globals
 # imports this suite doesn't use) into every node:test process. On Node 26 any such hook makes
