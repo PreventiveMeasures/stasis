@@ -227,17 +227,21 @@ export class Bundle {
 
   // The bundle of a .stasis.tgz's tar, unpacked (its entries `{ name, type, mode, data }`, as @preventive/archive's unpack
   // gives them; the caller gunzips and unpacks it, as it unbrotlis a stasis.code.br): fromLockfile's of the
-  // stasis.lock.json at its top, which must attest exactly its files, each of the bytes and execute bit it attests,
-  // nothing else in it but directories, and record no directory capture (a listing, which a tar holds none of; a stat
-  // record, payload-free, it may). Throws naming what isn't.
+  // stasis.lock.json at its top and its first entry (toTar's, so a reader of the stream meets it before any file), which
+  // must attest exactly its files, each of the bytes and execute bit it attests, nothing else in it but directories,
+  // and record no directory capture (a listing, which a tar holds none of; a stat record, payload-free, it may). Throws
+  // naming what isn't.
   static fromTar(entries, { integrityOf }) {
     const files = new Map()
+    let first
     for (const entry of entries) {
+      first ??= entry.name
       if (entry.type === 'directory') continue
       assert(entry.type === 'file' || entry.type === 'contiguous-file', `${entry.name} is a ${entry.type}, not a file`)
       files.set(entry.name, entry)
     }
     assert(files.has(LOCK_FILE), `no top-level ${LOCK_FILE}`)
+    assert(first === LOCK_FILE, `${LOCK_FILE} is not its first entry (${first} is)`)
     let lockfile
     try {
       lockfile = Lockfile.parse(utf8().decode(files.get(LOCK_FILE).data))

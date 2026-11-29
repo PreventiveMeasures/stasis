@@ -45,6 +45,11 @@ test('Bundle.fromTar: refuses a tar other than exactly its stasis.lock.json\'s f
   for (const type of ['symlink', 'hardlink', 'character-device', 'fifo']) refused([...entriesOf(), { name: 'src/odd', type, mode: 0o644, data: new Uint8Array() }], `src/odd is a ${type}, not a file`)
   refused([dir, ...files], 'no top-level stasis.lock.json')
   refused(entriesOf().map((one) => ({ ...one, name: `package/${one.name}` })), 'no top-level stasis.lock.json')
+  // Its first entry, as toTar writes it: after a file, or a directory (`tar -czf` of `-C dir .`'s `.`), refused.
+  refused([main, lock, dir, logoEntry, run], 'stasis.lock.json is not its first entry (src/main.js is)')
+  refused([dir, lock, ...files], 'stasis.lock.json is not its first entry (src is)')
+  refused([{ ...dir, name: '.' }, lock, ...files], 'stasis.lock.json is not its first entry (. is)')
+  refused([...files, lock], 'stasis.lock.json is not its first entry (src/main.js is)')
   refused([entry('stasis.lock.json', bytes('{"version":0,"config":{"scope":"full"},"entries":[],"sources":{},"modules":{}}')), ...files], 'stasis.lock.json: not a valid stasis lockfile (lockfile must attest imports and formats)')
   refused([entry('stasis.lock.json', bytes(`﻿${lockfile.serialize()}`)), ...files], /^stasis\.lock\.json: not a valid stasis lockfile/u)
   // Code that is no UTF-8, whatever bytes its lockfile attests.

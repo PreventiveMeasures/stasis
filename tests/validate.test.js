@@ -1877,6 +1877,10 @@ test('validate: a .stasis.tgz validates as the bundle of its files does; one hol
     validated('refused.stasis.tgz', Buffer.concat([gzipSync(tar), Buffer.from(after)])), { message: new RegExp(`^${RegExp.escape(at)}: ${message.source}$`, 'u') })
   // What it holds is Bundle.fromTar's to hold to its lockfile (bundle-tar.test.js), told of the file.
   await refused(/src\/extra\.js is not in stasis\.lock\.json/u, [...entriesOf(bundle), { name: 'src/extra.js', data: bytes('extra\n') }])
+  // Its lockfile its first entry: not as `tar -czf` packs `-C dir .`, a `.` and then the directory's order.
+  const [lockfileEntry, ...rest] = entriesOf(bundle)
+  await refused(/stasis\.lock\.json is not its first entry \(src is\)/u, [...rest, lockfileEntry])
+  await refused(/stasis\.lock\.json is not its first entry \(\. is\)/u, [{ name: '.', type: 'directory' }, lockfileEntry, ...rest])
   // No byte past either stream but zeros: none after the gzip member, nor past a zero after it (where zlib stops), nor in
   // another member gzip(1) reads on into, nor after the tar's end marker.
   const tar = pack(entriesOf(bundle))

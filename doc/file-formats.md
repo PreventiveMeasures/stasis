@@ -1238,8 +1238,9 @@ defines a `macro_rules!` of that name itself.
 
 ## `.stasis.tgz`
 
-A gzipped tar of a `stasis.lock.json` at its top and exactly the files it
-attests (what `tar -czf` makes of what `stasis extract --lock=add` writes),
+A gzipped tar of a `stasis.lock.json` at its top, its first entry, and exactly
+the files it attests (what `tar -czf <name>.stasis.tgz stasis.lock.json src …`
+makes of what `stasis extract --lock=add` writes: `-C dir .` packs a `.` first),
 named `stasis.tgz` or `<name>.stasis.tgz`. `stasis bundle` and `stasis
 github-bundle` write one with `--format=tgz` or an `--output` so named, and
 `stasis bundle` with the config's `format` too; `stasis add` adds to one.
@@ -1248,6 +1249,8 @@ github-bundle` write one with `--format=tgz` or an `--output` so named, and
 it; a tgz under any other name (by gzip's leading bytes), and anything else
 under its name, is refused. It is refused, naming the path, unless it holds:
 
+- its `stasis.lock.json` as its first entry, before any directory or file, so
+  one reading its stream meets the lockfile before what it attests;
 - each file the lockfile attests, at its path from the tgz's top, with the
   bytes of its integrity and the execute bit it attests (any of `0o111`);
 - no other file, nor a symlink, hard link or device: only directories besides;
