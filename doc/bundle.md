@@ -285,6 +285,18 @@ stasis bundle --typescript --resources=svg,woff2 apps/web/next.config.ts
   assignment, is taken; any other value (a variable, a spread, a call) is
   refused, as is an entry that isn't a JS/TS file (`page.mdx`). Name the
   entries yourself then.
+- The config is read by the build's [defines](#defines---define), as the scan
+  folds a test: a branch they keep from running sets nothing, and of a `?:`
+  they decide, the side taken is the value. The test may read a `const` at the
+  config's top that is its name's one binding, declared before it:
+
+  ```js
+  const isDev = process.env.NODE_ENV !== 'production'
+  export default { pageExtensions: isDev ? ['tsx', 'ts', 'dev.tsx'] : ['tsx', 'ts'] }
+  ```
+
+  With `--define=process.env.NODE_ENV='"production"'`, as `next build` runs,
+  that is `tsx`, `ts`; with no define deciding the test, it is refused.
 - A link is followed; one leading nowhere is skipped.
 - A file also named directly is one entry. A pattern
   (`apps/*/next.config.ts`, see [Entry patterns](#entry-patterns)) stands for

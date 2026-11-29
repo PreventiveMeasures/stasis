@@ -2,13 +2,14 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 
 import { diskHost } from '@exodus/stasis-core/host'
 import { JS_EXTENSIONS, toPosix } from '@exodus/stasis-core/util'
+import { WRAPPERS, branchFolder, parseDefine } from './define.js'
 import { isDir, isFile } from './resolve-typescript.js'
 import { getParser, literalSpec, syntaxErrors, walkAst } from './scan.js'
 
 // A Next.js app has no entry of its own: `next build` takes its files by name, from its `app` and `pages`
 // directories and beside them. A `next.config.*` entry stands for them, found as Next 16 finds them
 // (find-pages-dir.js, route-discovery.js, next-app-loader, is-metadata-route.js, create-compiler-aliases.js), with
-// nothing of the app run: its config is read for a literal `pageExtensions` alone.
+// nothing of the app run: its config is read, by the build's defines, for a literal `pageExtensions` alone.
 
 // Next's CONFIG_FILES.
 const CONFIG_FILES = new Set(['next.config.js', 'next.config.mjs', 'next.config.ts', 'next.config.mts'])
@@ -32,14 +33,28 @@ const BESIDE_FILES = ['proxy', 'middleware', 'instrumentation']
 const keyName = (key, computed) => (key.type === 'Identifier' && !computed ? key.name : literalSpec(key))
 
 // The config's `pageExtensions`, where it sets them as a list of strings, the default where it sets none; any other
-// setting (a variable, a spread, a call's result) can't be read without running it, and is refused. `label` names
-// the config in an error.
-function pageExtensionsOf(configFile, label, host) {
+// setting (a variable, a spread, a call's result) can't be read without running it, and is refused. It is read as it
+// runs by `defines` (parseDefine's), as the scan folds a test, and through a `const` of the module's scope that is
+// its name's one binding (`const isDev = process.env.NODE_ENV !== 'production'`): a branch they keep from running
+// sets nothing, and of a `?:` they decide, the side taken is the value. `label` names the config in an error.
+function pageExtensionsOf(configFile, label, host, defines) {
   const parsed = getParser().parseSync(configFile, host.readFile(configFile).toString('utf8'), { sourceType: 'unambiguous' })
   // Its parse error is the scan's to report, of the config as an entry.
   if (syntaxErrors(parsed).length > 0) return DEFAULT_PAGE_EXTENSIONS
+  const fold = branchFolder(defines, parsed.program, { constants: true })
+  // The value, through what leaves it as it is (parentheses, `as const`) and each `?:` the defines decide.
+  const decided = (value) => {
+    while (WRAPPERS.has(value.type) || (value.type === 'ConditionalExpression' && fold?.(value) !== undefined)) {
+      value = WRAPPERS.has(value.type) ? value.expression : fold(value)[1]
+    }
+    return value
+  }
   const lists = []
-  const take = (value) => {
+  const take = (set) => {
+    const value = decided(set)
+    if (value.type === 'ConditionalExpression') {
+      throw new Error(`${label} sets pageExtensions by a test the build's defines don't decide (at offset ${value.start}): define what it tests, or name the app's entries instead`)
+    }
     const list = value.type === 'ArrayExpression' ? value.elements.map(literalSpec) : []
     if (list.length === 0 || !list.every((ext) => ext && !/[/\\]/u.test(ext))) {
       throw new Error(`${label} sets pageExtensions other than as a list of extensions (at offset ${value.start}): name the app's entries instead`)
@@ -47,6 +62,9 @@ function pageExtensionsOf(configFile, label, host) {
     lists.push(list)
   }
   walkAst(parsed.program, (node) => {
+    // Of a branch whose test folds, the side that runs.
+    const kept = fold?.(node)
+    if (kept !== undefined) return kept
     if (node.type === 'ObjectExpression') {
       for (const property of node.properties) if (property.type === 'Property' && keyName(property.key, property.computed) === 'pageExtensions') take(property.value)
     }
@@ -91,8 +109,9 @@ const filesIn = (host, dir, pattern) => (isDir(dir, host) ? host.readdir(dir).fi
 
 // The files Next builds as the entries of the app whose config is `configFile`, by their paths relative to the
 // config's directory, sorted; none where that directory has neither an `app` nor a `pages` directory, which no Next
-// build takes for an app. `shown` spells a path in an error.
-export function nextAppFiles(name, configFile, { host = diskHost, shown = (path) => path } = {}) {
+// build takes for an app. `define` is the build's (a --define object), its config read by it. `shown` spells a path
+// in an error.
+export function nextAppFiles(name, configFile, { host = diskHost, define, shown = (path) => path } = {}) {
   const dir = dirname(configFile)
   const appDir = findDir(host, dir, 'app')
   const pagesDir = findDir(host, dir, 'pages')
@@ -100,7 +119,7 @@ export function nextAppFiles(name, configFile, { host = diskHost, shown = (path)
   if (appDir !== undefined && pagesDir !== undefined && dirname(appDir) !== dirname(pagesDir)) {
     throw new Error(`${name}: ${shown(configFile)}: its app's pages and app directories are not in the same directory (${shown(pagesDir)}, ${shown(appDir)})`)
   }
-  const extensions = pageExtensionsOf(configFile, `${name}: ${shown(configFile)}`, host)
+  const extensions = pageExtensionsOf(configFile, `${name}: ${shown(configFile)}`, host, parseDefine(name, define))
   const ext = `\\.(?:${extensions.map((e) => RegExp.escape(e)).join('|')})$`
   const named = (names) => new RegExp(`^(?:${names.join('|')})${ext}`, 'u')
   const files = []
@@ -136,14 +155,14 @@ export function nextAppFiles(name, configFile, { host = diskHost, shown = (path)
   return files
 }
 
-// `entries`, each next.config.* among them followed by the files of its app (nextAppFiles), spelled from where the
-// entry is; a file given twice, however spelled, is kept where it first is.
-export function withNextEntries(name, entries, cwd, host = diskHost) {
+// `entries`, each next.config.* among them followed by the files of its app (nextAppFiles, by the build's `define`),
+// spelled from where the entry is; a file given twice, however spelled, is kept where it first is.
+export function withNextEntries(name, entries, cwd, { host = diskHost, define } = {}) {
   if (!Array.isArray(entries) || !entries.some(isNextConfig)) return entries
   const shown = (path) => toPosix(relative(cwd, path)) || '.'
   const expanded = entries.flatMap((entry) => {
     const abs = resolve(cwd, entry)
-    const files = isNextConfig(entry) && isFile(abs, host) ? nextAppFiles(name, abs, { host, shown }) : []
+    const files = isNextConfig(entry) && isFile(abs, host) ? nextAppFiles(name, abs, { host, define, shown }) : []
     return [entry, ...files.map((file) => toPosix(join(dirname(entry), file)))]
   })
   return [...Map.groupBy(expanded, (entry) => resolve(cwd, entry)).values()].map(([first]) => first)
