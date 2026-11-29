@@ -2,13 +2,12 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 
-import { compressBundle } from '@exodus/stasis-core/brotli'
 import { BUNDLE_FILE, CONFIG_FILE, LOCK_FILE, bundleFileOf } from '@exodus/stasis-core/util'
 import { createClient } from '@preventive/upstream/github.js'
 import { buildGitHubBundle, stampPrivateRepos } from '../vfs-bundle/github.js'
 import { debugTimed, heldToLockfile } from './bundle.js'
 import { githubToken, withNpmToken } from './tokens.js'
-import { bundleFormat, stasisTgzOf, summarize, unpackedSummary, writeFile, writeOutput } from './output.js'
+import { bundleFileBytes, bundleFormat, summarize, unpackedSummary, writeFile, writeOutput } from './output.js'
 
 // The longest file name ext4, APFS and NTFS take: 255 bytes, or characters, ours being ASCII.
 const NAME_MAX = 255
@@ -61,7 +60,7 @@ export async function githubBundleCommand({ cwd = process.cwd(), env = process.e
   let dest
   // Serialized under --lockfile-only too: never write a lockfile of a bundle that couldn't be written.
   if (lockfileOnly) bundle.serializedBytes()
-  else dest = await debugTimed('Wrote the bundle', async () => writeOutput(cwd, output ?? named(bundleFileOf(format)), format === 'tgz' ? await stasisTgzOf(bundle) : compressBundle(bundle, brotliQuality)))
+  else dest = await debugTimed('Wrote the bundle', async () => writeOutput(cwd, output ?? named(bundleFileOf(format)), await bundleFileBytes(bundle, format, { brotliQuality })))
   if (lockData !== undefined) writeFile(lockAbs, lockData)
   const from = `${options.github}@${bundle.repo.commit}${directory ? `/${directory}` : ''}`
   console.warn(unpackedSummary(built.stats))

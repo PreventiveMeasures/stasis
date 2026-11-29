@@ -9,6 +9,7 @@ import { NODE_MODULES_MANAGERS, checkTree, checkVfs, detectPackageManager, loadT
 
 export { buildVfsBundle } from './cmd/bundle.js'
 export { buildGitHubBundle } from './vfs-bundle/github.js'
+export { bundleFileBytes } from './cmd/output.js'
 export { setCacheDir } from '@preventive/deptree/pnpm.js'
 export { Vfs } from '@preventive/vfs'
 

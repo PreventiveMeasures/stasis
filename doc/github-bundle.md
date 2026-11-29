@@ -448,10 +448,19 @@ To generate none for a repo, whoever bundles it:
   (see [A file's project](#a-files-project)). It returns the `directory` it
   bundled, plus `buildVfsBundle`'s `bundle`, `lockfile` (recording the
   bundle's `repo` too, where `buildVfsBundle`'s records none), `stats`,
-  `packageManager`, `packageManagers` and `root`. `packageManagers` is each
-  tree's package manager, `packageManager` the single one, undefined where
+  `packageManager`, `packageManagers` and `root`, and the `format` the command
+  writes the bundle in given no `--format` or `--output` (see
+  [Output](#output)): the root's `stasis.config.json` `format`, else that
+  of its `bundleFile`, else `br`. `packageManagers` is each tree's package
+  manager, `packageManager` the single one, undefined where
   [`lockfiles`](#several-lockfiles-lockfiles) lay out several, and `stats`
   add up each tree's.
+- `bundleFileBytes(bundle, format, { brotliQuality })` returns the bytes the
+  command writes of a bundle in `format`: a
+  [`.stasis.tgz`](file-formats.md#stasistgz)'s for `tgz`, else a
+  `stasis.code.br`'s, at `brotliQuality`. A format but `br` or `tgz` is a
+  `RangeError`, and a `brotliQuality` for a `tgz` is refused, as the command
+  refuses `--brotli-quality`.
 - `buildVfsBundle(options)` builds from a project in a `Vfs` (exported too),
   which it only reads. It takes a project's `stasis.config.json` entries as the
   command does, and all of them if given none.

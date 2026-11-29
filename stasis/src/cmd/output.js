@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
+import { compressBundle } from '@exodus/stasis-core/brotli'
 import { BUNDLE_FORMATS, CONFIG_FILE, defaultBundleName, formatOf, isGzip, isTgzName, misnamedTgz } from '@exodus/stasis-core/util'
 
 export function writeFile(abs, data) {
@@ -74,3 +75,11 @@ export function bundleFormat(prefix, { lockfileOnly, lockfile, output, add = fal
 
 // A .stasis.tgz of `bundle`, parse.js's (and @preventive/archive's) imported for a tgz alone.
 export const stasisTgzOf = async (bundle) => (await import('../parse.js')).writeStasisTgz(bundle)
+
+// The bytes of `bundle`'s file in `format`, as the commands write it: a .stasis.tgz's (`tgz`), else a stasis.code.br's
+// (`br`), brotli'd at `brotliQuality`.
+export async function bundleFileBytes(bundle, format = 'br', { brotliQuality } = {}) {
+  if (!BUNDLE_FORMATS.has(format)) throw new RangeError(`bundleFileBytes: format must be br or tgz (got ${JSON.stringify(format)})`)
+  if (format === 'tgz' && brotliQuality !== undefined) throw new Error("bundleFileBytes: brotliQuality doesn't apply to a .stasis.tgz")
+  return format === 'tgz' ? stasisTgzOf(bundle) : compressBundle(bundle, brotliQuality)
+}
