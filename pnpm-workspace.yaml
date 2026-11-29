@@ -10,7 +10,6 @@ allowBuilds:
   '@prisma/engines': false
   esbuild: false
   fsevents: false
-  # Its preinstall only acts on a global npm install (removing a Corepack yarn symlink).
   yarn: false
 
 enableGlobalVirtualStore: false
