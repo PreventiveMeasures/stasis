@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -24,6 +25,14 @@ import { withTmp } from './tmp.helper.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const cli = join(here, '..', 'stasis', 'bin', 'stasis.js')
+
+// A root devDependency's own CLI, run on this node: the yarn and npm pnpm-lock.yaml pins, rather than
+// whatever is on PATH or an unverified npx fetch.
+const require = createRequire(import.meta.url)
+const devBin = (pkg) => {
+  const manifest = require.resolve(`${pkg}/package.json`)
+  return join(dirname(manifest), require(manifest).bin[pkg])
+}
 
 const MANAGERS = {
   pnpm: {
@@ -48,7 +57,7 @@ const MANAGERS = {
     fixture: npmFixture('yarn1-bundle'),
     files: npmFixtureFiles('yarn1-bundle'),
     installed: join('node_modules', '.yarn-integrity'),
-    install: ['npx', ['--yes', 'yarn@1.22.22', 'install', '--frozen-lockfile', '--ignore-scripts', '--non-interactive']],
+    install: [process.execPath, [devBin('yarn'), 'install', '--frozen-lockfile', '--ignore-scripts', '--non-interactive']],
     stats: { packages: 86, skipped: 0, installed: 92, links: 0 },
     // An installed lodash, as yarn lays it out.
     tamper: (vfs) => {
@@ -63,7 +72,7 @@ const MANAGERS = {
     fixture: npmFixture('npm-bundle'),
     files: npmFixtureFiles('npm-bundle'),
     installed: join('node_modules', '.package-lock.json'),
-    install: ['npx', ['--yes', 'npm@11.21.0', 'ci', '--ignore-scripts', '--no-audit', '--no-fund']],
+    install: [process.execPath, [devBin('npm'), 'ci', '--ignore-scripts', '--no-audit', '--no-fund']],
     stats: { packages: 92, installed: 92, skipped: 0, tarballs: 86, links: 0 },
     lazy: { tarballs: 86 },
     // An installed lodash, as npm lays it out.

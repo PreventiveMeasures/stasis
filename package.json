@@ -33,11 +33,13 @@
     "esbuild": "^0.27.3",
     "file-loader": "^6.2.0",
     "metro-resolver": "^0.87.2",
+    "npm": "11.21.0",
     "oxlint": "^1.52.0",
     "rollup": "^4.62.4",
     "string-replace-loader": "^2.3.0",
     "webpack": "^4.47.0",
-    "webpack5": "npm:webpack@^5.107.2"
+    "webpack5": "npm:webpack@^5.107.2",
+    "yarn": "1.22.22"
   },
   "packageManager": "pnpm@12.17.0+sha512.b8d223ebec04b580a89ed206daa71d1bccb6a1ee1d52efa95cc3b0db75271561df8f0d8e2c43add39c5ec08018af7a8a95108e7090f95a29f88727b7a40fd53d"
 }
