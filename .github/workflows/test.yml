@@ -49,8 +49,6 @@ jobs:
       # own npm is older than any npm 11 they do. yarn and npm are the root devDependencies, locked
       # (with integrity) in pnpm-lock.yaml, rather than fetched unverified through npx.
       - run: pnpm -C tests/fixtures/pnpm-bundle i --frozen-lockfile
-      - run: '"$GITHUB_WORKSPACE/node_modules/.bin/yarn" install --frozen-lockfile --ignore-scripts --non-interactive'
-        working-directory: tests/fixtures/yarn1-bundle
-      - run: '"$GITHUB_WORKSPACE/node_modules/.bin/npm" ci --ignore-scripts --no-audit --no-fund'
-        working-directory: tests/fixtures/npm-bundle
+      - run: node_modules/.bin/yarn --cwd tests/fixtures/yarn1-bundle install --frozen-lockfile --ignore-scripts --non-interactive
+      - run: node_modules/.bin/npm --prefix tests/fixtures/npm-bundle ci --ignore-scripts --no-audit --no-fund
       - run: node --run test
