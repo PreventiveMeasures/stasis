@@ -564,9 +564,11 @@ bundle: node_modules/dep/.npmrc is a file no bundle may carry
     subdirectory. The install record is npm 7+'s
     `node_modules/.package-lock.json` (by location, where it records the version
     installed there), pnpm 10–12's `node_modules/.pnpm/lock.yaml` (by the
-    directory under `node_modules/.pnpm`, or where pnpm hoists by the location
-    `node_modules/.modules.yaml`'s `hoistedLocations` puts it at, else by name
-    and version) or yarn 1's `yarn.lock` (by name and version, where exactly one
+    directory under `node_modules/.pnpm`; where pnpm hoists, a project's
+    dependency as the project locks it at the first `node_modules/<name>` up
+    from its directory, any other by the location `node_modules/.modules.yaml`'s
+    `hoistedLocations` puts it at, else by name and version) or yarn 1's
+    `yarn.lock` (by name and version, where exactly one
     entry has both and `node_modules/.yarn-integrity` shows it installed as
     `yarn.lock` resolves it now, else the build stops); npm's record beside
     yarn's in one `node_modules` names none;

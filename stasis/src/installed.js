@@ -175,11 +175,13 @@ function hoistedAt(dir, host) {
   return keys
 }
 
-// `aliases`, the top-level names pnpm's copy of the lockfile lists where it is read, are those held where they are: where
-// pnpm hoists, the place of one it left out (a devDependency `pnpm install --prod` skips) holds whatever hoists into it,
-// held by its name and version. `named` carries the names this one lists. With `hoisted` (hoistedAt's), a location's
-// package is the one of the key pnpm put there, else (one the lockfile lacks) held by its name and version: a top-level
-// location of a workspace's dependency may hold another version hoisted from deeper, that one nested in the workspace.
+// Where pnpm hoists, a project's (an importer's) dependency is the package at the first `node_modules/<name>` up from
+// its directory, as Node resolves it: that location holds the one the project locks (an alias's or an override's too).
+// `aliases`, the names pnpm's copy of the lockfile lists a project's dependency by where it is read, are those held so:
+// the place of one it left out (a devDependency `pnpm install --prod` skips) holds whatever hoists into it. `named`
+// carries the names this one lists. Any other location's package is, with `hoisted` (hoistedAt's), the one of the key
+// pnpm put there, else (one the lockfile lacks, or none recorded) held by its name and version: a workspace's
+// dependency nested in it, the top-level location of its name may hold another version, hoisted from deeper.
 function pnpmLocks(file, host, strict, { aliases, hoisted } = {}) {
   const parsed = parseLock(file, host, strict, (text) => ({ lockfile: parsePnpmLockfile(text).lockfile }))
   if (parsed === undefined) return undefined
@@ -198,20 +200,38 @@ function pnpmLocks(file, host, strict, { aliases, hoisted } = {}) {
     keyed.set(key, record)
     ids.push([`${name}@${version ?? ''}`, record])
   }
-  // By the name it is installed as at a top-level location (an alias's or an override's too); none where two differ.
-  const top = new Map()
-  for (const importer of Object.values(lockfile?.importers ?? {})) {
+  // Each project's dependencies by the name each is installed as, and the project's directory from the lockfile's.
+  const depending = new Map()
+  const listed = new Set()
+  for (const [project, importer] of Object.entries(lockfile?.importers ?? {})) {
     for (const [as, key] of [importer.dependencies, importer.devDependencies, importer.optionalDependencies].flatMap((deps) => Object.entries(deps ?? {}))) {
       const record = keyed.get(key)
-      if (record && (aliases?.has(as) ?? true)) top.set(as, top.has(as) && top.get(as) !== record ? undefined : record)
+      if (record === undefined || !(aliases?.has(as) ?? true)) continue
+      listed.add(as)
+      upsert(depending, as, () => []).push([project, record])
     }
   }
+  const base = pnpmBase(file)
+  const resolving = new Map()
+  const resolvedAt = (project, as) => upsert(resolving, `${project}\n${as}`, () => {
+    for (let at = posix.normalize(project); ; at = posix.dirname(at)) {
+      const location = posix.join(at, 'node_modules', as)
+      if (host.stat(join(base, location)) !== null) return location
+      if (posix.dirname(at) === at) return undefined
+    }
+  })
+  // Of projects that resolve it there and lock it otherwise, one of another version than `version`, else the first.
+  const atProjects = (location, version) => {
+    const as = nameAt(location)
+    const records = (depending.get(as) ?? []).filter(([project]) => resolvedAt(project, as) === location).map(([, record]) => record)
+    const distinct = [...new Map(records.map((record) => [JSON.stringify(record), record])).values()]
+    return distinct.length > 1 ? distinct.find((record) => record.version !== version) ?? distinct[0] : distinct[0]
+  }
   const named = byId(ids)
-  const atTop = (location) => (location === `node_modules/${nameAt(location)}` ? top.get(nameAt(location)) : undefined)
-  const placed = hoisted === undefined ? atTop : (location) => keyed.get(hoisted.get(location))
+  const placed = (location) => keyed.get(hoisted?.get(location))
   return {
     stored: (name) => stored.get(name) ?? stored.get(STORE_HASH.exec(name)?.[0]),
-    named: Object.assign((location, ...of) => placed(location) ?? named(location, ...of), { aliases: new Set(top.keys()), hoisted }),
+    named: Object.assign((location, version, name) => atProjects(location, version) ?? placed(location) ?? named(location, version, name), { aliases: listed, hoisted }),
   }
 }
 
