@@ -15,7 +15,8 @@ import { Lockfile } from '@exodus/stasis-core/lockfile'
 import { LOCK_FILE } from '@exodus/stasis-core/util'
 import { buildBundle } from '../stasis/src/cmd/bundle.js'
 import { githubBundleCommand, githubBundleFile } from '../stasis/src/cmd/github-bundle.js'
-import { Vfs, buildGitHubBundle, buildVfsBundle, suggestedEntries } from '../stasis/src/vfs-bundle.js'
+import { Vfs, buildGitHubBundle, buildVfsBundle, bundleFileBytes, suggestedEntries } from '../stasis/src/vfs-bundle.js'
+import { readStasisTgz } from '../stasis/src/parse.js'
 import { stampPrivateRepos } from '../stasis/src/vfs-bundle/github.js'
 import { HttpError } from '../stasis/src/validate.js'
 import { HEAD, HIDE_MINIMATCH, fakeClient, json, lockfile, vfsOf } from './vfs-bundle-github.helper.js'
@@ -2018,4 +2019,24 @@ test("stasis github-bundle writes the bundle its repo's stasis.config.json forma
   await refused({ format: 'br' }, "githubBundleCommand: --format=br, but the repo's stasis.config.json format is tgz")
   await refused({ output: 'x.br' }, "githubBundleCommand: the repo's stasis.config.json format is tgz, but --output=x.br isn't a .stasis.tgz")
   await refused({ brotliQuality: 5 }, "githubBundleCommand: --brotli-quality doesn't apply to a .stasis.tgz")
+})
+
+test("buildGitHubBundle tells the format its repo's stasis.config.json names, and bundleFileBytes writes the bundle in it as stasis github-bundle does", async (t) => {
+  t.mock.method(console, 'warn', () => {})
+  const repo = (config) => ({ 'package.json': json({ name: 'p', version: '1.0.0' }), 'pnpm-lock.yaml': lockfile('.'), 'src/a.js': 'module.exports = 1\n', ...(config && { 'stasis.config.json': json(config) }) })
+  const built = (config) => build({ client: fakeClient(repo(config)), entries: ['src/a.js'] })
+  const told = [[{ format: 'tgz' }, 'tgz'], [{ bundleFile: 'app.stasis.tgz' }, 'tgz'], [{ format: 'br' }, 'br'], [{}, 'br'], [undefined, 'br']]
+  t.assert.deepStrictEqual(await Promise.all(told.map(async ([config]) => (await built(config)).format)), told.map(([, format]) => format))
+  await t.assert.rejects(built({ format: 'zip' }), { message: /Invalid format: zip/u }, 'one but br or tgz refused, as the build refuses it')
+  const { bundle, format } = await built({ format: 'tgz' })
+  const cwd = await mkdtemp(join(tmpdir(), 'stasis-vfs-bundle-github-file-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  await githubBundleCommand({ cwd, github: GITHUB, sha: SHA, packageManager: 'pnpm', client: fakeClient(repo({ format: 'tgz' })), entries: ['src/a.js'], env: {} })
+  const tgz = await bundleFileBytes(bundle, format)
+  t.assert.deepStrictEqual(tgz, await readFile(join(cwd, githubBundleFile({ github: GITHUB, commit: SHA }, 'stasis.tgz'))), 'the .stasis.tgz the command writes')
+  t.assert.deepStrictEqual(Object.fromEntries(readStasisTgz(tgz, 'p.stasis.tgz').artifact.sources), Object.fromEntries(bundle.sources))
+  const brs = await Promise.all([bundleFileBytes(bundle), bundleFileBytes(bundle, 'br'), bundleFileBytes(bundle, 'br', { brotliQuality: 5 })])
+  t.assert.deepStrictEqual(brs.map((bytes) => brotliDecompressSync(bytes).toString('utf8')), Array(3).fill(bundle.serialize()), 'a stasis.code.br of it, br where no format is given')
+  await t.assert.rejects(bundleFileBytes(bundle, 'zip'), { name: 'RangeError', message: 'bundleFileBytes: format must be br or tgz (got "zip")' })
+  await t.assert.rejects(bundleFileBytes(bundle, 'tgz', { brotliQuality: 5 }), { message: "bundleFileBytes: brotliQuality doesn't apply to a .stasis.tgz" })
 })
