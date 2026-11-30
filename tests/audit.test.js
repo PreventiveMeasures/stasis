@@ -1372,6 +1372,28 @@ test('audit() asks npm for npm packages, OSV for crates, OSV and Packagist for C
   }
 ))
 
+test('audit() reads no GitHub record of a GHSA OSV joins with another', withFetch(
+  ({ url, opts }) => {
+    if (url === 'https://api.osv.dev/v1/querybatch') return json({ results: JSON.parse(opts.body).queries.map(() => ({ vulns: [{ id: 'GHSA-aaaa-bbbb-cccc' }] })) })
+    if (url === 'https://api.osv.dev/v1/vulns/GHSA-aaaa-bbbb-cccc') {
+      return json({ id: 'GHSA-aaaa-bbbb-cccc', summary: 'serde bug', aliases: ['GHSA-dddd-eeee-ffff', 'CVE-2026-0001'], published: '2026-01-02T00:00:00Z', modified: '2026-01-03T00:00:00Z',
+        database_specific: { github_reviewed: true }, affected: [{ package: { ecosystem: 'crates.io', name: 'serde' } }] })
+    }
+    throw new Error(`unexpected request: ${url}`)
+  },
+  async (t, calls) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'stasis-audit-'))
+    try {
+      const sources = { '.': { name: 'top-pkg', version: '9.9.9', files: { 'src/entry.js': '' } }, 'vendor/serde': ECOSYSTEMS_BUNDLE.sources['vendor/serde'] }
+      const report = await audit([writeBundle(tmp, 'snapshot.br', { ...ECOSYSTEMS_BUNDLE, sources, modules: {} })])
+      t.assert.deepStrictEqual(report.rows.map(({ package: pkg, id }) => `${pkg} ${id}`), ['serde GHSA-aaaa-bbbb-cccc'])
+      t.assert.ok(!calls.some(({ url }) => url.startsWith('https://raw.githubusercontent.com/')))
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  }
+))
+
 test('audit() asks OSV about a crate vendored from crates.io, never one vendored from git or with no .cargo-checksum.json', withFetch(
   ({ url, opts }) => {
     if (url === 'https://api.osv.dev/v1/querybatch') {

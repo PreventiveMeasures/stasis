@@ -266,7 +266,8 @@ export async function audit(files, { why = false, whyDeep = false, whyFull = fal
   let result, elsewhere
   try {
     ;[result, elsewhere] = await Promise.all([
-      asked.length > 0 ? advisories(query(asked), { repoAdvisories, github, osv }) : [],
+      // No row shows its aliases: GitHub's record of a GHSA, which tells them from those OSV joins it with, isn't read.
+      asked.length > 0 ? advisories(query(asked), { repoAdvisories, github, osv, githubAliases: false }) : [],
       others.length > 0 ? advisories(query(others)) : [],
     ])
   } catch (cause) {
