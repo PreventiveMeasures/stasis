@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliDecompressSync } from 'node:zlib'
 
-import { Scan, getParser, importsTypescriptByOutputName, rawTransferFits, scan } from '../stasis/src/scan.js'
+import { Scan, getParser, impliesTypescript, rawTransferFits, scan } from '../stasis/src/scan.js'
 import { inReactNative } from '../stasis/src/flow.js'
 import { loadTsconfigCompilerOptions, loadTsconfigPaths, packageTsconfigPaths } from '../stasis/src/resolve-typescript.js'
 import { Vfs, createVfsHost } from '../stasis/src/vfs-bundle.js'
@@ -989,56 +989,142 @@ test('scan typescript:true maps to a .tsx twin without jsx (.tsx is parsed by ex
   t.assert.equal(byParent.get('App.tsx').get('./dep.ts'), 'dep.ts')
 }))
 
-test('importsTypescriptByOutputName: TS entries whose relative JS-output imports are all off disk with their TS sources on it', withTmp((t, tmp) => {
+test('impliesTypescript: TS entries one of whose imports Node misses and tsc resolves, none refusing it', withTmp((t, tmp) => {
   const write = (files) => {
-    for (const [name, content] of Object.entries(files)) writeFileSync(join(tmp, name), content)
+    for (const [name, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(tmp, name)), { recursive: true })
+      writeFileSync(join(tmp, name), content)
+    }
   }
   write({
     'a.ts': 'export const a: number = 1\n',
     'b.mts': 'export const b: number = 1\n',
     'c.tsx': 'export const c = (): unknown => <i />\n',
     'real.js': 'export const real = 1\n',
+    'built.ts': 'export const built: number = 1\n',
+    'built.js': 'export const built = 1\n',
     'types.d.ts': 'export type T = number\n',
     'decl.d.ts': 'export declare const d: number\n',
     'yes.ts': 'import { a } from "./a.js"\nexport { b } from "./b.mjs"\nimport type { T } from "./types.js"\nimport { x } from "pkg/x.js"\nexport const v: T = a + (await import("./c.jsx")).c\n',
     'yes2.mts': 'import { a } from "./a.js"\nexport const w: number = a\n',
-    'plain.ts': 'import { a } from "./a.ts"\nimport { e } from "./a"\nexport const v: number = a + e\n',
+    'plain.ts': 'import { a } from "./a.ts"\nexport const v: number = a\n',
+    'bare.ts': 'import { a } from "./a"\nexport const v: number = a\n',
+    'tsxbare.ts': 'import { c } from "./c"\nexport const v = c\n',
+    'withts.ts': 'import { a } from "./a.ts"\nimport { e } from "./a"\nexport const v: number = a + e\n',
     'mixed.ts': 'import { a } from "./a.js"\nimport { real } from "./real.js"\nexport const v: number = a + real\n',
+    'inplace.ts': 'import { a } from "./a.js"\nimport { built } from "./built.js"\nexport const v: number = a + built\n',
+    'inplacebare.ts': 'import { a } from "./a"\nimport { built } from "./built"\nexport const v: number = a + built\n',
     'twinless.ts': 'import { a } from "./a.js"\nimport { m } from "./missing.js"\nexport const v: number = a + m\n',
+    'twinlessbare.ts': 'import { a } from "./a"\nimport { m } from "./missing"\nexport const v: number = a + m\n',
     'declonly.ts': 'import { d } from "./decl.js"\nexport const v: number = d\n',
     'broken.ts': 'import { a } from "./a.js"\nexport const = \n',
     'entry.js': 'import { a } from "./a.js"\nexport const v = a\n',
   })
-  const tell = (...entries) => importsTypescriptByOutputName(entries.map((e) => join(tmp, e)))
+  const tell = (...entries) => impliesTypescript(entries.map((e) => join(tmp, e)))
   // .js -> .ts, .mjs -> .mts, .jsx -> .tsx; a type-only import (erased) and a bare one don't count.
   t.assert.equal(tell('yes.ts'), true)
   t.assert.equal(tell('yes.ts', 'yes2.mts'), true)
+  // Extensionless, as tsc's bundler and node10 resolution complete it: Node never lands one on a .ts.
+  t.assert.equal(tell('bare.ts'), true)
+  t.assert.equal(tell('tsxbare.ts'), true)
+  t.assert.equal(tell('withts.ts'), true)
   // A JS entry, alone or among TS ones.
   t.assert.equal(tell('entry.js'), false)
   t.assert.equal(tell('yes.ts', 'entry.js'), false)
-  // Node-compatible TS: no relative JS-output import at all.
+  // Node-compatible TS: every import resolves as Node does.
   t.assert.equal(tell('plain.ts'), false)
-  // One relative .js import on disk, or one with no TS source (a declaration is none).
-  t.assert.equal(tell('mixed.ts'), false)
+  // A JS source with no TS twin resolves alike either way (allowJs); a JS output beside its TS source refuses it,
+  // however it is spelled, as does a relative import neither resolves (a declaration is none).
+  t.assert.equal(tell('mixed.ts'), true)
+  t.assert.equal(tell('inplace.ts'), false)
+  t.assert.equal(tell('inplacebare.ts'), false)
   t.assert.equal(tell('twinless.ts'), false)
+  t.assert.equal(tell('twinlessbare.ts'), false)
   t.assert.equal(tell('declonly.ts'), false)
+  t.assert.equal(tell('yes.ts', 'inplace.ts'), false)
   // An entry that doesn't parse decides nothing.
   t.assert.equal(tell('broken.ts'), false)
+  t.assert.equal(tell(), false)
 }))
 
-test('importsTypescriptByOutputName: no tell where tsc\'s pick for a .js import lies in node_modules', withTmp((t, tmp) => {
+test('impliesTypescript: directory imports tsc lands on an index.ts or a package.json main\'s source, by import and require alike', withTmp((t, tmp) => {
+  const write = (files) => {
+    for (const [name, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(tmp, name)), { recursive: true })
+      writeFileSync(join(tmp, name), typeof content === 'string' ? content : JSON.stringify(content))
+    }
+  }
+  write({
+    'package.json': { name: 'dirs', version: '0.0.0', type: 'module' },
+    'index.ts': 'export const root: number = 1\n',
+    'lib/index.ts': 'export const lib: number = 1\n',
+    'ui/index.tsx': 'export const ui = (): unknown => <i />\n',
+    'sub/package.json': { name: 'sub', version: '0.0.1', main: './lib/main.js' },
+    'sub/lib/main.ts': 'export const s: number = 1\n',
+    'js/index.js': 'export const js = 1\n',
+    'built/index.ts': 'export const built: number = 1\n',
+    'built/index.js': 'export const built = 1\n',
+    'empty/.keep': '',
+    'dir.ts': 'import { lib } from "./lib"\nexport const v: number = lib\n',
+    'slash.ts': 'import { lib } from "./lib/"\nexport const v: number = lib\n',
+    'tsx.ts': 'import { ui } from "./ui"\nexport const v = ui\n',
+    'main.ts': 'import { s } from "./sub"\nexport const v: number = s\n',
+    'required.cts': 'const { lib } = require("./lib")\nmodule.exports = lib\n',
+    'nested/dot.ts': 'import { root } from ".."\nexport const v: number = root\n',
+    'lib/dot.ts': 'import { lib } from "."\nexport const v: number = lib\n',
+    'jsdir.ts': 'import { js } from "./js"\nexport const v = js\n',
+    'jsdirmixed.ts': 'import { js } from "./js"\nimport { lib } from "./lib"\nexport const v = js + lib\n',
+    'builtdir.ts': 'import { built } from "./built"\nimport { lib } from "./lib"\nexport const v = built + lib\n',
+    'emptydir.ts': 'import { lib } from "./lib"\nimport "./empty"\nexport const v = lib\n',
+  })
+  const tell = (...entries) => impliesTypescript(entries.map((e) => join(tmp, e)))
+  t.assert.equal(tell('dir.ts'), true)
+  t.assert.equal(tell('slash.ts'), true)
+  t.assert.equal(tell('tsx.ts'), true)
+  t.assert.equal(tell('main.ts'), true)
+  t.assert.equal(tell('required.cts'), true)
+  t.assert.equal(tell('nested/dot.ts'), true)
+  t.assert.equal(tell('lib/dot.ts'), true)
+  // A directory Node resolves to its index.js tells nothing, and refuses it where an index.ts lies beside that.
+  t.assert.equal(tell('jsdir.ts'), false)
+  t.assert.equal(tell('jsdirmixed.ts'), true)
+  t.assert.equal(tell('builtdir.ts'), false)
+  // A directory with no index either way is a relative import neither resolves.
+  t.assert.equal(tell('emptydir.ts'), false)
+}))
+
+test('impliesTypescript: a tsconfig paths alias tells it; a bare import neither resolves does not refuse it', withTmp((t, tmp) => {
+  for (const [name, content] of Object.entries({
+    'package.json': { name: 'aliased', version: '0.0.0', type: 'module' },
+    'tsconfig.json': { compilerOptions: { paths: { '@/*': ['./src/*'] } } },
+    'src/x.ts': 'export const x: number = 1\n',
+    'src/alias.ts': 'import { x } from "@/x"\nexport const v: number = x\n',
+    'src/missing.ts': 'import { x } from "@/x"\nimport "not-installed"\nexport const v: number = x\n',
+  })) {
+    mkdirSync(dirname(join(tmp, name)), { recursive: true })
+    writeFileSync(join(tmp, name), typeof content === 'string' ? content : JSON.stringify(content))
+  }
+  const typescriptPaths = packageTsconfigPaths(tmp, { lenient: true })
+  const tell = (entry, contexts) => impliesTypescript([join(tmp, entry)], contexts)
+  t.assert.equal(tell('src/alias.ts', [{ typescriptPaths }]), true)
+  t.assert.equal(tell('src/missing.ts', [{ typescriptPaths }]), true)
+  // Without the tsconfig's paths nothing maps the alias.
+  t.assert.equal(tell('src/alias.ts'), false)
+}))
+
+test('impliesTypescript: no tell where tsc\'s pick for a .js import lies in node_modules', withTmp((t, tmp) => {
   // x.ts links into an installed package, which the resolver refuses to map to -- with a local
   // x.tsx beside it too, since tsc picks x.ts first.
   mkdirSync(join(tmp, 'node_modules', 'pkg'), { recursive: true })
   writeFileSync(join(tmp, 'node_modules', 'pkg', 'x.ts'), 'export const x: number = 1\n')
   symlinkSync(join('node_modules', 'pkg', 'x.ts'), join(tmp, 'x.ts'))
   writeFileSync(join(tmp, 'entry.ts'), 'import { x } from "./x.js"\nexport const v: number = x\n')
-  t.assert.equal(importsTypescriptByOutputName([join(tmp, 'entry.ts')]), false)
+  t.assert.equal(impliesTypescript([join(tmp, 'entry.ts')]), false)
   writeFileSync(join(tmp, 'x.tsx'), 'export const x: number = 2\n')
-  t.assert.equal(importsTypescriptByOutputName([join(tmp, 'entry.ts')]), false)
+  t.assert.equal(impliesTypescript([join(tmp, 'entry.ts')]), false)
 }))
 
-test('importsTypescriptByOutputName parses CommonJS entries as the scan does (top-level return)', withTmp((t, tmp) => {
+test('impliesTypescript parses CommonJS entries as the scan does (top-level return)', withTmp((t, tmp) => {
   // Node runs CJS in its module wrapper, where a top-level `return` is legal: a .cts entry, a .ts
   // one in a "type": "commonjs" package, and a typeless .ts one Node detects as CJS all parse.
   const body = 'const { dep } = require("./dep.cjs")\nif (!dep) return\nmodule.exports = dep\n'
@@ -1047,7 +1133,7 @@ test('importsTypescriptByOutputName parses CommonJS entries as the scan does (to
     writeFileSync(join(tmp, dir, 'package.json'), JSON.stringify({ name: dir, version: '0.0.0', ...pkg }))
     writeFileSync(join(tmp, dir, entry), body)
     writeFileSync(join(tmp, dir, 'dep.cts'), 'exports.dep = 1\n')
-    t.assert.equal(importsTypescriptByOutputName([join(tmp, dir, entry)]), true, dir)
+    t.assert.equal(impliesTypescript([join(tmp, dir, entry)]), true, dir)
   }
 }))
 

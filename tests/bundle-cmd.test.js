@@ -2748,10 +2748,12 @@ test('buildBundle --metro refuses a specifier one platform resolves within the r
   }
 }))
 
-// --typescript is taken as given only where every entry is TypeScript, the entries import at least
-// one relative JS output (./dep.js), and every one of those is off disk with its TS source on it.
-// Anything less leaves it off -- a project of Node-compatible .ts files importing ./dep.ts must
-// resolve as Node does -- and a miss --typescript would resolve names it instead.
+// --typescript is taken as given only where every entry is TypeScript, one of the entries' imports
+// misses as the build resolves without it and lands on a source under it (./dep.js or ./dep as
+// dep.ts, ./lib as lib/index.ts, a tsconfig paths alias), and none refuses it: a relative one landing
+// nowhere either way, or on a JS output beside its TS source (an in-place tsc build). Anything less
+// leaves it off -- a project of Node-compatible .ts files importing ./dep.ts must resolve as Node does
+// -- and a miss --typescript would resolve names it instead.
 
 cliTest('CLI: bundle takes --typescript as given where the TS entries import their TS sources by output name', withTmp(async (t, tmp) => {
   writeTsProject(tmp)
@@ -2766,6 +2768,30 @@ cliTest('CLI: bundle takes --typescript as given where the TS entries import the
   t.assert.deepStrictEqual([...bundle.sources.keys()].toSorted(), ['dep.ts', 'entry.ts', 'util.ts'])
   t.assert.equal(bundle.imports.get('*').get('dep.ts').get('./util'), 'util.ts')
 }))
+
+// Each imports its TS sources as tsc's bundler or node10 resolution does, or mixes in a JS source.
+const typescriptTells = [
+  ['an extensionless import', { 'entry.ts': 'import { dep } from "./dep"\nexport const v: number = dep\n' }, './dep', 'dep.ts'],
+  ['a directory import', { 'entry.ts': 'import { lib } from "./lib"\nexport const v: number = lib\n', 'lib/index.ts': 'export const lib: number = 1\n' }, './lib', 'lib/index.ts'],
+  ['a trailing-slash directory import', { 'entry.ts': 'import { lib } from "./lib/"\nexport const v: number = lib\n', 'lib/index.ts': 'export const lib: number = 1\n' }, './lib/', 'lib/index.ts'],
+  ["a directory import through its package.json main", { 'entry.ts': 'import { s } from "./sub"\nexport const v: number = s\n', 'sub/package.json': '{"name":"sub","version":"0.0.1","main":"./lib/main.js"}', 'sub/lib/main.ts': 'export const s: number = 1\n' }, './sub', 'sub/lib/main.ts'],
+  ['a JS source beside the TS ones (allowJs)', { 'entry.ts': 'import { dep } from "./dep.js"\nimport { real } from "./real.js"\nexport const v: number = dep + real\n', 'real.js': 'export const real = 1\n' }, './dep.js', 'dep.ts'],
+  ['a tsconfig paths alias', { 'entry.ts': 'import { a } from "@/a"\nexport const v: number = a\n', 'tsconfig.json': '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}', 'src/a.ts': 'export const a: number = 1\n' }, '@/a', 'src/a.ts'],
+]
+for (const [label, files, spec, target] of typescriptTells) {
+  cliTest(`CLI: bundle takes --typescript as given with ${label}`, withTmp(async (t, tmp) => {
+    writeTsProject(tmp)
+    for (const [name, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(tmp, name)), { recursive: true })
+      writeFileSync(join(tmp, name), content)
+    }
+    const out = join(tmp, 'snap.br')
+    const r = await runCli(['bundle', `--output=${out}`, 'entry.ts'], { cwd: tmp })
+    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
+    const bundle = Bundle.parse(brotliDecompressSync(readFileSync(out)).toString('utf8'))
+    t.assert.equal(bundle.imports.get('*').get('entry.ts').get(spec), target)
+  }))
+}
 
 cliTest('CLI: bundle --metro takes --typescript as given where the TS entries import their TS sources by output name', withTmp(async (t, tmp) => {
   writeTsProject(tmp)
@@ -2791,14 +2817,18 @@ cliTest('CLI: bundle takes --typescript as given for a CommonJS .cts entry with 
 // Each case leaves one of the three out; the build fails, naming --typescript.
 const partialTypescriptTells = [
   ['a JS entry', { 'entry.js': 'import { dep } from "./dep.js"\nexport const v = dep\n' }, 'entry.js', /import \.\/dep\.js from entry\.js \(MODULE_NOT_FOUND; resolves to dep\.ts under --typescript\)/u],
-  ['no relative .js import in the entries', { 'entry.ts': 'import { dep } from "./dep"\nexport const v: number = dep\n' }, 'entry.ts', /import \.\/dep from entry\.ts \(MODULE_NOT_FOUND; resolves to dep\.ts under --typescript\)/u],
-  ['one relative .js import on disk', { 'entry.ts': 'import { dep } from "./dep.js"\nimport { real } from "./real.js"\nexport const v: number = dep + real\n', 'real.js': 'export const real = 1\n' }, 'entry.ts', /import \.\/dep\.js from entry\.ts \(MODULE_NOT_FOUND; resolves to dep\.ts under --typescript\)/u],
+  ['a JS output beside its TS source', { 'entry.ts': 'import { dep } from "./dep.js"\nimport { real } from "./real.js"\nexport const v: number = dep + real\n', 'real.js': 'export const real = 1\n', 'real.ts': 'export const real: number = 1\n' }, 'entry.ts', /import \.\/dep\.js from entry\.ts \(MODULE_NOT_FOUND; resolves to dep\.ts under --typescript\)/u],
+  ['a directory import landing on an index.js beside its index.ts', { 'entry.ts': 'import { dep } from "./dep"\nimport { lib } from "./lib"\nexport const v: number = dep + lib\n', 'lib/index.js': 'export const lib = 1\n', 'lib/index.ts': 'export const lib: number = 1\n' }, 'entry.ts', /import \.\/dep from entry\.ts \(MODULE_NOT_FOUND; resolves to dep\.ts under --typescript\)/u],
+  ['a relative import neither resolves', { 'entry.ts': 'import { dep } from "./dep"\nimport { m } from "./missing"\nexport const v: number = dep + m\n' }, 'entry.ts', /import \.\/dep from entry\.ts \(MODULE_NOT_FOUND; resolves to dep\.ts under --typescript\)/u],
 ]
 for (const [label, files, entry, expected] of partialTypescriptTells) {
   cliTest(`CLI: bundle leaves --typescript off with ${label}, naming it on the miss it would resolve`, withTmp(async (t, tmp) => {
     writeTsProject(tmp)
     rmSync(join(tmp, 'entry.ts'))
-    for (const [name, content] of Object.entries(files)) writeFileSync(join(tmp, name), content)
+    for (const [name, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(tmp, name)), { recursive: true })
+      writeFileSync(join(tmp, name), content)
+    }
     const out = join(tmp, 'snap.br')
     const r = await runCli(['bundle', `--output=${out}`, entry], { cwd: tmp })
     t.assert.notEqual(r.status, 0)
@@ -2835,14 +2865,35 @@ cliTest('CLI: bundle resolves Node-compatible .ts imports as Node does, with --t
 }))
 
 cliTest('CLI: bundle names --typescript on a miss only a tsconfig paths alias resolves', withTmp(async (t, tmp) => {
+  // From a file past the Node-compatible entry, which tells nothing.
   writeTsProject(tmp)
   writeFileSync(join(tmp, 'tsconfig.json'), JSON.stringify({ compilerOptions: { paths: { '@/*': ['./src/*'] } } }))
   mkdirSync(join(tmp, 'src'))
   writeFileSync(join(tmp, 'src', 'a.ts'), 'export const a: number = 1\n')
-  writeFileSync(join(tmp, 'entry.ts'), 'import { a } from "@/a"\nexport const v: number = a\n')
+  writeFileSync(join(tmp, 'entry.ts'), 'import { dep } from "./dep.ts"\nexport const v: number = dep\n')
+  writeFileSync(join(tmp, 'dep.ts'), 'import { a } from "@/a"\nexport const dep: number = a\n')
   const r = await runCli(['bundle', `--output=${join(tmp, 'snap.br')}`, 'entry.ts'], { cwd: tmp })
   t.assert.notEqual(r.status, 0)
-  t.assert.match(r.stderr, /import @\/a from entry\.ts \(MODULE_NOT_FOUND; resolves to src\/a\.ts under --typescript\)/u)
+  t.assert.match(r.stderr, /import @\/a from dep\.ts \(MODULE_NOT_FOUND; resolves to src\/a\.ts under --typescript\)/u)
+}))
+
+cliTest('CLI: bundle --metro takes no extensionless or directory import Metro resolves itself as telling --typescript', withTmp(async (t, tmp) => {
+  // Metro lands ./dep on dep.ts and ./lib on lib/index.ts without it, so they tell nothing: util.ts's
+  // ./x.js, past the entry, stays a miss named for --typescript.
+  writeTsProject(tmp)
+  mkdirSync(join(tmp, 'lib'))
+  writeFileSync(join(tmp, 'lib', 'index.ts'), 'import { x } from "../x.js"\nexport const lib: number = x\n')
+  writeFileSync(join(tmp, 'x.ts'), 'export const x: number = 1\n')
+  writeFileSync(join(tmp, 'entry.ts'), 'import { dep } from "./dep"\nimport { lib } from "./lib"\nexport const v: number = dep + lib\n')
+  const r = await runCli(['bundle', '--metro', '--platforms=ios', `--output=${join(tmp, 'snap.br')}`, 'entry.ts'], { cwd: tmp })
+  t.assert.notEqual(r.status, 0)
+  t.assert.match(r.stderr, /import \.\.\/x\.js from lib\/index\.ts \(MODULE_NOT_FOUND; resolves to x\.ts under --typescript\)/u)
+  // An entry's ./x.js Metro misses does tell it.
+  writeFileSync(join(tmp, 'entry.ts'), 'import { dep } from "./dep"\nimport { lib } from "./lib"\nimport { x } from "./x.js"\nexport const v: number = dep + lib + x\n')
+  const out = join(tmp, 'snap.br')
+  const ok = await runCli(['bundle', '--metro', '--platforms=ios', `--output=${out}`, 'entry.ts'], { cwd: tmp })
+  t.assert.equal(ok.status, 0, `stderr: ${ok.stderr}`)
+  t.assert.equal(Bundle.parse(brotliDecompressSync(readFileSync(out)).toString('utf8')).imports.get('*').get('lib/index.ts').get('../x.js'), 'x.ts')
 }))
 
 cliTest('CLI: bundle --metro names --typescript on a miss its --typescript resolver would resolve', withTmp(async (t, tmp) => {

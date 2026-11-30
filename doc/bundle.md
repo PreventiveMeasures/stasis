@@ -674,10 +674,18 @@ on `./src/index.ts`):
 Without `rootDir`, the root is the `tsconfig.json`'s directory, as in
 TypeScript 6 (set it for an older tsc).
 
-It is implied when every entry is TypeScript and each of their relative
-`./x.js` imports is on disk only as the TS source; `.ts` files importing
-`./x.ts` keep Node's resolution. Otherwise an import that would resolve under
-it fails, naming the file and `--typescript`
+It is implied when every entry is TypeScript and their imports call for it.
+At least one import must miss as the build resolves without it and land on a
+source with it: `./x.js` or `./x` on disk as `./x.ts`, a directory import
+(`./lib`, `./lib/`, `.`, `..`) as its `index.ts` or the source of its
+`package.json` `main`, or a tsconfig `paths` alias. No relative import may land
+nowhere either way, or on a JS file beside its TS source (`./x.js` or `./lib`
+reaching `x.js` or `lib/index.js` with `x.ts` or `lib/index.ts` beside it: an
+in-place build). A plain `.js` file with no TS source beside it counts as
+neither. Under `--metro` and `--mainFields`, an extensionless or directory
+import their resolver lands on a `.ts` itself counts as neither. `.ts` files
+importing `./x.ts` keep Node's resolution. Otherwise an import that would
+resolve under it fails, naming the file and `--typescript`
 ([`stasis github-bundle`](github-bundle.md) builds with it instead).
 
 It applies tsconfig `compilerOptions.paths` (`"@/*": ["./src/*"]`, against
