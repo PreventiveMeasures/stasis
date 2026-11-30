@@ -11,7 +11,7 @@ import { parseShard, serializeShard } from './shard.js'
 import { bundledIntegrity, canonicalizePath, inScope, sha512integrity, readFileSyncMaybe, noupsert, realContained } from './state-util.js'
 import { compressBundleText } from './brotli.js'
 import { parseBundleFile } from './bundle-file.js'
-import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, splitNodeModulesPath, toPosix, unionImports, upsert, upsertFormat, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, stylesheetFormat } from './util.js'
+import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, splitNodeModulesPath, toPosix, unionImports, upsert, upsertFormat, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, stylesheetFormat } from './util.js'
 import { detectRepo, inNamespaceOf, invalidPackageConfig, isPackagesManifest, manifestIdentity, namedManifestOf, packageJSONStat, packageJSONText, packageRepo, readModuleManifest, scopeManifestOf, vendoredPackageOf } from './bundle-util.js'
 import { classifiedFiles, expandExtra, fileKind } from './add.js'
 import { linksOn, moduleExcluder } from './policy.js'
@@ -139,10 +139,7 @@ export class State {
       this.#absorbed = inherited.absorbed
       assert.ok(this.config.bundleFile, 'sidecar State requires bundleFile')
       // Before it absorbs anything into what it shares.
-      if (claim && this.config.writeBundle) {
-        this.#refuseWritingTgz()
-        for (const key of ['bundleFile', 'resourcesBundleFile']) this.#claimWritePath(key, 'sidecar ')
-      }
+      if (claim && this.config.writeBundle) this.#claimBundlePaths('sidecar ')
       // frozenBundle too: it has its own attestation snapshot to build. What it absorbs reaches the parent.
       sourcesPath = this.config.bundleFile
       if (this.config.bundle) sources = this.#readMaybe(sourcesPath)
@@ -165,7 +162,7 @@ export class State {
         // One there that can't be read is refused, not walked past (packageJSONStat).
         if (packageJSONStat(this.#host, join(cursor, 'package.json')) !== null) {
           potentialRoots.push(cursor)
-        } else if ([CONFIG_FILE, LOCK_FILE, BUNDLE_FILE, TGZ_FILE].some((file) => this.#exists(join(cursor, file)))) {
+        } else if (ROOT_FILES.some((file) => this.#exists(join(cursor, file)))) {
           throw new Error('Unexpected stasis config without package.json')
         }
         if (cursor === env.PROJECT_CWD) break // e.g. yarn sets this
@@ -229,10 +226,7 @@ export class State {
       for (const mode of ['writeBundle', 'loadBundle']) if (this.config[mode]) parentState.sidecars(mode).add(this)
     } else {
       this.#holdToInstalled(this.#lock === null ? this.#bundlePath : this.#lockPath)
-      if (claim && this.config.writeBundle) {
-        this.#refuseWritingTgz()
-        for (const key of ['bundleFile', 'resourcesBundleFile']) this.#claimWritePath(key)
-      }
+      if (claim && this.config.writeBundle) this.#claimBundlePaths()
       if (claim && this.config.writeLockfile) this.#claimWritePath('lockFile')
     }
     if (isPreload || this.#claims.size > 0) liveStates().add(this)
@@ -890,22 +884,21 @@ export class State {
     return this.config.lockFile || join(this.root, LOCK_FILE)
   }
 
+  // The one named, else at the root: the config's format's, else the stasis.code.br or stasis.tgz there, refused where
+  // both are for a State that reads or writes it (a build's, claiming nothing, asks only whether one is there).
   get #bundlePath() {
-    return this.config.bundleFile || this.#defaultBundleAt(this.root)
+    if (this.config.bundleFile) return this.config.bundleFile
+    const exists = (name) => this.#exists(join(this.root, name))
+    const uses = (this.config.bundle && !this.config.replaceBundle) || (this.config.writeBundle && this.#claim)
+    return join(this.root, uses || !exists(BUNDLE_FILE) ? defaultBundleName(this.config.format, exists) : BUNDLE_FILE)
   }
 
-  // A .stasis.tgz is read (bundle = load or frozen), never written: one named, its format's, or found.
-  #refuseWritingTgz() {
+  // The bundle paths it writes, claimed; a .stasis.tgz among them (one named, its format's, or found) is refused, as one
+  // is read (bundle = load or frozen), never written.
+  #claimBundlePaths(prefix = '') {
     const tgz = [this.#bundlePath, this.config.resourcesBundleFile].find((file) => file !== undefined && isTgzName(file))
     assert.ok(tgz === undefined, `stasis: ${tgz}: a .stasis.tgz is read-only (bundle = load or frozen)`)
-  }
-
-  // Where none is named: the config's format's, else the stasis.code.br or stasis.tgz there, refused where both are for
-  // a State that reads or writes it (a build's, claiming nothing, asks only whether one is there).
-  #defaultBundleAt(dir) {
-    const exists = (name) => this.#exists(join(dir, name))
-    const uses = (this.config.bundle && !this.config.replaceBundle) || (this.config.writeBundle && this.#claim)
-    return join(dir, uses || !exists(BUNDLE_FILE) ? defaultBundleName(this.config.format, exists) : BUNDLE_FILE)
+    for (const key of ['bundleFile', 'resourcesBundleFile']) this.#claimWritePath(key, prefix)
   }
 
   // What write() writes: [path, its text as of the call, compressed]. A sidecar never writes the lockfile. A replace
