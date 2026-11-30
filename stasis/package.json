@@ -128,7 +128,7 @@
     "@preventive/deptree": "^1.5.5",
     "@preventive/lockfile": "^1.3.1",
     "@preventive/rn": "1.0.0-alpha.8",
-    "@preventive/upstream": "^1.11.0",
+    "@preventive/upstream": "^1.12.0",
     "@preventive/vfs": "^1.1.0",
     "flow-remove-types": "^2.322.0",
     "hermes-parser": "^0.36.1",
