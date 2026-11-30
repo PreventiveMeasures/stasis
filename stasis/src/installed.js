@@ -203,6 +203,7 @@ function pnpmLocks(file, host, onUnreadable, { aliases, hoisted } = {}) {
   const parsed = parseLock(file, host, onUnreadable, (text) => ({ lockfile: parsePnpmLockfile(text, { current }).lockfile }))
   if (parsed === undefined) return undefined
   const { lockfile } = parsed
+  const base = pnpmBase(file)
   // Of its patches alone: the cache keeps a run's locators, which must not hold the lockfile.
   const patchers = Object.entries(lockfile?.patchedDependencies ?? {})
   const patchAt = patchers.length === 0 ? undefined : patchLocator(file, patchers, host)
@@ -211,7 +212,7 @@ function pnpmLocks(file, host, onUnreadable, { aliases, hoisted } = {}) {
   const ids = []
   for (const [key, { name, version, resolution, patchHash }] of Object.entries(lockfile?.packages ?? {})) {
     // A directory's from the lockfile's, which pnpm copies into the store: no archive, no commit.
-    const from = resolution?.type === 'directory' ? { directory: resolve(pnpmBase(file), resolution.directory) } : { repo: repoAt(resolutionCommit(resolution), resolution?.path), integrity: resolution?.integrity }
+    const from = resolution?.type === 'directory' ? { directory: resolve(base, resolution.directory) } : { repo: repoAt(resolutionCommit(resolution), resolution?.path), integrity: resolution?.integrity }
     const record = { version, ...from, patchHash, ...(patchHash !== undefined && { patchAt }) }
     for (const store of storeNames(key)) stored.set(store, record)
     keyed.set(key, record)
@@ -228,7 +229,6 @@ function pnpmLocks(file, host, onUnreadable, { aliases, hoisted } = {}) {
       upsert(depending, as, () => []).push([project, record])
     }
   }
-  const base = pnpmBase(file)
   const resolving = new Map()
   const resolvedAt = (project, as) => upsert(resolving, `${project}\n${as}`, () => {
     for (let at = posix.normalize(project); ; at = posix.dirname(at)) {

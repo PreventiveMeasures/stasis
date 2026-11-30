@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer'
 import { basename, dirname, extname, isAbsolute, join, normalize, posix, relative, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 
-import { ARCHIVE_ALGORITHM, BUNDLE_FILE, CONFIG_FILE, EXECUTE_BITS, NODE_FORMATS, STYLESHEET_FORMATS, isLockfileName, isNameOf } from './artifact-util.js'
+import { ARCHIVE_ALGORITHM, BUNDLE_FILE, CONFIG_FILE, EXECUTE_BITS, LOCK_FILE, NODE_FORMATS, STYLESHEET_FORMATS, isLockfileName, isNameOf } from './artifact-util.js'
 import { diskHost } from './host.js'
 
 export * from './artifact-util.js'
@@ -22,6 +22,8 @@ export const TGZ_FILE = 'stasis.tgz'
 export const ARCHIVED = Symbol.for('@exodus/stasis-core/archived')
 export const isTgzName = (path) => isNameOf(basename(path), TGZ_FILE)
 export const misnamedTgz = (path) => `${path}: a tgz must be named ${TGZ_FILE} or <name>.${TGZ_FILE}`
+// The files that root a State in the directory holding one (state.js's discovery).
+export const ROOT_FILES = [CONFIG_FILE, LOCK_FILE, BUNDLE_FILE, TGZ_FILE]
 
 // A bundle's format (stasis.config.json's `format`): `br`, brotli'd JSON (stasis.code.br), or `tgz` (stasis.tgz).
 export const BUNDLE_FORMATS = new Set(['br', 'tgz'])
