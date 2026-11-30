@@ -9,7 +9,7 @@ import { compress } from '@preventive/archive/compression.js'
 import { pack } from '@preventive/archive/tar.js'
 
 import { Vfs, buildGitHubBundle, buildVfsBundle } from '../stasis/src/vfs-bundle.js'
-import { inRounds, lazyView, untouchedMemo } from '../stasis/src/vfs-bundle/lazy.js'
+import { inRounds, lazyView, packagesAsking, untouchedMemo } from '../stasis/src/vfs-bundle/lazy.js'
 import { Scan } from '../stasis/src/scan.js'
 import { githubBundleCommand } from '../stasis/src/cmd/github-bundle.js'
 import { HEAD, fakeClient, json } from './vfs-bundle-github.helper.js'
@@ -436,7 +436,7 @@ test('lazyView asks for a package read under before it is unpacked, but not for 
   const unpacked = new Set()
   const reads = { asked: new Set(), read: new Set(), probing: 0, touches: 0 }
   const { asked } = reads
-  const view = lazyView(vfs, { roots, unpacked, reads })
+  const view = lazyView(vfs, { asking: packagesAsking({ roots, unpacked }), reads })
   view.lstat('/node_modules/a')
   view.lstat('/node_modules/@s')
   view.readdir('/node_modules')
@@ -460,7 +460,7 @@ test('lazyView asks for a package read under before it is unpacked, but not for 
   t.assert.deepStrictEqual([...reads.read], ['/node_modules/a/node_modules/b', '/node_modules/@s/c', '/node_modules/a'], 'each read')
   // A read while probing asks for the package, which it does not read.
   const probed = { asked: new Set(), read: new Set(), probing: 1, touches: 0 }
-  t.assert.throws(() => lazyView(vfs, { roots, unpacked: new Set(), reads: probed }).lstat('/node_modules/@s/c/react-native.config.js'), { code: 'ENOENT' })
+  t.assert.throws(() => lazyView(vfs, { asking: packagesAsking({ roots, unpacked: new Set() }), reads: probed }).lstat('/node_modules/@s/c/react-native.config.js'), { code: 'ENOENT' })
   t.assert.deepStrictEqual([[...probed.asked], [...probed.read], probed.touches], [['/node_modules/@s/c'], [], 1], 'probed alone')
 })
 

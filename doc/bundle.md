@@ -146,7 +146,9 @@ stasis bundle --deptree --lockfile=stasis.lock.json src/index.js
   cached in the user cache directory, or `STASIS_CACHE_DIR` if set (see
   [audit](audit.md#repository-advisories)).
 - The tree is never [lazy](github-bundle.md#lazy---no-lazy): every package is
-  fetched first, every tarball and zip checked against the lockfile. An npm
+  fetched first, every tarball and zip checked against the lockfile.
+  [Electron](github-bundle.md#electron)'s binary is laid out as by
+  `github-bundle`, once the build reads it. An npm
   tarball in npm's cache or stasis's own is read from there. A Soldeer git
   dependency on GitHub is fetched with `GITHUB_TOKEN` if set, a private npm
   package with the token `github-bundle` uses.

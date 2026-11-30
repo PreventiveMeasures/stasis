@@ -14,8 +14,9 @@ import { VfsError } from '@preventive/vfs'
 import { installedMetadata } from '../installed.js'
 import { ancestors } from '../loaders/paths.js'
 import { createNodeResolver } from '../resolve-node.js'
+import { electronInstalls, electronReleases } from './electron.js'
 import { globSync, matchesGlob } from './glob.js'
-import { lazyView, untouchedMemo } from './lazy.js'
+import { lazyView, packagesAsking, settled, untouchedMemo } from './lazy.js'
 import { settleSoldeer } from './soldeer.js'
 import { YARNCLEAN, yarnclean } from './yarnclean.js'
 import { isDir, isFile } from '../resolve-typescript.js'
@@ -211,8 +212,8 @@ export async function loadTree(options) {
 export function treeHost(tree, project, reads) {
   const { installs, hides } = tree.trees === undefined ? layoutOf(tree) : tree
   const options = { root: tree.root, outside: project, installs, hides }
-  if (tree.lazy === undefined) return vfsHost(tree.vfs, options)
-  const host = vfsHost(lazyView(tree.vfs, { ...tree.lazy, reads }), { ...options, touches: () => reads.touches, retouch: () => reads.touches++ })
+  if (tree.asking === undefined) return vfsHost(tree.vfs, options)
+  const host = vfsHost(lazyView(tree.vfs, { asking: tree.asking, reads }), { ...options, touches: () => reads.touches, retouch: () => reads.touches++ })
   host.probing = (fn) => {
     reads.probing++
     try {
@@ -327,9 +328,26 @@ function planTree({ project, packageManager, cwd, packageManagerVersion, os, cpu
     const { vfs, stats, installed } = built
     const integrities = pm.integrities && { integrities: () => pm.integrities(lockText) }
     const lazily = lazy ? lazyTree(built, cleanAll) : {}
-    return { root, vfs, projects, stats, installed, ...integrities, packageManager, packageManagerVersion: taken, ...lazily }
+    return { root, vfs, projects, stats, installed, ...integrities, packageManager, packageManagerVersion: taken, clean: cleanAll, ...lazily }
   }
   return { root, projects, path, pm, build }
+}
+
+// Packages are unpacked before the install outputs written into them.
+function withPostinstalls(tree, postinstalls) {
+  const { lazy, asking, unpack } = tree
+  return {
+    ...tree,
+    asking(path, listing) {
+      const dir = postinstalls.asking(path, listing)
+      return asking?.(path, listing) ?? (dir && { dir, read: false })
+    },
+    async unpack(asked, read) {
+      const packing = new Set(asked.values().filter((dir) => lazy !== undefined && !lazy.unpacked.has(dir)))
+      if (packing.size > 0) await unpack(packing, read)
+      await postinstalls.install(asked)
+    },
+  }
 }
 
 export const lockfilesManagers = (name, lockfiles) => lockfiles.map((path) => {
@@ -371,15 +389,13 @@ export async function layOutTrees(options) {
     for (const at of dirs) claimed.set(at, plan)
   }
   const built = await settled(plans.map((plan) => plan.build()))
-  return built.length === 1 ? built[0] : forestOf(built)
-}
-
-// Every one settled before the first refusal is thrown.
-async function settled(promises) {
-  const done = await Promise.allSettled(promises)
-  const failed = done.find(({ status }) => status === 'rejected')
-  if (failed !== undefined) throw failed.reason
-  return done.map(({ value }) => value)
+  // An Electron's install output is laid out once read, so even a tree that isn't lazy is then read in rounds.
+  const releases = electronReleases({ ...target(options), cache: options.cache })
+  const trees = built.map((tree) => {
+    const postinstalls = PACKAGE_MANAGERS[tree.packageManager].kind === 'js' ? electronInstalls(tree, { releases, cleaned: tree.clean }) : undefined
+    return postinstalls === undefined ? tree : withPostinstalls(tree, postinstalls)
+  })
+  return trees.length === 1 ? trees[0] : forestOf(trees)
 }
 
 // What a tree serves of its root: its projects' installs and the files it writes there; and what it hides of the rest.
@@ -389,14 +405,15 @@ function layoutOf(tree) {
   return { installs: [...[...tree.projects].map((dir) => join(dir, installs)), ...files], hides }
 }
 
-function mountedVfs(owners) {
-  const ownerOf = (p) => {
-    for (let at = p.indexOf('/', 1); ; at = p.indexOf('/', at + 1)) {
-      const member = owners.get(at === -1 ? p.slice(1) : p.slice(1, at))
-      if (member !== undefined) return member
-      if (at === -1) throw stackless(() => new VfsError('ENOENT', p))
-    }
+const ownerIn = (owners) => (p) => {
+  for (let at = p.indexOf('/', 1); ; at = p.indexOf('/', at + 1)) {
+    const member = owners.get(at === -1 ? p.slice(1) : p.slice(1, at))
+    if (member !== undefined) return member
+    if (at === -1) throw stackless(() => new VfsError('ENOENT', p))
   }
+}
+
+function mountedVfs(ownerOf) {
   const read = (method) => (p) => {
     const member = ownerOf(p)
     return member.tree.vfs[method](p.slice(member.prefix.length))
@@ -431,9 +448,10 @@ function forestOf(trees) {
     if (!members.some((member) => within(member, rel))) return hasNodeModulesSegment(rel) && !members.some(({ at }) => at.startsWith(`${rel}/`))
     return hiders.some((member) => within(member, rel) && member.hides(rel.slice(member.prefix.length)))
   }
+  const ownerOf = ownerIn(owners)
   const forest = {
     root,
-    vfs: mountedVfs(owners),
+    vfs: mountedVfs(ownerOf),
     installs: [...owners.keys()],
     hides,
     projects: new Set(members.filter(({ tree }) => PACKAGE_MANAGERS[tree.packageManager].kind === 'js').flatMap((member) => [...member.tree.projects].map((dir) => posix.join(member.at, dir)))),
@@ -449,22 +467,18 @@ function forestOf(trees) {
     },
     trees,
   }
-  const lazy = members.filter(({ tree }) => tree.lazy !== undefined)
-  if (lazy.length === 0) return forest
-  const packages = new Map(lazy.flatMap((member) => [...member.tree.lazy.roots].map((own) => [`/${member.prefix}${own.slice(1)}`, { member, own }])))
-  const unpacked = {
-    has(dir) {
-      const { member, own } = packages.get(dir)
-      return member.tree.lazy.unpacked.has(own)
-    },
-  }
-  const owned = (dirs) => new Set(dirs.map((dir) => packages.get(dir).own))
-  // Onto the forest itself, keeping its getters.
+  if (!members.some(({ tree }) => tree.asking !== undefined)) return forest
+  const inside = (member, dirs) => new Set(dirs.map((dir) => dir.slice(member.prefix.length)))
+  // Onto the forest itself, keeping its getters: each read asks, and each dir is unpacked, in the tree that owns it.
   return Object.assign(forest, {
-    lazy: { roots: new Set(packages.keys()), unpacked },
-    async unpack(asked, read = asked) {
-      const byMember = Map.groupBy(asked, (dir) => packages.get(dir).member)
-      await settled([...byMember].map(([member, dirs]) => member.tree.unpack(owned(dirs), owned(dirs.filter((dir) => read.has(dir))))))
+    asking(path, listing) {
+      const member = ownerOf(path)
+      const asked = member.tree.asking?.(path.slice(member.prefix.length), listing) ?? null
+      return asked && { ...asked, dir: `/${member.prefix}${asked.dir.slice(1)}` }
+    },
+    async unpack(asked, read) {
+      const byMember = Map.groupBy(asked, ownerOf)
+      await settled([...byMember].map(([member, dirs]) => member.tree.unpack(inside(member, dirs), inside(member, dirs.filter((dir) => read.has(dir))))))
     },
   })
 }
@@ -502,6 +516,7 @@ function lazyTree({ vfs, installed, unpack }, cleanAll) {
   }
   return {
     lazy: { roots, unpacked },
+    asking: packagesAsking({ roots, unpacked }),
     async unpack(asked, read = asked) {
       const seen = new Set(asked)
       const ahead = []

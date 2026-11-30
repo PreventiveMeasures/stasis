@@ -6,7 +6,7 @@ import { posix } from 'node:path'
 
 // A read under a package of `roots` not yet `unpacked` (or a listing of its directory) asks for it, and reads it but
 // while probing; its own directory and those above it read as the full tree holds them, asking for nothing.
-export function lazyView(vfs, { roots, unpacked, reads }) {
+export function packagesAsking({ roots, unpacked }) {
   const above = new Set()
   for (const root of roots) {
     for (let dir = posix.dirname(root); dir !== '/' && !above.has(dir); dir = posix.dirname(dir)) above.add(dir)
@@ -15,12 +15,20 @@ export function lazyView(vfs, { roots, unpacked, reads }) {
     for (let dir = path; dir !== '/'; dir = posix.dirname(dir)) if (roots.has(dir)) return dir
     return null
   }
-  const touch = (path, listing) => {
+  return (path, listing) => {
     const owner = ownerOf(path)
-    if (owner === null || unpacked.has(owner)) return
-    if (!listing && (path === owner || above.has(path))) return
-    reads.asked.add(owner)
-    if (reads.probing === 0) reads.read.add(owner)
+    if (owner === null || unpacked.has(owner) || (!listing && (path === owner || above.has(path)))) return null
+    return { dir: owner, read: true }
+  }
+}
+
+// What `asking(path, listing)` names, `{ dir, read }`, a read asks for.
+export function lazyView(vfs, { asking, reads }) {
+  const touch = (path, listing) => {
+    const asked = asking(path, listing)
+    if (asked === null) return
+    reads.asked.add(asked.dir)
+    if (asked.read && reads.probing === 0) reads.read.add(asked.dir)
     reads.touches++
   }
   const read = (method, listing = false) => (path) => {
@@ -91,4 +99,12 @@ export async function inRounds(attempt, unpack) {
     // eslint-disable-next-line no-await-in-loop -- what the next round reads
     await unpack(reads.asked, reads.read)
   }
+}
+
+// Every one settled before the first refusal is thrown.
+export async function settled(promises) {
+  const done = await Promise.allSettled(promises)
+  const failed = done.find(({ status }) => status === 'rejected')
+  if (failed !== undefined) throw failed.reason
+  return done.map(({ value }) => value)
 }
