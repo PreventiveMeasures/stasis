@@ -501,6 +501,17 @@ function typescriptPathsFor(typescript, baseDir, tsconfig, host, env) {
   return packageTsconfigPaths(baseDir, { host, lenient: !typescript, projectCwd: env.PROJECT_CWD })
 }
 
+// `{ typescript, typescriptPaths }` of a JS build: --typescript as given, else as the entries' imports imply it
+// (impliesTypescript) under the scans `contextsOf(typescriptPaths)` gives, of the paths a build without it resolves by
+// (no `contextsOf`, never); and the tsconfig paths the build then resolves by.
+function typescriptOf(typescript, entries, contextsOf, { baseDir, tsconfig, host, env }) {
+  const pathsOf = (ts) => typescriptPathsFor(ts, baseDir, tsconfig, host, env)
+  if (typescript) return { typescript, typescriptPaths: pathsOf(true) }
+  const hintPaths = pathsOf(false)
+  if (contextsOf && impliesTypescript(entries, contextsOf(hintPaths))) return { typescript: true, typescriptPaths: pathsOf(true) }
+  return { typescript: false, typescriptPaths: hintPaths }
+}
+
 // Through a State, the graph scanned statically: no user code runs. `memo` keeps scans across a lazy tree's rounds.
 // `policy`: the entries' own, beside the config's.
 export async function buildJsBundle({ cwd = process.cwd(), env = process.env, entries, scope, conditions = [], jsx = false, flow = false, typescript = false, tsconfig, resources, define, packageJSON = false, host = diskHost, innermostRoot = false, extra = false, outputsAt = () => [], memo, generated, policy = null } = {}) {
@@ -514,10 +525,9 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   const stateOptions = { bundle: 'replace', lock: 'ignore', ownLock: true, ...(scope && { scope }), host, claim: false, checkPolicy: false }
   let state = new State(baseDir, { ...stateOptions, env })
   const excludes = moduleExcluder([state.config.policy, policy], state.root, host)
-  const hintPaths = typescript ? null : typescriptPathsFor(false, baseDir, tsconfig, host, env)
-  typescript ||= impliesTypescript(absEntries, [{ conditions: scanConditions, jsx, flow, typescriptPaths: hintPaths, define, host, excludes }])
-  const typescriptPaths = typescript ? typescriptPathsFor(true, baseDir, tsconfig, host, env) : hintPaths
-  const scanned = scan(absEntries, { conditions: scanConditions, jsx, flow, typescript, typescriptPaths, resources: resourceSet, define, host, memo: memo ? nestedMap(memo, 'js') : null, missTargets: generated !== undefined, excludes })
+  const scanOptions = { conditions: scanConditions, jsx, flow, define, host, excludes }
+  const typescriptOptions = typescriptOf(typescript, absEntries, (typescriptPaths) => [{ ...scanOptions, typescriptPaths }], { baseDir, tsconfig, host, env })
+  const scanned = scan(absEntries, { ...scanOptions, ...typescriptOptions, resources: resourceSet, memo: memo ? nestedMap(memo, 'js') : null, missTargets: generated !== undefined })
   // A round of a lazy tree that asked for a package already is void: the rest is moot.
   if (memo && host.touches() > 0) throw new Error('buildJsBundle: this round reads a package not unpacked yet')
   // A root holding a stasis file is the project's own choice, whose config the build takes.
@@ -1000,7 +1010,7 @@ function metroInsertedFiles(files, { assets, baseDir, babelled, dynamicImports, 
 
 // A JS/TS Bundle via the legacy-field resolver (`--mainFields`/`--metro`), scanned once per platform: an edge
 // is flat where the platforms agree, else a `{ platform: target }` map. -> buildJs's result
-async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, entries, mainFields, platforms, conditions = [], metro, metroResolver, babel, babelAliases: aliasesFile, jsx = false, flow = false, typescript = false, tsconfig, scope, resources, define, packageJSON = false, host = diskHost, memo, generated, policy = null }) {
+async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, entries, mainFields, platforms, conditions = [], metro, metroResolver, babel, babelAliases: aliasesFile, jsx = false, flow = false, typescript: typescriptGiven = false, tsconfig, scope, resources, define, packageJSON = false, host = diskHost, memo, generated, policy = null }) {
   const baseDir = resolve(cwd)
   const absEntries = entries.map((e) => resolve(baseDir, e))
   const normalized = normalizeEntries(entries, cwd)
@@ -1070,17 +1080,15 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     return Object.assign((file, spec, conds) => resolveFn(file, spelled(file, spec), conds), resolveFn.missTargets && { missTargets: (file, spec, conds) => resolveFn.missTargets(file, spelled(file, spec), conds) })
   }
   const fieldFor = (platform, ts, paths, label) => fieldResolverFor(platform, { mainFields, metro, assetExts, sourceExts, assetResolutions, conditions: scanConditions, typescript: ts, typescriptPaths: paths, host, kept: memo && label ? nestedMap(memo, `${label} ${platform ?? '*'}`) : undefined })
+  // A platform's scan by its `extras` conditions and resolvers. --metro: built through Babel, which erases an import
+  // listing types alone (Scan's `babel`).
+  const scanOptionsOf = (platform, extras, resolver, typescriptResolve) => ({ conditions: extras, resolve: aliasedFor(platform, resolver), typescriptResolve: aliasedFor(platform, typescriptResolve), jsx, flow, define, babel: metro, keepsTypeImports: keepsTypeImportsOf(platform), host })
   // Each platform's resolution without --typescript must tell it (impliesTypescript); not under --metro-resolver,
   // which has no tsc mapping.
-  const hintPaths = typescript ? null : typescriptPathsFor(false, baseDir, tsconfig, host, env)
-  if (!typescript && !metroResolver) {
-    typescript = impliesTypescript(absEntries, platforms.map((platform) => {
-      const { extras, resolver } = fieldFor(platform, false, hintPaths)
-      const typescriptResolve = fieldFor(platform, true, hintPaths).resolver
-      return { conditions: extras, resolve: aliasedFor(platform, resolver), typescriptResolve: aliasedFor(platform, typescriptResolve), jsx, flow, define, babel: metro, keepsTypeImports: keepsTypeImportsOf(platform), host, excludes }
-    }))
-  }
-  const typescriptPaths = typescript ? typescriptPathsFor(true, baseDir, tsconfig, host, env) : hintPaths
+  const { typescript, typescriptPaths } = typescriptOf(typescriptGiven, absEntries, !metroResolver && ((paths) => platforms.map((platform) => {
+    const { extras, resolver } = fieldFor(platform, false, paths)
+    return { ...scanOptionsOf(platform, extras, resolver, fieldFor(platform, true, paths).resolver), excludes }
+  })), { baseDir, tsconfig, host, env })
   // A resource that is no asset of Metro's reaches the build only as a transform's input, inlined by a Babel
   // plugin (`require('./messages.po')`): no edge to one, nor asset registry.
   const isTransformInput = (abs, info) => metro && info?.resource === true && !isAssetFile(abs, assetExts)
@@ -1102,10 +1110,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
       : field.resolver
     // Without --typescript, the file a miss would land on under it: a hint in the unresolved report, never an edge.
     const typescriptResolve = typescript || metroResolver ? null : fieldFor(platform, true, typescriptPaths, 'typescript resolutions').resolver
-    const keepsTypeImports = keepsTypeImportsOf(platform)
-    const aliased = (resolveFn) => aliasedFor(platform, resolveFn)
-    // --metro: built through Babel, which erases an import listing types alone (Scan's `babel`).
-    const scanOptions = { conditions: extras, resolve: aliased(resolver), typescriptResolve: aliased(typescriptResolve), jsx, flow, resources: resourceSet, define, babel: metro, keepsTypeImports, host, missTargets: generated !== undefined }
+    const scanOptions = { ...scanOptionsOf(platform, extras, resolver, typescriptResolve), resources: resourceSet, missTargets: generated !== undefined }
     // '*' is a private placeholder for the single mainFields pass; it never unflattens.
     const platformKey = platform ?? '*'
     const absorb = (roots) => {
@@ -1142,7 +1147,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
       const scales = assets.flatMap((file) => metroAssetFiles(file, platform, host)).filter((file) => relWithin(host.realpath(file)) !== null)
       const dynamicImports = [...scanner.files.values()].some((info) => !info.resource && info.edges.some((e) => e.kind === 'dynamic-import'))
       const kept = keptAcross(`Metro's additions ${platformKey}`, host, memo)
-      const added = [...new Set([...metroInsertedFiles(code, { assets, baseDir, babelled, dynamicImports, jsx, resolver: aliased(resolver), platformResolver: resolver, conditions: required, host, kept }), ...scales])]
+      const added = [...new Set([...metroInsertedFiles(code, { assets, baseDir, babelled, dynamicImports, jsx, resolver: aliasedFor(platform, resolver), platformResolver: resolver, conditions: required, host, kept }), ...scales])]
         .filter((file) => !scanner.files.has(pathToFileURL(file).toString()) && relWithin(file) !== null && present(file))
       stageTimes.metro += performance.now() - metroAt
       if (added.length > 0) staged('scan', () => absorb(added))

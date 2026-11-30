@@ -69,8 +69,6 @@ async function layOut(vfs, dir, releases) {
   }), dir)
 }
 
-const under = (path, at) => path.startsWith(at) && (path.length === at.length || path[at.length] === '/')
-
 // `asking` names the Electron a read (or a listing of its directory) is of, marking it wanted; `install` lays out those
 // asked for and wanted, then `cleaned` (a .yarnclean, which yarn runs after scripts). Undefined where the tree has none.
 export function electronInstalls({ vfs, installed }, { releases, cleaned = () => {} }) {
@@ -78,7 +76,7 @@ export function electronInstalls({ vfs, installed }, { releases, cleaned = () =>
   if (pending.size === 0) return undefined
   return {
     asking(path, listing) {
-      const found = pending.entries().find(([dir, { outputs }]) => (listing && path === dir) || outputs.some((at) => under(path, at)))
+      const found = pending.entries().find(([dir, { outputs }]) => (listing && path === dir) || outputs.some((at) => path === at || path.startsWith(`${at}/`)))
       if (found === undefined) return null
       found[1].wanted = true
       return found[0]
