@@ -8,7 +8,7 @@ import { Bundle, isValidRepoField } from '@exodus/stasis-core/bundle'
 import { Config, DEFAULT_LOCK, assertOption } from '@exodus/stasis-core/config'
 import { Lockfile } from '@exodus/stasis-core/lockfile'
 import { assembleBundle, expandExtra, validateFiles } from '@exodus/stasis-core/add'
-import { getParser, importsTypescriptByOutputName, isResolvableExt, literalSpec, scan, scanCounts, walkAst } from '../scan.js'
+import { getParser, impliesTypescript, isResolvableExt, literalSpec, scan, scanCounts, walkAst } from '../scan.js'
 import { METRO_RELEASE_DEFINE, parseDefine } from '../define.js'
 import { METRO_ASSET_EXTS, METRO_ASSET_RESOLUTIONS, METRO_SOURCE_EXTS, createFieldResolver, resolveConditions } from '../resolve-fields.js'
 import { discoverTsconfig, isDir, isFile, loadTsconfigPaths, packageTsconfigPaths, tsconfigOutputsOf } from '../resolve-typescript.js'
@@ -509,13 +509,14 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   const absEntries = entries.map((e) => resolve(baseDir, e))
   const scanConditions = cleanConditions(conditions)
   const resourceSet = parseResourcesOption('buildJsBundle', resources)
-  typescript ||= importsTypescriptByOutputName(absEntries, host)
-  const typescriptPaths = typescriptPathsFor(typescript, baseDir, tsconfig, host, env)
   // bundle:'replace' reads no stasis.code.br on disk; lock:'ignore' leaves the lockfile to heldToLockfile;
   // never written, the State claims nothing, and assertPolicies checks the bundle. Before the scan, for excludeModules.
   const stateOptions = { bundle: 'replace', lock: 'ignore', ownLock: true, ...(scope && { scope }), host, claim: false, checkPolicy: false }
   let state = new State(baseDir, { ...stateOptions, env })
   const excludes = moduleExcluder([state.config.policy, policy], state.root, host)
+  const hintPaths = typescript ? null : typescriptPathsFor(false, baseDir, tsconfig, host, env)
+  typescript ||= impliesTypescript(absEntries, [{ conditions: scanConditions, jsx, flow, typescriptPaths: hintPaths, define, host, excludes }])
+  const typescriptPaths = typescript ? typescriptPathsFor(true, baseDir, tsconfig, host, env) : hintPaths
   const scanned = scan(absEntries, { conditions: scanConditions, jsx, flow, typescript, typescriptPaths, resources: resourceSet, define, host, memo: memo ? nestedMap(memo, 'js') : null, missTargets: generated !== undefined, excludes })
   // A round of a lazy tree that asked for a package already is void: the rest is moot.
   if (memo && host.touches() > 0) throw new Error('buildJsBundle: this round reads a package not unpacked yet')
@@ -1028,9 +1029,6 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
   }
 
   const scanConditions = cleanConditions(conditions)
-  // Not under --metro-resolver, which has no tsc mapping.
-  if (!metroResolver) typescript ||= importsTypescriptByOutputName(absEntries, host)
-  const typescriptPaths = typescriptPathsFor(typescript, baseDir, tsconfig, host, env)
   const { resources: resourceSet, packageJSON: withManifests } = fieldBuildOptions('buildResolvedJsBundle', { cwd, scope, resources, packageJSON, host })
   const excludes = moduleExcluder([parsePolicy(CONFIG_FILE, readConfigFile('buildResolvedJsBundle', baseDir, host)), policy], baseDir, host)
 
@@ -1064,6 +1062,28 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
   // A --metro bundle builds as a release build does, so production's restrictions apply, not development's.
   const restrict = rnConfig === null ? null : restrictionsOf(rnOptions(rnConfig, RN_CONFIG_RESTRICTIONS), host.realpath(baseDir), false)
   const metroTaken = new Set()
+  // --babel: a specifier babel-plugin-module-resolver rewrites resolves as rewritten, as Metro resolves it
+  // after Babel; its edge stays keyed by the specifier the source holds.
+  const aliasesOf = memoized((platform) => (babel ? createBabelAliases({ projectDir: baseDir, platform }) : fileAliases))
+  const keepsTypeImportsOf = memoized((platform) => (babel ? createBabelTypeImportsKept({ projectDir: baseDir, platform }) : null))
+  const aliasedFor = (platform, resolveFn) => {
+    const aliases = aliasesOf(platform)
+    if (!aliases || !resolveFn) return resolveFn
+    const spelled = (file, spec) => aliases(file, spec) ?? spec
+    return Object.assign((file, spec, conds) => resolveFn(file, spelled(file, spec), conds), resolveFn.missTargets && { missTargets: (file, spec, conds) => resolveFn.missTargets(file, spelled(file, spec), conds) })
+  }
+  const fieldFor = (platform, ts, paths, label) => fieldResolverFor(platform, { mainFields, metro, assetExts, sourceExts, assetResolutions, conditions: scanConditions, typescript: ts, typescriptPaths: paths, host, kept: memo && label ? nestedMap(memo, `${label} ${platform ?? '*'}`) : undefined })
+  // Each platform's resolution without --typescript must tell it (impliesTypescript); not under --metro-resolver,
+  // which has no tsc mapping.
+  const hintPaths = typescript ? null : typescriptPathsFor(false, baseDir, tsconfig, host, env)
+  if (!typescript && !metroResolver) {
+    typescript = impliesTypescript(absEntries, platforms.map((platform) => {
+      const { extras, resolver } = fieldFor(platform, false, hintPaths)
+      const typescriptResolve = fieldFor(platform, true, hintPaths).resolver
+      return { conditions: extras, resolve: aliasedFor(platform, resolver), typescriptResolve: aliasedFor(platform, typescriptResolve), jsx, flow, define, babel: metro, keepsTypeImports: keepsTypeImportsOf(platform), host, excludes }
+    }))
+  }
+  const typescriptPaths = typescript ? typescriptPathsFor(true, baseDir, tsconfig, host, env) : hintPaths
   // A resource that is no asset of Metro's reaches the build only as a transform's input, inlined by a Babel
   // plugin (`require('./messages.po')`): no edge to one, nor asset registry.
   const isTransformInput = (abs, info) => metro && info?.resource === true && !isAssetFile(abs, assetExts)
@@ -1077,24 +1097,16 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     return { scanner, leftOut }
   }
   for (const platform of platforms) {
-    const fieldFor = (ts, label) => fieldResolverFor(platform, { mainFields, metro, assetExts, sourceExts, assetResolutions, conditions: scanConditions, typescript: ts, typescriptPaths, host, kept: memo ? nestedMap(memo, `${label} ${platform ?? '*'}`) : undefined })
-    const field = fieldFor(typescript, 'resolutions')
+    const field = fieldFor(platform, typescript, typescriptPaths, 'resolutions')
     const { extras } = field
     // The project's own metro-resolver derives every condition but the extra `react-native` itself.
     const resolver = metroResolver
       ? createMetroResolver({ projectDir: baseDir, platform, sourceExts, mainFields, conditionNames: ['react-native'], assetExts, assetResolutions, host })
       : field.resolver
     // Without --typescript, the file a miss would land on under it: a hint in the unresolved report, never an edge.
-    const typescriptResolve = typescript || metroResolver ? null : fieldFor(true, 'typescript resolutions').resolver
-    // --babel: a specifier babel-plugin-module-resolver rewrites resolves as rewritten, as Metro resolves it
-    // after Babel; its edge stays keyed by the specifier the source holds.
-    const aliases = babel ? createBabelAliases({ projectDir: baseDir, platform }) : fileAliases
-    const keepsTypeImports = babel ? createBabelTypeImportsKept({ projectDir: baseDir, platform }) : null
-    const aliased = (resolveFn) => {
-      if (!aliases || !resolveFn) return resolveFn
-      const spelled = (file, spec) => aliases(file, spec) ?? spec
-      return Object.assign((file, spec, conds) => resolveFn(file, spelled(file, spec), conds), resolveFn.missTargets && { missTargets: (file, spec, conds) => resolveFn.missTargets(file, spelled(file, spec), conds) })
-    }
+    const typescriptResolve = typescript || metroResolver ? null : fieldFor(platform, true, typescriptPaths, 'typescript resolutions').resolver
+    const keepsTypeImports = keepsTypeImportsOf(platform)
+    const aliased = (resolveFn) => aliasedFor(platform, resolveFn)
     // --metro: built through Babel, which erases an import listing types alone (Scan's `babel`).
     const scanOptions = { conditions: extras, resolve: aliased(resolver), typescriptResolve: aliased(typescriptResolve), jsx, flow, resources: resourceSet, define, babel: metro, keepsTypeImports, host, missTargets: generated !== undefined }
     // '*' is a private placeholder for the single mainFields pass; it never unflattens.

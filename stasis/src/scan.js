@@ -9,7 +9,7 @@ import { excludedText } from '@exodus/stasis-core/policy'
 import { classifyExtension, classifyFormat, JS_EXTENSIONS, nestedMap, relativeEscapes, stylesheetFormat, upsert } from '@exodus/stasis-core/util'
 import { CSS_KINDS, createCssResolver, cssRequests, cssSpecifiers } from './css.js'
 import { resolveConditions } from './resolve-fields.js'
-import { inNodeModules, isPathRequest, locatePackage, outsideNodeModules, realpathOr, resolveTypescriptFallback, typescriptAliasTargets, typescriptSiblings, typescriptSource } from './resolve-typescript.js'
+import { inNodeModules, isPathRequest, locatePackage, outsideNodeModules, realpathOr, resolveTypescriptFallback, typescriptAliasTargets, typescriptSource } from './resolve-typescript.js'
 import { RELATIVE_REQUEST } from './resolve-node.js'
 import { branchFolder, parseDefine } from './define.js'
 import { diskHost } from '@exodus/stasis-core/host'
@@ -147,32 +147,26 @@ function collectSpecifiers(program, defines = new Map(), typesOnly = () => false
   return specs
 }
 
-// Whether `entries` import TS sources by their output names (`./a.js` absent, its TS source there), tsc's convention,
-// so the build can take --typescript as given.
-export function importsTypescriptByOutputName(entries, host = diskHost) {
-  if (!entries.every((entry) => TS_EXTS.has(extname(entry)) && !inNodeModules(entry, host))) return false
+// Whether the build can take --typescript as given: every entry is TypeScript outside node_modules, and their imports
+// tell it (Scan#typescriptTell) under each of `contexts`, the options of a scan resolving as the build does without it
+// (one per platform).
+export function impliesTypescript(entries, contexts = [{}]) {
+  const host = contexts[0]?.host ?? diskHost
+  if (entries.length === 0 || !entries.every((entry) => TS_EXTS.has(extname(entry)) && !inNodeModules(entry, host))) return false
   // Outside the try, as in the scan: a missing oxc-parser is an env error, not an entry's.
   getParser()
-  const scanner = new Scan({ host })
-  const targets = []
-  for (const entry of entries) {
-    let result
+  let told = false
+  for (const options of contexts) {
+    let tell
     try {
-      result = scanner.parseFile(entry)
+      tell = new Scan({ ...options, typescript: false }).typescriptTell(entries)
     } catch {
-      return false // unreadable: the scan reports it
+      return false // a manifest or config that doesn't read: the scan reports it
     }
-    if (result.crash !== undefined || result.errors.length > 0) return false
-    for (const { spec } of collectSpecifiers(result.parsed.program)) {
-      if (spec?.startsWith('./') || spec?.startsWith('../')) {
-        const target = resolvePath(dirname(entry), spec)
-        if (typescriptSiblings(target).length > 0) targets.push(target)
-      }
-    }
+    if (tell === false) return false
+    told ||= tell === true
   }
-  // tsc's pick, the first TS source on disk, as the resolver maps it: none where it lies in node_modules.
-  const mapsTo = (target) => outsideNodeModules(typescriptSource(target, host), host) !== null
-  return targets.length > 0 && targets.every((target) => host.stat(target) === null && mapsTo(target))
+  return told
 }
 
 const TYPE_KINDS = new Set(['type', 'typeof'])
@@ -317,6 +311,56 @@ export class Scan {
   #typescriptResolve(parentFile, spec, conditions) {
     const hit = resolveTypescriptFallback(parentFile, spec, { conditions, paths: this.typescriptPaths, host: this.host })
     return hit == null ? null : realpathOr(hit, this.host, null)
+  }
+
+  // The static specifiers of a parsed code file (parseFile's `result`) that #scanFile follows.
+  #specifiersOf(file, result) {
+    const typesErased = () => result.strippedSource !== null || !this.keepsTypeImports?.(file)
+    return collectSpecifiers(result.parsed.program, this.defines, this.babel ? (node) => listsTypesOnly(node, result) && typesErased() : undefined)
+  }
+
+  // What the imports of `entries` tell of --typescript, this scan resolving without it: true where one of theirs tells
+  // it and none refuses it (#importTell), false where one refuses it or an entry doesn't parse, null where none tells.
+  typescriptTell(entries) {
+    let told = null
+    for (const entry of entries) {
+      const result = this.parseFile(entry)
+      if (result.crash !== undefined || result.errors.length > 0) return false // the scan reports it
+      for (const s of this.#specifiersOf(entry, result)) {
+        const tell = s.dynamic ? null : this.#importTell(entry, result.format, s)
+        if (tell === false) return false
+        told ||= tell
+      }
+    }
+    return told
+  }
+
+  // True where this scan's resolution misses the import and tsc's lands it on a source: `./a.js` or `./a` on disk as
+  // `./a.ts`, a directory (`./lib`, `.`, `./lib/`) as its `index.ts` or its package.json `main`'s source, a tsconfig
+  // `paths` alias, an unbuilt output. False for a path landing nowhere either way, or on a JS output beside its TS
+  // source (an in-place tsc build, the output or the source meant). Else null, one resolving alike either way.
+  #importTell(file, format, { kind, spec }) {
+    const conditions = this.customResolve ? new Set(resolveConditions(format, this.extraConditions)) : this.#nodeConditions(kind)
+    let path = null
+    if (this.customResolve) {
+      const r = this.customResolve(file, spec, conditions)
+      if (r?.builtin || r?.empty) return null
+      if (r?.url) path = fileURLToPath(r.url)
+    } else {
+      if (isBuiltin(spec) || this.#excludedPackage(file, spec) !== undefined) return null
+      try {
+        path = this.host.resolve(file, spec, conditions)
+      } catch {
+        // a miss
+      }
+    }
+    const isPath = isPathRequest(spec)
+    if (path !== null) {
+      if (this.excludes?.(path) !== undefined) return null
+      return isPath && outsideNodeModules(typescriptSource(path, this.host), this.host) !== null ? false : null
+    }
+    if (this.#typescriptCandidate(file, spec, conditions) !== null) return true
+    return isPath ? false : null
   }
 
   // The file: URL a miss would resolve to under --typescript: a hint for the unresolved report only, never an edge.
@@ -464,7 +508,7 @@ export class Scan {
       return { ...scanned, file: { format, edges: [], parseError: message } }
     }
     if (result.crash !== undefined) return failed(result.declared, result.crash, false)
-    const { format, parsed, errors } = result
+    const { format, errors } = result
 
     let parseError
     if (errors.length > 0) {
@@ -475,11 +519,10 @@ export class Scan {
       parseErrors.push({ url, format, message: parseError, recovered: true })
     }
 
-    const typesErased = () => result.strippedSource !== null || !this.keepsTypeImports?.(file)
     let { specs } = result
     if (specs === undefined) {
       const touches = this.memo === null ? 0 : this.host.touches()
-      specs = collectSpecifiers(parsed.program, this.defines, this.babel ? (node) => listsTypesOnly(node, result) && typesErased() : undefined)
+      specs = this.#specifiersOf(file, result)
       // Where finding the specifiers touched no package not unpacked yet, they are kept in place of the parse.
       if (this.memo !== null && this.host.touches() === touches) scanned.parse = { format, errors, specs }
     }
