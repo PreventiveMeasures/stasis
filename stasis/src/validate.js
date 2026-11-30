@@ -27,16 +27,15 @@ import { FILE_REASONS, LOCKFILE_ERRORS, OWN_REASONS, generatedBy, noteText } fro
 import { lockfileOf, lockfileRoot, vfsHost } from './vfs-bundle/tree.js'
 
 export const MAX_TOLD = 500
-// Packages fetched, or branches compared, at once.
 const AT_ONCE = 6
-// As patch-package looks for a hunk, this many lines either side of where its header says.
+// patch-package looks for a hunk this many lines either side of where its header says.
 const FUZZ = 20
-// What `cargo vendor` writes beside a vendored crate, which no crate holds: held to the crate (checksumOf).
+// `cargo vendor` writes it beside a vendored crate, which holds none: held to the crate (checksumOf).
 const CARGO_CHECKSUM = '.cargo-checksum.json'
 const EMPTY_INTEGRITY = sha512integrity(new Uint8Array())
 
 const utf8 = new TextEncoder()
-// A BOM kept, as patch-package keeps it: a patch applied changes no byte but those its hunks change.
+// patch-package keeps a BOM.
 const asText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 export class PatchError extends Error {
@@ -56,7 +55,6 @@ export class ValidateError extends Error {
 }
 
 const unreadableLockfile = (path, error) => new ValidateError('lockfile-unreadable', `${path}: ${error.message}`)
-// What `read` reads or parses of a lockfile (`what`, its path or what is found of it), where it fails, unreadable.
 function ofLockfile(what, read) {
   try {
     return read()
@@ -68,7 +66,7 @@ const readLockfileText = (read, path) => Promise.try(read, path).catch((error) =
   throw unreadableLockfile(path, error)
 })
 
-// A workspace package outside node_modules is own code, though a bundle built before only dependencies were tagged tags it npm.
+// A workspace package outside node_modules is own code; bundles from before only dependencies were tagged tag it npm.
 const moduleEcosystem = (dir, ecosystem) => (dir === '.' || (ecosystem === 'npm' && !hasNodeModulesSegment(dir)) ? undefined : dependencyEcosystem(dir, ecosystem))
 
 export function validationPlan(bundle, { lockfile = false } = {}) {
@@ -107,7 +105,7 @@ export function validationPlan(bundle, { lockfile = false } = {}) {
 
 export const gitBlobId = (bytes) => createHash('sha1').update(`blob ${bytes.byteLength}\0`).update(bytes).digest('hex')
 
-// Its one top directory left out, as npm unpacks a package (crates.io's crates and GitHub's trees have one too).
+// Its top directory left out, as npm unpacks a package (crates.io's and GitHub's tarballs have one too).
 export async function tarballFiles(tarball) {
   const files = new Map()
   for (const entry of unpack(await decompress(tarball, 'gzip', { limit: MAX_TAR_BYTES }), { symlinksAbove: Number.MAX_SAFE_INTEGER })) {
@@ -341,10 +339,9 @@ export function patchedFiles(files, patch) {
 const asBuffer = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 const equal = (a, b) => asBuffer(a).equals(b)
 const isFile = (file, bytes) => (file.integrity === undefined ? equal(file.bytes(), bytes) : sha512integrity(bytes) === file.integrity)
-// Formats a CR before each line's end changes the meaning of: a binary's bytes, which no checkout
-// converts, a shell script's commands and an env file's values, each its last word's own.
+// A CR changes their meaning: a binary's bytes, which no checkout converts, a shell command's or env value's last word.
 const CR_CHANGES = new Set(['resource:base64', 'shell', 'env'])
-// `bytes` as the other side of a checkout with CRLF line endings has them, as git converts a text file whole.
+// git converts a text file's line endings whole.
 function checkedOut(bytes, format, toLf) {
   if (CR_CHANGES.has(format)) return undefined
   const text = asBuffer(bytes).toString('latin1')
@@ -352,10 +349,8 @@ function checkedOut(bytes, format, toLf) {
   return text.includes('\n') && !text.includes('\r\n') ? Buffer.from(text.replaceAll('\n', '\r\n'), 'latin1') : undefined
 }
 const packageKey = ({ ecosystem, name, version }) => `${ecosystem}:${name}@${version}`
-// A registry's version, as pnpm names one in its store's directories (no `file+lib`, say).
 const VERSION = /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/u
-// Undefined for a copy installed under an alias no lockfile read tells of. pnpm's store directory names a version
-// `<name, its / a +>@<version>`, but where it hashed a long one or one with uppercase.
+// Undefined for an alias no lockfile read tells of. pnpm names a store directory `<name, / as +>@<version>` unless hashed.
 function placed(pkg, dir, locked) {
   const segments = dir.split('/')
   const at = segments.lastIndexOf('node_modules')
@@ -375,7 +370,6 @@ function placed(pkg, dir, locked) {
   return locked?.aliased?.(as, named)
 }
 const byText = (key) => (a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0)
-// The worst first, own code's files before a package's, so that as many as MAX_TOLD keep the worst.
 const KINDS = ['differs', 'unexpected', 'unverified']
 const STATUSES = ['invalid', 'unverified', 'valid']
 const byProblem = (a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || (a.of === 'own' ? 0 : 1) - (b.of === 'own' ? 0 : 1)
@@ -383,17 +377,14 @@ const byProblem = (a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || (a.
 const byPackage = (a, b) => STATUSES.indexOf(a.status) - STATUSES.indexOf(b.status) || byText(packageKey)(a, b)
 const pnpmPatchName = (name, version) => `${name.replace('/', '__')}@${version}.patch`
 
-// A bundle's patch (of `patches`, the plan's) is own code: refused where the repository holds it otherwise (`verdicts`).
+// A bundle's patch is own code: refused where the repository holds it otherwise (`verdicts`).
 async function patchOf(patches, pkg, files, locked, verdicts, recorded, recordedFile) {
   const lock = locked?.of(pkg.name, pkg.version)
   const hash = lock === undefined ? recorded : lock?.hash
   let patch
   let text
-  // Where it is found, from the bundle root, as a record's `file` names it.
   let file
   try {
-    // Of the bundle's of its hash, the one its copies record, where it holds that, else the first; of none known, the
-    // first of pnpm's name for it.
     const own = hash !== undefined && patches.get(recordedFile)
     const bundled = own && isPatchOf(own, hash) ? [recordedFile, own]
       : hash !== undefined ? patches.entries().find(([, held]) => isPatchOf(held, hash))
@@ -405,10 +396,9 @@ async function patchOf(patches, pkg, files, locked, verdicts, recorded, recorded
       patch = { hash, path: lock.path, from: locked.from }
       file = lock.file
       text = await locked.read(lock.path)
-      // Held to the hash the lockfile names it by, as the bundle's are found by it.
       if (!isPatchOf(text, hash)) throw new PatchError('patch-mismatch')
     } else {
-      // Named by its hash alone (pnpm 11): the file of that hash in a patches directory.
+      // pnpm 11 names it by its hash alone: the file of that hash in a patches directory.
       const found = lock ? await locked.locate?.(lock) : undefined
       if (!found) return hash === undefined ? { patched: null } : { patch: { hash, error: 'patch-not-found' }, patched: null }
       patch = { hash, path: found.path, from: locked.from }
@@ -427,12 +417,11 @@ async function patchOf(patches, pkg, files, locked, verdicts, recorded, recorded
   }
 }
 
-// A path git can have in a tree, as upstream's isRepoPath (src/args.js), which it doesn't export, has it.
+// A path git can have in a tree, as upstream's unexported isRepoPath (src/args.js) has it.
 const inTree = (path) => path.length <= 4096 && path.isWellFormed() && !/\p{Cc}/u.test(path) && path.split('/').every((part) => !['', '.', '..', '.git'].includes(part.toLowerCase()))
 
 const pathIn = (dir, name) => (dir ? `${dir}/${name}` : name)
 const repoDir = (dir) => (dir === '.' ? '' : dir)
-// A record's directory, from the bundle's root at `root` in the repository, by its path there; null above it.
 function inRepository(root, directory) {
   const path = posix.join(root, directory)
   return posixPathEscapes(path) ? null : repoDir(path)
@@ -446,8 +435,6 @@ async function eachOf(items, run) {
   }))
 }
 
-// `directories`: the repository's directories at the commit (`tree`), and the bundle root's place in it (`root`), which
-// a package installed from a directory is held to.
 export async function validateBundle(plan, own, { fetch = fetchPackage, locked: lockfiles = null, generated, submodules, directories, deadline = Number.POSITIVE_INFINITY, now = Date.now } = {}) {
   const units = plan.packages.flatMap((pkg) => lockfiles?.split?.(pkg) ?? [{ pkg, locked: lockfiles }])
   const problems = []
@@ -457,7 +444,7 @@ export async function validateBundle(plan, own, { fetch = fetchPackage, locked: 
     counts[problem.kind]++
     problems.push(problem)
   }
-  // Each own file's verdict, once own code is checked, as patchOf awaits a bundle's patch's.
+  // Resolved once own code is checked: patchOf awaits a bundle's patch's verdict.
   const { promise: verdicts, resolve: checked } = Promise.withResolvers()
 
   const told = []
@@ -468,13 +455,11 @@ export async function validateBundle(plan, own, { fetch = fetchPackage, locked: 
       counts.unverified += pkg.files.length
       tellPackage(status, { reason, ...more })
     }
-    // Invalid, counted as failing its lockfile, or as installed where another is (`misplaced`).
     const fails = (reason, more, counted = 'lockFailures') => {
       counts[counted]++
       unverified(reason, more, 'invalid')
     }
     if (!pkg.name || !pkg.version) return unverified('unnamed')
-    // Each installed copy's files, by its directory.
     const copies = Map.groupBy(pkg.files, (file) => file.dir)
     const dirs = [...copies.keys()]
     const fromDirectory = pkg.ecosystem === NPM_DIRECTORY
@@ -493,7 +478,6 @@ export async function validateBundle(plan, own, { fetch = fetchPackage, locked: 
     if (otherIntegrity !== undefined) return fails('integrity-conflict')
     const fetchedWith = lock?.from === 'registry' && lock.integrity === undefined && FETCHED.has(pkg.ecosystem)
     if (recordedIntegrity !== undefined && lock !== undefined && !fetchedWith && lock.integrity !== recordedIntegrity) return fails('integrity-not-locked')
-    // Each copy's patch as it attests it: null, unpatched, of one recording an integrity and none.
     const [recordedPatch, conflicting] = recordedBy((dir) => attestedOf({ integrity: pkg.integrities.get(dir), patch: pkg.recorded.get(dir) }, 'patch'))
     if (conflicting !== undefined) return fails('patch-conflict')
     const lockedPatch = pkg.ecosystem === 'npm' ? locked?.of(pkg.name, pkg.version) : undefined
@@ -502,7 +486,6 @@ export async function validateBundle(plan, own, { fetch = fetchPackage, locked: 
     const otherwise = recordedPatch !== undefined && installedPatch !== undefined && (installedPatch?.hash ?? null) !== recordedPatch
     if (otherwise) return recordedPatch === null ? fails('patch-not-recorded') : fails('patch-not-locked', { patch: { hash: recordedPatch, recorded: true } })
     if (lock?.from === 'git' && !(lock.at && locked.git)) return unverified('git')
-    // Each copy's files where the repository's tree pins them, of a submodule's repository or of a directory of its own.
     let pin
     if (pkg.ecosystem === 'github' && submodules) {
       const at = new Map(await Promise.all(dirs.map(async (dir) => [dir, await submodules.at(dir)])))
@@ -510,8 +493,7 @@ export async function validateBundle(plan, own, { fetch = fetchPackage, locked: 
       if (dirs.some((dir) => pkg.repos.get(dir)?.commit !== undefined && pkg.repos.get(dir).commit !== at.get(dir))) return fails('commit-not-locked')
       if (dirs.every((dir) => pkg.repos.get(dir)?.github !== undefined)) pin = (dir) => submodules.read({ github: pkg.repos.get(dir).github, commit: at.get(dir), path: '' })
     }
-    // Each copy from the directory it records, of the repository at the commit: where the lockfiles given install none
-    // of its name from there, failed, as they hold no package of a directory to its version.
+    // Lockfiles hold no directory's package to a version: one they don't install from the directory it records fails.
     let local
     if (fromDirectory) {
       const recorded = (dir) => pkg.directories.get(dir)
@@ -553,7 +535,6 @@ export async function validateBundle(plan, own, { fetch = fetchPackage, locked: 
       const reason = fetchFailure(error)
       return reason === 'integrity-mismatch' ? fails(reason) : unverified(reason)
     }
-    // A copy recording where its patch is records where validation finds it.
     const elsewhere = patchFile === undefined ? undefined : dirs.map((dir) => pkg.patchFiles.get(dir)).find((file) => file !== undefined && file !== patchFile)
     if (elsewhere !== undefined) return fails('patch-file-mismatch', { at: elsewhere, patch: { ...patch, recorded: true } })
     const checksum = (file) => pkg.ecosystem === 'cargo' && file.rel === CARGO_CHECKSUM
@@ -564,7 +545,6 @@ export async function validateBundle(plan, own, { fetch = fetchPackage, locked: 
       return copied !== undefined && isFile(file, copied)
     }
     const matches = (file, candidate) => (checksum(file) ? checksumOf(file.bytes(), candidate) : candidate.has(file.rel) && isCopy(file, candidate.get(file.rel)))
-    // Each installed copy apart, as one may be patched and another not.
     let missed = 0
     let asPatched = 0
     let notVerified = 0
@@ -576,10 +556,9 @@ export async function validateBundle(plan, own, { fetch = fetchPackage, locked: 
       const missing = (candidate) => copy.filter((file) => !matches(file, candidate))
       const patching = published !== undefined && Boolean(lockedPatch || pkg.recorded.has(dir))
       const heldTo = pinned ? [pinned.get(dir)] : patched && patching ? [patched] : candidates
-      // The first it is a copy of, else the first.
       const held = heldTo.find((candidate) => missing(candidate).length === 0) ?? heldTo[0]
       let misses = missing(held)
-      // As a patch not verified against the repository patches them: neither as they should be nor not.
+      // Patched by a patch not verified against the repository: neither as they should be nor not.
       if (unverifiedPatch && missing(patched).length === 0 && missing(published).length > 0) {
         notVerified += copy.length
         continue
@@ -710,7 +689,7 @@ function heldToClients(unmatched, clients, verdict) {
 
 export const exitCodeOf = (report, { allowUnverified = false } = {}) => (report.status === 'invalid' ? 1 : report.status === 'incomplete' && !allowUnverified ? 2 : 0)
 
-// Its tree's tarball, which upstream holds to the tree's id, its symlinks climbing as far as the repository's root.
+// Upstream holds the tarball to the tree's id; its symlinks may climb as far as the repository's root.
 export async function repositoryFiles(client, { github, commit, directory = '' }) {
   const tree = await client.getRepoTreeId({ repo: github, sha: commit, ...(directory && { directory }) })
   const tarball = await client.getRepoTreeTarball({ repo: github, tree, symlinksAbove: directory ? directory.split('/').length - 1 : 0 })
@@ -725,7 +704,6 @@ function filesUnder(entries, dir) {
 }
 
 const LOCKFILES = new Map([['pnpm-lock.yaml', 'npm'], ['npm-shrinkwrap.json', 'npm'], ['package-lock.json', 'npm'], ['yarn.lock', 'npm'], ['Cargo.lock', 'cargo'], ['composer.lock', 'composer'], ['soldeer.lock', 'soldeer']])
-// Those of ecosystems upstream fetches no package of, read where the bundle's directory holds one.
 const BESIDE = new Map([['composer', 'composer.lock'], ['soldeer', 'soldeer.lock']])
 const CRATES_IO = new Set(['registry+https://github.com/rust-lang/crates.io-index', 'sparse+https://index.crates.io/'])
 
@@ -750,7 +728,6 @@ function readLockfile(name, read) {
   const locals = new Map()
   const add = (pkg, version, entry) => upsert(entries, `${pkg}@${version}`, () => []).push(entry)
   const local = (pkg, dir) => upsert(locals, pkg, () => new Set()).add(posix.normalize(dir))
-  // `<as>\0<name>@<version>`, and a directory's package's `<as>\0<name>`, any version of it.
   const aliases = new Set()
   const directoryAliases = new Set()
   if (name === 'pnpm-lock.yaml') {
@@ -834,31 +811,26 @@ export function lockedBy(lockfiles) {
     const other = all.find((one) => one.ecosystem === ecosystem && one.at === at)
     if (other !== undefined) throw new ValidateError('lockfile-ambiguous', `${other.path} and ${path} both lock ${ecosystem} packages: give one`)
     const locks = lockOf(path, text)
-    // Given on disk, a lockfile's place in the repository isn't known: the bundle's root from its directory is the
-    // longest tail of `root` that is one of its importers, else its own.
+    // Given on disk, a lockfile's place in the repository isn't known: take the longest tail of `root` it imports.
     const tails = root.split('/').map((_, start, parts) => parts.slice(start).join('/'))
     const within = locks.importers === undefined || from !== 'local' ? root : tails.find((tail) => locks.importers.has(tail)) ?? ''
-    // The bundle's root, in its paths' terms, as a recorded patch's `file` is from there.
+    // A recorded patch's `file` is from the bundle's root.
     const bundleDir = posix.join(posix.dirname(path), within)
     all.push({ ...locks, ecosystem, given: lockfile, path, from, read, tree, git, root: within, at, bundleDir, patchDirs: patches ?? [posix.join(posix.dirname(path), 'patches')] })
   }
   const by = Map.groupBy(all, (one) => one.ecosystem)
   const npms = by.get('npm') ?? []
-  // Of an npm lockfile at the bundle's root or above it, every copy; of one below, those under it; of one
-  // beside it (`../tools`), none, as no path of the bundle climbs out of its root.
+  // A lockfile beside the bundle's root (`../tools`) holds no copy: no path of the bundle climbs out of its root.
   const above = (at) => at === '' || at.split('/').every((part) => part === '..')
   const depth = (at) => (at === '' ? 0 : above(at) ? -at.split('/').length : at.split('/').length)
   const innermost = (of, dir) => of.filter(({ at }) => above(at) || dir.startsWith(`${at}/`)).toSorted((a, b) => depth(b.at) - depth(a.at))[0]
   const aloneOf = memoized((one) => lockedBy([one.given]))
   const locationIn = (one, dir) => (above(one.at) ? pathIn(one.root, dir) : dir.slice(one.at.length + 1))
-  // The directories `one` installs a package of `name` from, by their paths in its own terms.
   const localsOf = (one, name) => [...(one.locals?.get(name) ?? [])].map((dir) => posix.join(posix.dirname(one.path), dir))
   return {
     lockfiles: all.map(({ path }) => path),
     locks: (ecosystem) => by.has(ecosystem),
-    // Each copy held to the innermost lockfile holding it alone; those none holds, to them all.
     split(pkg) {
-      // A package installed from a directory is held to the npm lockfile installing it, as any npm copy is.
       const same = by.get(ecosystemFamily(pkg.ecosystem)) ?? []
       if (same.length < 2) return undefined
       return [...Map.groupBy(pkg.files, (file) => innermost(same, file.dir))].map(([one, files]) => ({ pkg: { ...pkg, files }, locked: one === undefined ? this : aloneOf(one) }))
@@ -916,15 +888,12 @@ export function lockedBy(lockfiles) {
       const location = locationIn(npm, dir)
       return npm.links.has(location) ? undefined : npm.locations.get(location) ?? null
     },
-    // Whether they install a package of `name` from `directory` (from the bundle root); undefined for none read.
     locksDirectory: (name, directory) => (npms.length === 0 ? undefined : npms.some((npm) => localsOf(npm, name).includes(posix.join(npm.bundleDir, directory)))),
-    // A directory's package of that name, where no other of that version is locked, too; undefined for none read.
     aliased: (as, named) => (npms.length === 0 ? undefined : npms.some((npm) => npm.aliases.has(`${as}\0${named}`)
       || (!npm.entries.has(named) && Boolean(npm.directoryAliases?.has(`${as}\0${named.slice(0, named.lastIndexOf('@'))}`))))),
     from: npms[0]?.from,
     tree: npms[0]?.tree,
     git: all.find((one) => one.git)?.git,
-    // npm's and yarn's lockfiles alone, which patch nothing as they install.
     unpatched: npms.length > 0 && npms.every((npm) => npm.patches === undefined),
     read: memoized((path) => Promise.resolve().then(() => npms[0].read(path))),
   }
@@ -956,7 +925,7 @@ async function besideLockfiles({ directory, names, list, read }) {
   return Promise.all(names.filter((name) => listed.includes(name)).map(async (name) => ({ path: pathIn(directory, name), text: await read(pathIn(directory, name)) })))
 }
 
-// As the build finds them, read of a sparse tree of the directories at and above `directory`.
+// As the build finds them, in a sparse tree of the directories at and above `directory`.
 export async function repositoryLockfiles({ directory = '', ecosystems, list, read }) {
   const dirs = []
   for (let dir = directory; ; dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '') {
@@ -1017,13 +986,11 @@ export async function installedNpmPackages(dir) {
   }).catch((error) => {
     if (!(error instanceof ValidateError)) throw error
     if (error.code === 'no-lockfile') return null
-    // As repositoryLockfiles tells it, but the flags validate takes in its place.
     throw new ValidateError(error.code, error.message.replace(/[:;] give --lockfile=path.*$/su, '').replace("which validate doesn't read", "which isn't read"))
   })
   return found && registryPackages(at(found[0].path), found[0].text)
 }
 
-// The registry's versions the lockfile at `path` locks.
 function registryPackages(path, text) {
   const packages = [...lockOf(path, text).entries].filter(([, entries]) => entries.some((entry) => entry.from === 'registry')).map(([key]) => {
     const split = key.lastIndexOf('@')
@@ -1073,17 +1040,14 @@ export function followingMoves(client, github) {
 }
 
 const MAX_COMPARED = 100
-// `none` for an error `isNone` holds of; any other thrown on.
 const unless = (isNone, none) => (error) => {
   if (isNone(error)) return none
   throw error
 }
-// `none` for a 404: a commit GitHub has none of, or none in common with the ref; or a branch or directory it has none of.
+// GitHub 404s a commit it has none of, or none in common with the ref, and a branch or directory it has none of.
 const unless404 = (none) => unless((error) => error instanceof HttpError && error.status === 404, none)
 
-// Null for none, as of a fork's, which GitHub serves through its name too. `branch`: one of the repository's the
-// commit is said to be of, asked before any other: at its head, or in its history, it is found in two requests at
-// most, with no tag or branch listed. One it isn't of, or that isn't there, tells nothing: it is looked for as without it.
+// Null for none, as of a fork's commit, which GitHub serves through its name too.
 export async function historyOf(repository, commit, { branch: said, maxCompared = MAX_COMPARED, deadline = Number.POSITIVE_INFINITY, now = Date.now } = {}) {
   const holds = (ref) => Promise.try(() => repository.compareCommits({ base: commit, head: ref }))
     .then(({ status }) => ['ahead', 'identical'].includes(status), unless404(false))
@@ -1123,7 +1087,6 @@ function listedEntries(listed, dir = '') {
 
 export async function validateRepository(plan, { repository = null, commit, directory = '' }, { own = true, lockfile = true, listTree, strict = true, fetch, deadline, generated, attested, client } = {}) {
   const ecosystems = fetchedEcosystems(plan)
-  // Each of its packages installed from a directory is held to the repository's, read at the commit.
   const fromDirectories = plan.packages.some((pkg) => pkg.ecosystem === NPM_DIRECTORY)
   const fromRepository = lockfile === true && ecosystems.size > 0
   const atCommit = repository !== null && commit !== undefined
@@ -1151,12 +1114,10 @@ export async function validateRepository(plan, { repository = null, commit, dire
     const report = await validateBundle(plan, { reason: own ? code : 'skipped' }, { fetch, deadline })
     return fromRepository ? { ...report, lockfileError: code } : report
   }
-  // Own code's files, read whole or listed; awaited later, its failure then.
   const reading = own && !listTree ? repositoryFiles(repository, { commit, directory }) : null
   const listing = own && listTree
     ? listTree([...new Set([...plan.own.map((file) => pathIn(directory, file.path)), pathIn(directory, 'package.json')])].filter(inTree)).then(({ entries, cut }) => {
       const listed = listedEntries(entries)
-      // The directories it lists, any entry in each: where it was cut short, those alone.
       const dirs = new Set(entries.map((entry) => posix.dirname(entry.path)))
       return { entries: listed, cut, dirs, names: Map.groupBy([...listed.keys()].filter((path) => !listed.get(path).submodule), (path) => posix.dirname(path)) }
     })
@@ -1187,13 +1148,11 @@ export async function validateRepository(plan, { repository = null, commit, dire
   const git = client && (async (at) => filesUnder(await repositoryFiles(followingMoves(client, at.github), { commit: at.commit, directory: at.path }), at.path))
   let locked = null
   let lockfileError
-  // A patch a lockfile names by its hash alone is looked for in the project's patches directory, then the root's.
   const ofRepository = (path, besides = []) => ({
     from: 'repository', read: readRepository, tree, root: posix.relative(posix.dirname(path), directory), at: posix.relative(directory, posix.dirname(path)),
     patches: [...new Set([...besides, pathIn(directory, 'patches'), 'patches'])],
   })
   try {
-    // A package installed from a directory is held to the npm lockfile installing it where one is there, none required.
     const directoriesAlone = lockfile === true && atCommit && !ecosystems.has('npm') && fromDirectories
     const needed = lockfile === true ? fromRepository || readsBeside || directoriesAlone : ecosystems.size > 0 || beside.length > 0 || fromDirectories
     const configured = lockfile === true && needed ? await configuredLockfiles({ directory, list, read: readRepository }) : undefined
@@ -1257,7 +1216,6 @@ export async function validate(file, { client, github, sha, directory, own = tru
   const repo = artifact.repo ?? {}
   const where = { github: github ?? repo.github, commit: sha ?? repo.commit, directory: directory ?? repo.directory ?? '' }
   const readLocal = (path) => ofLockfile(path, () => readFileSync(path, 'utf8'))
-  // Each read as it is held to, once the commit is: none where no package needs one.
   const lockfiles = Array.isArray(lockfile) ? lockfile.map((path) => ({ path, get text() { return readLocal(path) }, from: 'local', read: readLocal, root: where.directory })) : lockfile
   const repository = where.github === undefined ? null : followingMoves(client, where.github)
   // Refused as validateRepository refuses it, told of the file.

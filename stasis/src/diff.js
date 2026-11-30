@@ -1,11 +1,9 @@
 import { ATTESTED_METADATA, extSetsEqual, moduleFileKey, REPO_FIELDS, sameAttested, sameGithub, sortPaths, upsert } from '@exodus/stasis-core/util'
 
-// Two parsed artifacts compared by module and file, never reading disk: each file as an SRI digest, a bundle's bytes
-// re-hashed by the injected `hash`.
+// Never reads disk: a bundle's files are re-hashed to SRI digests by the injected `hash`.
 
 const KINDS = new Set(['lockfile', 'bundle'])
 
-// One file's recorded value as an SRI digest: a bundle's re-hashed, a `resource:base64` file decoded first.
 function digestOf(kind, format, value, hash) {
   if (kind === 'lockfile') return value
   if (typeof hash !== 'function') {
@@ -18,7 +16,6 @@ function digestOf(kind, format, value, hash) {
 const reposAgree = (a, b) => a === undefined || b === undefined ||
   Object.keys(REPO_FIELDS).every((key) => (key === 'github' ? sameGithub(a.github, b.github) : a[key] === b[key]))
 
-// `{ artifact, kind }` as scope + Map<dir, { name, version, ecosystem, repo, integrity, patch, files: Map<rel, digest> }>.
 export function normalizeArtifact(input, { hash } = {}) {
   const { artifact, kind } = input ?? {}
   if (!artifact || !KINDS.has(kind)) throw new Error("diff: each input must be { artifact, kind } with kind 'lockfile' | 'bundle'")
@@ -33,14 +30,12 @@ export function normalizeArtifact(input, { hash } = {}) {
   return { scope: artifact.config?.scope ?? 'full', modules, executable: artifact.executable ?? new Set() }
 }
 
-// The keys only `b` has, only `a` has, and both have.
 function compareKeys(a, b) {
   const keys = new Set(a.keys())
   return { added: [...new Set(b.keys()).difference(a)], removed: [...keys.difference(b)], shared: [...keys.intersection(b)] }
 }
 
-// `left` the baseline. Files compare only within modules on BOTH sides (a one-sided module is reported once); a
-// name/version/repo change only where both sides record one. `imports: true` also diffs the resolution graphs.
+// Files compare only within modules on both sides: a one-sided module is reported once.
 export function diffArtifacts(left, right, { imports = false, hash } = {}) {
   const L = normalizeArtifact(left, { hash })
   const R = normalizeArtifact(right, { hash })
@@ -85,8 +80,7 @@ export function diffArtifacts(left, right, { imports = false, hash } = {}) {
   return result
 }
 
-// JSON [parent, specifier] -> Set<target>, unioned over conditions: a static bundle keys every edge under "*", a
-// runtime lockfile by precise sets, and the two must agree. A `--metro` target may be a { platform: file } map.
+// Unioned over conditions, as a static bundle keys every edge under "*" and a runtime lockfile by precise sets.
 function resolutionsOf(imports) {
   const byPair = new Map()
   for (const [, byParent] of imports) {
@@ -103,8 +97,7 @@ function resolutionsOf(imports) {
 const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 const cmpPair = (a, b) => sortPaths(a.parent, b.parent) || cmpStr(a.specifier, b.specifier)
 
-// Changed catches a redirect a byte diff can't see. A side attesting no imports (a lockfile predating attestation)
-// skips the diff, `attested` saying which, rather than reporting the other whole graph as added/removed.
+// A side attesting no imports (a lockfile predating attestation) skips the diff, not reporting a whole graph as added.
 export function diffImports({ artifact: left }, { artifact: right }) {
   const attested = { left: left.imports != null, right: right.imports != null }
   if (!attested.left || !attested.right) return { attested, added: [], removed: [], changed: [] }
@@ -125,8 +118,7 @@ export function diffImports({ artifact: left }, { artifact: right }) {
   }
 }
 
-// Scope alone doesn't count. Only the opt-in `imports` is guarded: a guard on the others would make a renamed facet
-// read as "no differences" and quietly pass a review gate.
+// Only the opt-in `imports` is guarded: a guard on the others would let a renamed facet quietly pass a review gate.
 export function hasDifferences(diff) {
   const { modules, files, executable, imports } = diff
   let n =
@@ -140,12 +132,11 @@ export function hasDifferences(diff) {
 const plural = (n) => (n === 1 ? '' : 's')
 const ident = ({ name, version }) => (name ? (version ? `${name}@${version}` : name) : '')
 
-// Diff markers: `*` (changed) — `~` reads too close to `-` in a terminal.
+// Not `~` for changed: it reads too close to `-` in a terminal.
 const REMOVED = '-'
 const ADDED = '+'
 const CHANGED = '*'
 
-// `owner/name`, its commit, directory and private stamp where recorded: `owner/name@0123abc (packages/x) private`.
 const repoLabel = ({ github, commit, directory, private: stamped }) => `${github ?? '?'}${commit ? `@${commit.slice(0, 7)}` : ''}${directory ? ` (${directory})` : ''}${stamped ? ' private' : ''}`
 
 const patchLabel = (patch) => (patch ? `${patch.integrity}${patch.file ? ` (${patch.file})` : ''}` : 'none')
@@ -171,7 +162,6 @@ function edgeText(e, mark) {
   return mark === CHANGED ? `${edge}  ${e.from.join(', ')} -> ${e.to.join(', ')}` : `${edge} -> ${(e.from ?? e.to).join(', ')}`
 }
 
-// The `--stat` summary: what changed, not the text.
 export function formatDiffStat(diff, { left = '(left)', right = '(right)', leftKind, rightKind } = {}) {
   const { modules: m, files: f, executable: ex, imports: im, scope } = diff
   const label = (kind) => (kind ? `${kind}, ` : '')
@@ -183,8 +173,6 @@ export function formatDiffStat(diff, { left = '(left)', right = '(right)', leftK
   if (scope.left !== scope.right) {
     lines.push(`  note: scopes differ (${scope.left} vs ${scope.right}); files only the full-scope artifact records show as removed/added`)
   }
-  // A facet's counts of its `[added, removed, changed]` lists, then their items, the removed first, each its mark and
-  // `text(item, mark)`.
   const facet = (title, lists, text, kinds = ['added', 'removed', 'changed']) => {
     lines.push('', `${title}: ${kinds.map((kind) => `${lists[kind].length} ${kind}`).join(', ')}`)
     for (const [mark, kind] of [[REMOVED, kinds[1]], [ADDED, kinds[0]], [CHANGED, kinds[2]]]) {

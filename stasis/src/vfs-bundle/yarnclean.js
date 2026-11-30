@@ -27,7 +27,7 @@ function packagePath(dir, path) {
   return tail.length === 0 || tail[0].startsWith('.') ? null : tail.join('/')
 }
 
-// Its `keeps`: whether a `!` pattern keeps paths, so that what is cleaned of one package turns on what the others hold.
+// With `keeps`, what is cleaned of one package turns on what the others hold.
 export function yarnclean(host, cwd) {
   const lines = []
   for (const dir of ancestors(cwd)) {
@@ -41,10 +41,8 @@ export function yarnclean(host, cwd) {
   const positives = filters.filter((filter) => !filter.negation)
   return Object.assign((vfs, dir) => {
     if (!vfs.isDirectory(dir)) return
-    // The directories under `dir` holding `path`.
     const holders = (path) => ancestors(posix.dirname(path)).filter((up) => up.startsWith(`${dir}/`))
     const entries = [...vfs.walk(dir)].slice(1).map(({ path, type }) => ({ path, type, loc: packagePath(dir, path) })).filter(({ loc }) => loc !== null)
-    // A path a `!` filter matches is kept, and so is every directory holding one.
     const kept = new Set()
     const holdingKept = new Set()
     const keep = (path) => {
@@ -58,11 +56,10 @@ export function yarnclean(host, cwd) {
         const real = vfs.realpath(path)
         return kept.has(real) || holdingKept.has(real)
       } catch {
-        return false // a link to nothing, or a loop
+        return false
       }
     }
     for (const { path, type } of kept.size === 0 ? [] : entries) if (type === 'symlink' && leadsToKept(path)) keep(path)
-    // Any other a filter matches goes, with everything below it, but a directory holding a kept path stays with that.
     const matched = new Set()
     let gone = null
     for (const { path, loc } of entries) {

@@ -31,9 +31,7 @@ export function assertOptionsMatchConfig(config, options) {
   }
 }
 
-// The State a bundler plugin runs against, given its options and the ambient preload: { state: null, isNoop: true }
-// (inert: register no hooks), else { state, isNoop: false }. The lockfile is always the preload's; only the bundle
-// may split off, to a sidecar State at its own bundleFile.
+// A null `state` is inert. Only the bundle may split off from the preload, to a sidecar State at its own bundleFile.
 export function resolvePluginState(label, options, cwd) {
   validatePluginOptions(label, options)
   const { lock, bundle, bundleFile, resourcesBundleFile, resources } = options
@@ -103,8 +101,7 @@ export function resolvePluginState(label, options, cwd) {
     }
     if (bundleFile !== undefined && bundleFile !== pc.bundleFile) return sidecar(pc.bundleMode)
   } else if (bundle === undefined || bundle === 'none' || bundle === 'ignore') {
-    // 'ignore' and the preload's 'none' both mean no bundle; the assert pins that to today's no-bundle modes, so
-    // that a future one can't silently mask a disagreement.
+    // The assert pins today's no-bundle modes, so a future one can't silently mask a disagreement.
     assert.ok(pc.bundleMode === 'none' || pc.bundleMode === 'ignore',
       `unexpected preload bundleMode='${pc.bundleMode}' in the no-bundle branch`)
   } else {
@@ -118,14 +115,13 @@ export function resolvePluginState(label, options, cwd) {
   return { state: ambient, isNoop: false }
 }
 
-// A State the caller owns (`stasis build`'s), else resolvePluginState's; a foreign copy's State fails the instanceof.
+// `stasis build` passes its own State; a foreign stasis-core copy's State fails the instanceof.
 export const ownOrResolvedState = (label, options) =>
   (options instanceof State ? options : resolvePluginState(label, options, process.cwd()).state)
 
 export const unsupportedExtension = (label, what) =>
   `${label}: unsupported extension for ${what}; add its extension or filename to the plugin's resources option`
 
-// Refuse non-UTF-8 code rather than silently encode it as a resource.
 export function assertCodeUtf8(label, path, source) {
   assert.ok(isUtf8(source), `${label}: code-classified file has non-UTF-8 bytes: ${path}`)
 }
@@ -137,8 +133,6 @@ export function assertPersistableAttributes(attrs) {
 
 export const fileURL = (path) => pathToFileURL(path).toString()
 
-// The lifecycle every bundler plugin shares over the State it runs against (null: inert), by file path: a one-shot
-// capture deduped by path, its edges and files recorded, edges looked up at load, and the write.
 export class PluginState {
   seen = new Set()
   #builds = 0
@@ -150,28 +144,24 @@ export class PluginState {
   }
 
   // Dedupe is by path, so a rebuild with new bytes would emit them while the bundle and lockfile keep the old ones.
-  // -> `refusal` for each build after the first
   startBuild(refusal = `${this.label}: watch/rebuild is not supported for capture -- run a one-shot build`) {
     this.#builds += 1
     if (this.#builds === 1) return undefined
     return refusal
   }
 
-  // A file's kind (code|resource), or a throw naming it as `what` where it's neither.
   classify(path, what = `'${path}'`) {
     const kind = classifyExtension(path, this.state.config.resources)
     if (kind === 'unknown') throw new Error(unsupportedExtension(this.label, what))
     return kind
   }
 
-  // Whether `path` is new to this plugin, marking it seen.
   claim(path) {
     if (this.seen.has(path)) return false
     this.seen.add(path)
     return true
   }
 
-  // `options` go on to State#addFile as given (Metro's format and inferFormat).
   addFile(path, source, kind, isEntry, options) {
     if (kind === 'code') assertCodeUtf8(this.label, path, source)
     this.state.addFile(fileURL(path), { source, isEntry, resource: kind === 'resource', reason: this.reason, ...options })
@@ -181,8 +171,7 @@ export class PluginState {
     this.state.addImport(fileURL(importer), specifier, fileURL(target), { importAttributes })
   }
 
-  // `state.getImport(...)`, or undefined where the bundle attests no such edge: an EXTERNAL at capture, which the
-  // bundler resolves as without us (file BYTES still fail closed where the plugin loads them).
+  // No attested edge: an EXTERNAL at capture (file BYTES still fail closed where the plugin loads them).
   attestedImport(importer, specifier, options) {
     try {
       return this.state.getImport(fileURL(importer), specifier, options)

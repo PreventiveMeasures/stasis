@@ -16,7 +16,6 @@ import { checkNonEmpty, checkTree, detectPackageManager, listsFile, lockfilesLis
 const MAX_TAR_BYTES = 2 ** 30
 // Upstream's verification refuses anything else from GitHub.
 const TREE_TYPES = new Set(['file', 'directory', 'symlink'])
-// A lockfile's reference to `..` or under it (conservatively: any importer's).
 const LOCKFILE_ESCAPE = /(?:link:|file:|directory: |["'])\.\.(?![^/"'\s])/u
 const TSCONFIG = /(?:^|\/)[jt]sconfig[^/]*\.json$/u
 
@@ -25,7 +24,7 @@ const resolvesOutside = (from, target) => target.startsWith('/') || posixPathEsc
 // As a checkout under umask 022 makes them: git keeps only the executable bit, and GitHub's tar.umask is 0002.
 const checkoutMode = ({ type, mode }) => (type === 'symlink' ? mode : type === 'directory' || mode & 0o100 ? 0o755 : 0o644)
 
-// A symlink out of them is refused, or for a `subtree`, null: the whole repo resolves it.
+// For a `subtree`, a symlink out of it gives null: the whole repo resolves it.
 async function treeEntries(tarball, where, { subtree = false } = {}) {
   const entries = []
   for (const entry of unpack(await decompress(tarball, 'gzip', { limit: MAX_TAR_BYTES }))) {
@@ -46,10 +45,9 @@ function refersAbove(entries, lockfile) {
     : TSCONFIG.test(entry.name) && text(entry).matchAll(/"(\.\.?\/[^"]*)"/gu).some(([, path]) => resolvesOutside(entry.name, path))))
 }
 
-// The repo's root (undefined) last.
 const ancestorsOf = (directory) => [...ancestors(posix.dirname(directory)).filter((dir) => dir !== '.'), undefined]
 
-// Checked as the Bundle checks them, before anything is fetched; a `path` as a `directory`, but for a pattern's `*`.
+// As the Bundle checks them, before anything is fetched.
 function checkRepo(name, { github, sha, tag, branch, directory, path }) {
   if (github === undefined) throw new Error(`${name}: github is required`)
   checkNonEmpty(name, { tag, branch })
@@ -111,7 +109,6 @@ async function subtreeEntries(client, list, { github, directory, packageManager,
   const above = ancestorsOf(directory)
   const aboveNames = () => Promise.all(above.map(names))
   if (!(await pm.alone(listing.map((entry) => entry.path), aboveNames))) return null
-  // Its tree id, as the listing above it holds it, held to that directory's own.
   const tree = (await list(above[0])).find((entry) => entry.path === posix.basename(directory) && entry.type === 'tree')?.sha
   if (tree === undefined) return null
   let files
@@ -119,15 +116,14 @@ async function subtreeEntries(client, list, { github, directory, packageManager,
     // Upstream refuses symlinks above the tarball's root (its top directory) unless told how far they may climb: to the repo's.
     files = await treeEntries(await client.getRepoTreeTarball({ repo: github, tree, symlinksAbove: directory.split('/').length - 1 }), where, { subtree: true })
   } catch (error) {
-    if (error instanceof ArchiveError) return null // e.g. a symlink out of the subtree
+    if (error instanceof ArchiveError) return null
     throw error
   }
   return files === null || refersAbove(files, pm.lockfile) ? null : files
 }
 
-// GitHub serves a commit pushed to any fork of a repo through the repo's name too, its tarball and trees alike: one
-// given by its sha is held to the repo's own history, as `stasis validate` holds it (historyOf), that of the
-// `branch` it is said to be of first. A tag's and a branch's head are the repo's own already.
+// GitHub serves a commit pushed to any fork through the repo's name too, so a sha is held to the repo's own history
+// (as `stasis validate` holds it), its `branch`'s first. A tag's and a branch's head are the repo's own already.
 async function assertOwnCommit(name, client, github, sha, branch) {
   const { ValidateError, followingMoves, historyOf } = await import('../validate.js')
   const repository = followingMoves(client, github)
@@ -141,8 +137,6 @@ async function assertOwnCommit(name, client, github, sha, branch) {
   if (ref === null) throw new Error(`${name}: ${sha} is in the history of no branch or tag of ${repository.name()}: give a commit of its own`)
 }
 
-// `own`: a given sha is held to the repo's history (assertOwnCommit), before anything else is fetched. Without
-// one, the commit is the one `tag` names, else the head of `branch`, the default one where none is given.
 async function repoTree(name, { github, sha, tag, branch, directory, path, client, packageManager, own = false }, options) {
   checkAhead(name, packageManager, options)
   checkRepo(name, { github, sha, tag, branch, directory, path })
@@ -199,16 +193,14 @@ export async function buildGitHubBundle({ github, sha, tag, branch, directory, p
   }
   const repo = { github, commit: tree.sha }
   const built = await buildVfsBundle({ ...options, entries, packageManager: tree.packageManager, vfs: tree.vfs, cwd: tree.cwd, innermostRoot: true, repo, client: tree.client })
-  // The Vfs is the repo's tree, or the subtree at `directory`: a layout known, so its root is `''`.
   const at = posix.join(tree.subtree ? tree.directory : '.', posix.relative('/', built.root)).replace(/^\.$/u, '')
   built.bundle.repo = { ...repo, ...(isValidRepoField('directory', at) && { directory: at }) }
   // Onto buildVfsBundle's own, not a copy, which would read its lockfile, built only when read.
   built.directory = tree.directory
-  // What its root's stasis.config.json says of its bundle's format, as `stasis bundle` reads its root's (bundleFormat).
+  // As `stasis bundle` reads its root's stasis.config.json (bundleFormat).
   const { format, bundleFile } = readConfigFile('buildGitHubBundle', built.root, tree.host) ?? {}
   built.configured = { format, bundleFile }
-  // The format the command writes it in, given no --format or --output (bundleFormat's of `configured`): the build
-  // refused a `format` but br or tgz.
+  // As the command writes it given no --format or --output; the build already refused a `format` but br or tgz.
   built.format = bundleFormat('buildGitHubBundle: ', { configured: format, configuredBy: `the repo's ${CONFIG_FILE} format`, bundleFile })
   // The lockfile records the repo too, as the bundle does: a GitHub build's alone does.
   const { get } = Object.getOwnPropertyDescriptor(built, 'lockfile')
@@ -234,8 +226,7 @@ export async function suggestedRepoEntries(repo, resolution) {
   return tree.entries ?? defaultEntries('suggestedEntries', tree.host, tree.cwd, tree.packageManagers, resolution).entries
 }
 
-// By `visibility`, else `private` (an older GitHub Enterprise Server). A 404 is not public: GitHub shows a public repo to
-// anyone. Undefined where GitHub doesn't answer.
+// `private` for an older GitHub Enterprise Server. A 404 is not public: GitHub shows a public repo to anyone.
 async function isPublicRepo(client, github) {
   let info
   try {
@@ -247,8 +238,7 @@ async function isPublicRepo(client, github) {
   return typeof info?.private === 'boolean' ? !info.private : undefined
 }
 
-// The bundle's repo and its GitHub repo dependencies'. One GitHub doesn't answer for is left unstamped: a stamp
-// outlives every merge.
+// One GitHub doesn't answer for is left unstamped: a stamp outlives every merge.
 export async function stampPrivateRepos(client, bundle) {
   const deps = [...bundle.modules].filter(([dir, { ecosystem }]) => dependencyEcosystem(dir, ecosystem) === 'github')
   const names = new Map()

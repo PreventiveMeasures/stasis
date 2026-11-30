@@ -10,7 +10,7 @@ import { PluginState, fileURL, resolvePluginState } from './plugins.js'
 import { AUTO_INCLUDES, FILE_STAT, RN_CORE_INCLUDE_FILES, bundleDirHost, looksNative, metroAssetFiles, nativeInputs } from './metro-native.js'
 import { diskHost } from '@exodus/stasis-core/host'
 import { State } from '@exodus/stasis-core/state'
-// realReadFileSync throughout: the plugin's own reads, which --fs must not record as the program's.
+// realReadFileSync: the plugin's own reads, which --fs must not record as the program's.
 import { inScope, realReadFileSync } from '@exodus/stasis-core/state-util'
 import { classifyExtension, classifyFormat, isPathWithin, metroFormat, splitNodeModulesPath } from '@exodus/stasis-core/util'
 
@@ -18,18 +18,14 @@ const require = createRequire(import.meta.url)
 
 const TRANSFORMER = fileURLToPath(new URL('./metro-transformer.js', import.meta.url))
 
-// An absolute path on disk, else undefined: a virtual module's (require.context's ?ctx=, __prelude__), an unresolved
-// edge's.
 const diskPath = (path) => (typeof path === 'string' && isAbsolute(path) && existsSync(path) ? path : undefined)
 
-// Metro's asset module, whose files (its `scales` and `hash`) Metro reads to build it and copies out with it.
 const isAsset = (module) => module.output?.[0]?.type === 'js/module/asset'
 
 // Metro's `graph.entryPoints` is a Set, an Array before ~0.71.
 const entrySet = ({ entryPoints }) => new Set(entryPoints instanceof Set || Array.isArray(entryPoints) ? entryPoints : [])
 
-// The files Metro's transform worker hashes into its cache key for its transform plugins: from the project, else
-// through metro and its transform worker (a pnpm install links metro-transform-plugins only beside them).
+// A pnpm install links metro-transform-plugins only beside metro and its transform worker.
 function metroTransformPluginFiles(projectDir) {
   for (const chain of [['metro-transform-plugins'], ['metro', 'metro-transform-worker', 'metro-transform-plugins']]) {
     let file
@@ -46,7 +42,7 @@ function metroTransformPluginFiles(projectDir) {
 
 const WORKER_TOOLCHAIN = 'babel.config.js, @babel/core, the RN preset + plugins'
 
-// `react-native config`'s output, or null without the RN CLI; a failing CLI throws, as under-attesting breaks frozen runs.
+// Null without the RN CLI; a failing CLI throws, as under-attesting breaks frozen runs.
 function loadReactNativeConfig(projectDir) {
   let cliPath
   try {
@@ -101,8 +97,6 @@ function metroDefaultSerializer() {
   )
 }
 
-// Hooks Metro's serializer, which runs once in the main process with the full graph (a worker's State could never
-// be merged); ./metro-transformer.js is the worker half. Under bundle=load it asserts each edge against the bundle.
 // Prefer withStasis: serializerHook never sees preModules, and only withStasis can drop Metro's transform cache.
 export class StasisMetro {
   #stasis
@@ -132,8 +126,6 @@ export class StasisMetro {
     }
   }
 
-  // Whether the build relies on Metro really transforming files (capture, frozen and load all do), which a cached
-  // transform would skip.
   get needsTransforms() {
     const config = this.#stasis.state?.config
     return config !== undefined && (config.useLockfile || config.bundle)
@@ -143,7 +135,6 @@ export class StasisMetro {
     if (baseSerializer !== undefined && typeof baseSerializer !== 'function') {
       throw new TypeError('StasisMetro.customSerializer(base?): base must be a function or omitted')
     }
-    // Inert: the base as is, never loading Metro's internals.
     if (!this.#stasis.state) return baseSerializer
     return (entryPoint, preModules, graph, options) => {
       this.#run(graph, preModules)
@@ -163,7 +154,6 @@ export class StasisMetro {
     }
     const refusal = stasis.startBuild('StasisMetro: watch/dev-server rebuilds are not supported for capture -- use a one-shot `metro build`')
     if (refusal) throw new Error(refusal)
-    // Nothing here can detect a cache hit, so say it once rather than silently under-attest.
     if (!this.#ownsConfig && this.needsTransforms) {
       console.warn(
         "[stasis] StasisMetro: wired without withStasis(), so Metro's transform cache may leave " +
@@ -187,9 +177,7 @@ export class StasisMetro {
       if (!this.#captureRead(modPath, kind, entries.has(modPath))) continue
       for (const { file } of this.#consumedResources(module, modPath)) this.#captureRead(file, 'resource')
       if (!isAsset(module)) continue
-      // An asset's files: it and its other scales (metroAssetFiles, Metro's own rule for `platform`), by the name Metro
-      // reads each by, with the bytes it reads there, so a load holds that name to them; no import names one, so no
-      // edge. One linked from outside the project is passed over, as is one of a kind unknown (the module was refused).
+      // Under the name Metro reads each by, so a load holds that name to its bytes; no import names one, so no edge.
       for (const read of metroAssetFiles(modPath, platform)) {
         const readKind = classifyExtension(read, stasis.state.config.resources)
         if (readKind !== 'unknown' && this.#realWithin(read) !== null) this.#captureRead(read, readKind)
@@ -197,19 +185,16 @@ export class StasisMetro {
     }
     this.#captureAutoIncludes()
     this.#captureTransformPlugins()
-    // Last, past what is already captured: the native build inputs no module graph carries.
+    // Last: it skips what is already captured.
     this.#captureNativeModules()
   }
 
-  // Marks `file` seen and records it, its bytes `source` as read from disk (addFile re-reads it to assert them), as
-  // addFile `options` say.
+  // `source` must be the bytes on disk: addFile re-reads the file to assert them.
   #record(file, source, options) {
     this.#stasis.seen.add(file)
     this.#stasis.state.addFile(fileURL(file), { source, inferFormat: false, reason: 'metro', ...options })
   }
 
-  // Each of AUTO_INCLUDES resolving within the project root, tagged by the shared classifier so it agrees with any
-  // other path meeting the file (setup_env.sh is 'shell'), else a resource.
   #captureAutoIncludes() {
     for (const specifier of AUTO_INCLUDES) {
       let modPath
@@ -225,20 +210,18 @@ export class StasisMetro {
     }
   }
 
-  // Metro's worker hashes every transform plugin into its cache key, but loads each only as the build's options call
-  // for it, so a capture loads them all, as the loader then records with their imports, and records each under `run`.
+  // Metro hashes every transform plugin into its cache key but loads only those the build calls for: load them all.
   #captureTransformPlugins() {
     for (const file of metroTransformPluginFiles(this.#projectDir)) {
       if (this.#stasis.seen.has(file) || !this.#within(file)) continue
       try {
         require(file)
-      } catch { /* one that can't load can't run under Metro either: its bytes are still recorded */ }
+      } catch { /* can't run under Metro either; its bytes are still recorded */ }
       this.#record(file, realReadFileSync(file), { inferFormat: true, reason: 'run' })
     }
   }
 
-  // The native build inputs of the deps autolinking reports, of those the graph reached that ship native code
-  // (integrated by hand), and of RN core, which config names only as reactNativePath. One outside the root is skipped.
+  // Reached packages that ship native code count too: they may be integrated by hand, without autolinking.
   #captureNativeModules() {
     const { seen, state } = this.#stasis
     const config = loadReactNativeConfig(this.#projectDir)
@@ -254,11 +237,10 @@ export class StasisMetro {
     if (rnPath !== null) roots.add(rnPath)
     for (const root of roots) {
       if (!this.#within(root)) continue
-      // In the format nativeInputs gives (a codegen source's generic, as Metro's code has, so none is inferred).
       const inputs = nativeInputs(root, diskHost, { resources: state.config.resources, skip: (file) => seen.has(file) })
       for (const { file, source, action, format } of inputs) this.#record(file, source, { format, resource: action === 'resource' })
     }
-    // RN core's `.js` build scripts, which the walk leaves to Metro but its graph never has, typed as the loader would.
+    // RN core's `.js` build scripts: the walk leaves them to Metro, but its graph never has them.
     if (rnPath === null || !this.#within(rnPath)) return
     for (const file of RN_CORE_INCLUDE_FILES.map((rel) => join(rnPath, rel))) {
       if (seen.has(file)) continue
@@ -272,8 +254,7 @@ export class StasisMetro {
     }
   }
 
-  // bundle=load: Metro resolved every import itself, so each edge must be the one the bundle attests, for the
-  // platform Metro builds.
+  // Metro resolved every import itself, so each edge must be the one the bundle attests.
   #assertEdges(graph, preModules) {
     const platform = graph.transformOptions?.platform ?? undefined
     for (const module of [...(preModules ?? []), ...graph.dependencies.values()]) {
@@ -288,8 +269,7 @@ export class StasisMetro {
     }
   }
 
-  // A module's edges, keyed as the source wrote them (`stasisAsWritten`, where Babel rewrote one), to code and resource
-  // targets alike. One the source doesn't write (`stasisInserted`: a Babel helper, Metro's asyncRequire) is no edge.
+  // A `stasisInserted` dependency (a Babel helper, Metro's asyncRequire) is none the source wrote.
   * #edges(module) {
     for (const dep of module.dependencies?.values?.() ?? []) {
       if (dep?.data?.stasisInserted === true) continue
@@ -316,9 +296,7 @@ export class StasisMetro {
     return this.#within(real) && isPathWithin(this.#realRoot, real) ? real : null
   }
 
-  // The resources a Babel plugin inlined in transforming `module` (`stasisConsumed`, `require('./messages.po')`): no
-  // module of Metro's, so no edge, but build inputs. One naming code (babel-plugin-lodash's split imports) is passed
-  // over. -> each as { file: its real path within the root, read: the path read }
+  // Babel-inlined resources (`require('./messages.po')`) are build inputs but no Metro module, so no edge.
   * #consumedResources(module, modPath) {
     for (const specifier of module.output?.[0]?.data?.stasisConsumed ?? []) {
       if (typeof specifier !== 'string' || !(isAbsolute(specifier) || /^\.\.?\//u.test(specifier))) continue
@@ -330,8 +308,6 @@ export class StasisMetro {
     }
   }
 
-  // Capture `path` once, as the `kind` classifyExtension gives it: code in the format Metro builds it in
-  // (metroFormat), as Metro transforms it from source. -> whether it was new
   #captureRead(path, kind, isEntry = false) {
     if (!this.#stasis.claim(path)) return false
     const format = kind === 'code' ? metroFormat(path) : undefined
@@ -339,10 +315,8 @@ export class StasisMetro {
     return true
   }
 
-  // Metro reads an asset's files from disk, past the stasis transformer: each must be the bundle's under that name (a
-  // scale added since the capture, or one a symlink redirects, is drift), and each the bundle carries must still be
-  // there (one gone builds another asset) -- unless --fs=async serves them, and their listing too: then a file added
-  // on disk since is none of the asset's, and one gone from disk holds no drift.
+  // Metro reads an asset's files from disk, past the stasis transformer, so a scale added, redirected or gone is drift
+  // -- unless --fs=async serves them and their listing: then one added on disk since is none of the asset's.
   #assertAssetFiles(modPath, platform) {
     const { state } = this.#stasis
     const listed = state.config.fs !== 'async' ? diskHost : {
@@ -362,8 +336,7 @@ export class StasisMetro {
     }
   }
 
-  // `read`, a file Metro reads from disk past the stasis transformer, held to the bundle's bytes for `file` where in
-  // scope (getFile throws on one it doesn't carry) -- unless --fs, in a mode of `servedBy`, serves it by the path read.
+  // Metro reads `read` from disk past the stasis transformer; getFile throws on a `file` the bundle doesn't carry.
   #assertOnDisk({ file, read }, { what, servedBy }) {
     const { state } = this.#stasis
     const url = fileURL(file)
@@ -377,16 +350,13 @@ export class StasisMetro {
   }
 }
 
-// A new Metro config whose customSerializer captures the graph and preModules while the existing serializer (else
-// Metro's default) still produces the bundle, and whose transformer runs through ./metro-transformer.js.
 export function withStasis(config = {}, options = {}) {
   const stasis = new StasisMetro(options, { ownsConfig: true })
   const existing = config.serializer?.customSerializer ?? undefined
-  // Metro's transform cache decides which modules Metro loads: a hit skips the worker, so its toolchain goes
-  // unattested and a frozen run passes vacuously, and the default store is shared with every other Metro run. Dropped
-  // under load too: an enabled cache resolves its cache-key files, which a bundle can't know, failing getImport.
+  // A transform cache hit skips the worker, so its toolchain goes unattested and a frozen run passes vacuously.
+  // Dropped under load too: an enabled cache resolves its cache-key files, which a bundle can't know.
   const active = stasis.needsTransforms
-  // `undefined` is Metro's own default store; an array or a factory is the user's, so replacing it is announced.
+  // `undefined` is Metro's own default store; an array or a factory is the user's.
   const stores = config.cacheStores
   if (active && (typeof stores === 'function' || stores?.length > 0)) {
     console.warn(

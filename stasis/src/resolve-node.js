@@ -6,9 +6,8 @@ import { invalidPackageConfig, packageJSONStat, packageJSONText } from '@exodus/
 import { isPlainObject } from '@exodus/stasis-core/util'
 import { hostMemo } from './vfs-bundle/lazy.js'
 
-// Node's `createRequire(parent).resolve(spec, { conditions })` over a `host`, mirroring cjs/loader.js and esm/resolve.js
-// step for step, error codes included. Global folders (NODE_PATH, ~/.node_modules) aren't consulted: a tree is hermetic.
-// A miss carries `target`, the missing file it would have resolved to, where it names one (Scan's missTargets).
+// Node's `createRequire(parent).resolve` over a `host`, as cjs/loader.js and esm/resolve.js do, error codes included, but
+// hermetic (no NODE_PATH, ~/.node_modules), and a miss carries `target`, the file it would have resolved to.
 
 const codedError = (code, message) => Object.assign(new Error(message), { code })
 
@@ -119,7 +118,6 @@ export function createNodeResolver(host) {
     return null
   }
 
-  // internalModuleStat: 0 file, 1 dir, -1 missing.
   const stat = (p) => {
     const st = host.stat(p)
     return st === null ? -1 : st.isDirectory() ? 1 : 0
@@ -367,7 +365,6 @@ export function createNodeResolver(host) {
   }
 
   const notFound = (request, parentFile) => Object.assign(codedError('MODULE_NOT_FOUND', `Cannot find module '${request}'\nRequire stack:\n- ${parentFile}`), { requireStack: [parentFile] })
-  // A bare request missing a package without `exports`: `target` is the file it names in the nearest package so named.
   const packageMiss = (request, paths) => {
     const name = !RELATIVE_LOOKUP.test(request) && !isAbsolute(request) && EXPORTS_PATTERN.exec(request)?.[1]
     const at = name ? paths.find((curPath) => stat(resolve(curPath, name)) === 1) : undefined
@@ -391,8 +388,7 @@ export function createNodeResolver(host) {
   const memo = hostMemo(host)
 
   return {
-    // A builtin returns its id. `builtins: false` resolves for a target with no Node builtins: a bare builtin name
-    // (`buffer`) is the installed package of that name, through its `exports` like any other.
+    // `builtins: false`, for a target without Node builtins: a bare builtin name is the installed package so named.
     resolve(parentFile, request, conditions = REQUIRE_CONDITIONS, { builtins = true } = {}) {
       parentFile = resolve(parentFile)
       if (!(conditions instanceof Set)) conditions = new Set(conditions)

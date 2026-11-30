@@ -38,20 +38,16 @@ const HELP = `Usage:
 Each command's options: https://github.com/PreventiveMeasures/stasis/blob/main/doc/<command>.md
 (run, bundle, github-bundle, build, extract, diff, prune, audit, validate, sbom; add is in bundle.md)`
 
-// The help, on stderr. Exits 0 when asked for (--help), 1 when printed for want of a command.
 function usage(asked = false) {
   console.error(HELP)
   process.exit(asked ? 0 : 1)
 }
 
-// A usage error: the message and where the help is, never the help itself.
 function fail(message) {
   console.error(`${message}\nRun 'stasis --help' for usage.`)
   process.exit(1)
 }
 
-// `build()`'s result, what it warns (console.warn's) held meanwhile: dropped where it succeeds, said
-// where it fails, before its error is.
 async function warningsOnFailure(build) {
   const warn = console.warn
   const held = []
@@ -67,7 +63,6 @@ async function warningsOnFailure(build) {
   }
 }
 
-// The cache directory (STASIS_CACHE_DIR, else the platform's), refused where it is relative or there is none.
 async function cacheDir() {
   const { userCacheDir } = await import('../src/cmd/cache-dir.js')
   try {
@@ -88,34 +83,29 @@ if (command === '-v' || command === '--version') {
   const run = parseRunOptions(argv, { options: { 'package-json': { type: 'boolean' }, mock: { type: 'boolean' } }, fail })
   const { values, bundle, bundleFile, resourcesBundleFile } = run
   if (values.mock && bundle === 'load') fail('Error: --mock is for capturing imports while building a bundle; not compatible with --bundle=load')
-  // Not a usage error: plain instrumentation/setup preloads still work under the mock; only ones
-  // that need the denied surfaces (spawning helper processes, network) die, and they do so loudly.
+  // Not a usage error: only preloads that need the denied surfaces (child processes, network) die, and loudly.
   if (values.mock && run.imports.length > 0) {
     console.warn("[stasis] Warning: --import preloads run under --mock's side-effect denials; a preload that spawns helper processes will fail there")
   }
-  // --package-json: auto-include every bundled module's package.json. Only meaningful while WRITING
-  // a bundle (add|replace) -- there's nothing to fold the manifests into otherwise.
+  // Only a bundle being written has anything to fold the manifests into.
   if (values['package-json'] && bundle !== 'add' && bundle !== 'replace') {
     fail('Error: --package-json requires --bundle=(add|replace)')
   }
   const packageJSON = values['package-json'] ? '1' : ''
   setRunEnv('stasis', run, { ...(packageJSON && { packageJSON: true }), ...(values.mock && { mock: true }) })
   setEnv('EXODUS_STASIS_PACKAGE_JSON', packageJSON)
-  // --mock: capture imports by running user code with side-effects denied (fail-closed).
-  // --permission blocks fs writes/child procs/workers/addons/inspector at the kernel level;
-  // src/mock.js neutralizes network + timers in JS (no --allow-* for those). Reads stay open
-  // so node_modules resolution works.
+  // --permission denies fs writes, child processes, workers, addons and the inspector; src/mock.js neutralizes network
+  // and timers in JS. Reads stay open so node_modules resolution works.
   // Node 24 dropped comma-separated --allow-fs-write; repeat the flag instead.
   const nodeArgs = []
   if (values.mock) {
     const writeAllow = [process.cwd()]
-    // --allow-fs-write paths must already exist on disk, so for each out-of-cwd bundle target
-    // walk up to the nearest existing ancestor and grant write there.
+    // --allow-fs-write paths must already exist on disk.
     for (const [flag, file] of [['--bundle-file', bundleFile], ['--resources-bundle-file', resourcesBundleFile]]) {
       if (!file || file.startsWith(`${process.cwd()}/`)) continue
       let p = dirname(file)
       while (!existsSync(p) && dirname(p) !== p) p = dirname(p)
-      // Refuse write access to the filesystem root -- it would disable the --permission layer everywhere.
+      // Write access to the filesystem root would disable the --permission layer everywhere.
       if (p === dirname(p)) {
         fail(`Error: no existing parent directory for ${flag}=${file}; create one first or choose a path under an existing directory`)
       }
@@ -123,14 +113,12 @@ if (command === '-v' || command === '--version') {
     }
     nodeArgs.push('--permission', '--allow-fs-read=*')
     for (const p of writeAllow) nodeArgs.push(`--allow-fs-write=${p}`)
-    // Restore the node-addons resolution condition (dropped by --permission) so the captured
-    // import map matches a non-mock run; native addons still can't load (--allow-addons off).
+    // --permission drops the node-addons condition; restore it so the import map matches a non-mock run.
     nodeArgs.push('--conditions=node-addons')
   }
-  // Before the loader, whose State reads the install through run-installed.js, and a .stasis.tgz's tar through run-archived.js.
+  // Before the loader, whose State reads the install through run-installed.js, a .stasis.tgz through run-archived.js.
   nodeArgs.push('--import', import.meta.resolve('../src/run-installed.js'), '--import', import.meta.resolve('../src/run-archived.js'))
-  // --mock uses stasis's loader-mock entry (composes the mock before installing the hooks), whose
-  // denials the --import preloads then run under.
+  // loader-mock composes the mock before installing the hooks, so --import preloads run under its denials.
   const loader = import.meta.resolve(values.mock ? '../src/loader-mock.js' : '@exodus/stasis-core/loader')
   await runProgram(argv, { nodeArgs, loader, imports: run.imports })
 } else if (command === 'bundle') {
@@ -139,8 +127,6 @@ if (command === '-v' || command === '--version') {
   const cwd = process.cwd()
   let plan
   try {
-    // stasis.config.json's `bundle`, where it is an object: its entries' options, and with no entry
-    // given, the entries.
     const config = readConfigEntries(cwd)
     const entries = argv.length > 0 ? argv : configEntries(config)
     if (entries.length === 0) fail('Nothing to bundle: no entry file given')
@@ -187,9 +173,7 @@ if (command === '-v' || command === '--version') {
     'no-generate': { type: 'boolean' },
   }
   const parse = (args) => parseLeadingOptions(args, options, { valueFlags: valueFlagsOf(options), onError: fail })
-  // The repo as `owner/name[/path]`, for --github=owner/name [--directory=path]: the first argument
-  // that is no option, where no --github comes before it, with options on either side of it. The
-  // path is a directory, or a file: an entry of the nearest project above it (buildGitHubBundle's).
+  // `owner/name[/path]` is the first non-option argument where no --github precedes it, with options on either side.
   const rest = [...argv]
   const bare = parse(rest).github === undefined && rest.length > 0 ? argv.splice(argv.length - rest.length, 1)[0] : undefined
   const values = parse(argv)
@@ -214,7 +198,6 @@ if (command === '-v' || command === '--version') {
   } catch (cause) {
     fail(`Error: ${cause.message}`)
   }
-  // Whether each option applies to the entries is buildGitHubBundle's to say.
   const list = (value) => [value ?? []].flat().flatMap((v) => v.split(',')).map((s) => s.trim()).filter(Boolean)
   const brotliQuality = brotliQualityOption(values['brotli-quality'], fail)
   let define
@@ -226,7 +209,6 @@ if (command === '-v' || command === '--version') {
       fail(`Error: ${cause.message}`)
     }
   }
-  // Tarballs, zips and GitHub trees are cached where `stasis audit` caches.
   const { setCacheDir } = await import('../src/vfs-bundle.js')
   setCacheDir(await cacheDir())
   const { githubBundleCommand } = await import('../src/cmd/github-bundle.js')
@@ -239,7 +221,7 @@ if (command === '-v' || command === '--version') {
     path,
     packageManager: values['package-manager'],
     packageManagerVersion: values['package-manager-version'],
-    // Lazy where the tree can be, unless --no-lazy or stasis.config.json's lazyDependencies says not.
+    // Lazy where the tree can be, unless stasis.config.json's lazyDependencies says not.
     lazy: values['no-lazy'] ? false : undefined,
     entries: argv.length === 0 ? undefined : argv,
     mappingFile: values.mapping,
@@ -277,12 +259,9 @@ if (command === '-v' || command === '--version') {
     flow: { type: 'boolean' },
     minify: { type: 'boolean' },
     sourcemap: { type: 'boolean' },
-    // Repeatable esbuild passthroughs (--define=K=V, --external=PATTERN, --loader=.ext:name).
     define: { type: 'string', multiple: true },
     external: { type: 'string', multiple: true },
     loader: { type: 'string', multiple: true },
-    // --metro=PLATFORM builds as Metro builds for PLATFORM (its per-platform edges, its asset modules);
-    // --assets-dest=DIR copies the assets' files out as `react-native bundle --assets-dest` does.
     metro: { type: 'string' },
     'assets-dest': { type: 'string' },
   }
@@ -291,29 +270,25 @@ if (command === '-v' || command === '--version') {
   if (values.metro !== undefined && !/^[^/,]+$/u.test(values.metro)) fail(`Error: --metro takes one platform to build for, e.g. --metro=ios (got '${values.metro}')`)
   if (values.flow && values.babel) fail('Error: --flow and --babel don\'t combine: the project\'s Babel config compiles Flow itself')
   if (argv.length > 2) fail('Error: build takes a bundle or lockfile and an optional entry point')
-  // esbuild output knobs; the import graph itself is fixed by the artifact, not these.
   if (values.format !== undefined && !['esm', 'cjs', 'iife'].includes(values.format)) {
     fail('Error: --format must be esm, cjs, or iife')
   }
   if (values.platform !== undefined && !['node', 'browser', 'neutral', 'hermes'].includes(values.platform)) {
     fail('Error: --platform must be node, browser, neutral, or hermes')
   }
-  // Hermes has no import/export; --format defaults to iife under --platform=hermes (see buildCommand).
   if (values.platform === 'hermes' && values.format === 'esm') {
     fail('Error: --platform=hermes cannot emit ESM; use --format=iife (the hermes default) or cjs')
   }
   if (!values.output) fail('Error: --output is required (a .js/.cjs/.mjs file, or a directory)')
-  // build can't stream to stdout; without this, --output=- would create a dir literally named `-`.
+  // Else --output=- would create a dir literally named `-`.
   if (values.output === '-') fail('Error: stasis build cannot stream to stdout; --output must be a .js/.cjs/.mjs file or a directory')
-  // --define=KEY=VALUE -> esbuild define map; VALUE is forwarded verbatim and must be valid JS
-  // (a JSON literal or an identifier), e.g. --define=DEBUG=false.
+  // VALUE goes to esbuild verbatim, so must be valid JS (a JSON literal or an identifier).
   const define = {}
   for (const entry of values.define ?? []) {
     const eq = entry.indexOf('=')
     if (eq <= 0) fail(`Error: --define must be KEY=VALUE (got '${entry}')`)
     define[entry.slice(0, eq)] = entry.slice(eq + 1)
   }
-  // --loader=.ext:NAME -> esbuild loader override for that extension (e.g. --loader=.js:jsx).
   const loader = {}
   for (const entry of values.loader ?? []) {
     const colon = entry.indexOf(':')
@@ -347,14 +322,11 @@ if (command === '-v' || command === '--version') {
     imports: { type: 'boolean' },
   }
   const values = parseLeadingOptions(argv, options, { onError: fail })
-  // --stat is required for now (it reports what changed, not the content); bare `stasis diff`
-  // is reserved for a future content-level diff.
+  // Bare `stasis diff` is reserved for a future content-level diff.
   if (!values.stat) fail('Error: stasis diff currently requires --stat')
   if (argv.length !== 2) fail('Error: stasis diff takes exactly two files (lockfile or bundle)')
-  // --imports also diffs the resolution graphs (added/removed/redirected edges); off by default (verbose).
   const { diffCommand } = await import('../src/cmd/diff.js')
   const { differences } = diffCommand({ cwd: process.cwd(), left: argv[0], right: argv[1], stat: true, imports: values.imports })
-  // Exit non-zero when the artifacts differ, so it composes in CI.
   process.exitCode = differences ? 1 : 0
 } else if (command === 'prune') {
   await pruneCli(argv, { label: 'stasis', fail })
@@ -362,8 +334,7 @@ if (command === '-v' || command === '--version') {
   const options = { why: { type: 'boolean' }, 'why-deep': { type: 'boolean' }, 'why-full': { type: 'boolean' }, reason: { type: 'string' }, 'repo-advisories': { type: 'boolean' }, 'no-repo-advisories': { type: 'boolean' } }
   const values = parseLeadingOptions(argv, options, { valueFlags: valueFlagsOf(options), onError: fail })
   if (values['repo-advisories'] && values['no-repo-advisories']) fail('Error: --repo-advisories and --no-repo-advisories: give one')
-  // With no file, the bundle a bare `stasis bundle` would write of the entries stasis.config.json's
-  // `entries` names, planned (and refused) as it plans them, and built after the checks below.
+  // With no file, planned now as a bare `stasis bundle` plans it, but built after the checks below.
   let plan
   if (argv.length === 0) {
     const cwd = process.cwd()
@@ -377,31 +348,23 @@ if (command === '-v' || command === '--version') {
       fail(`Error: ${cause.message}`)
     }
   }
-  // Each package's GitHub repository is asked for its advisories, a request a package, unless
-  // --no-repo-advisories: with githubToken's token, as GitHub's anonymous rate wouldn't last a project.
-  // Without one, they are not asked, which a line above the table says; --repo-advisories fails instead.
+  // A request a package: GitHub's anonymous rate wouldn't last a project, so without a token none is asked.
   const token = (await import('../src/cmd/tokens.js')).githubToken()
   if (values['repo-advisories'] && !token) fail('Error: --repo-advisories requires a GitHub token in GITHUB_TOKEN')
   const repoAdvisories = !values['no-repo-advisories'] && Boolean(token)
   const tokenless = !values['no-repo-advisories'] && !token
-  // Built as `stasis bundle` builds it, but neither written nor compressed, nor its warnings said
-  // unless it fails (its error is, as ever).
   let files = argv.map((f) => resolve(f))
   if (plan !== undefined) {
     const { buildCommandBundle } = await import('../src/cmd/bundle.js')
     files = [await warningsOnFailure(() => buildCommandBundle(plan))]
   }
-  // A Soldeer package's and a GitHub repo's advisories are their repository's, asked of GitHub with
-  // githubToken's token where there is one; the client asks nothing for any other package by itself.
+  // Soldeer packages' and GitHub repos' advisories are their repository's; the client asks nothing else by itself.
   const github = (await import('@preventive/upstream/github.js')).createClient({ token })
-  // Upstream caches what it looks up (a package's GitHub repo, a month each) only where told to, and
-  // answers from it without asking: a per-user directory, never one shared with less trusted jobs.
+  // Upstream answers from its cache without asking: a per-user directory, never one shared with less trusted jobs.
   const { setCacheDir } = await import('@preventive/upstream/npm.js')
   setCacheDir(await cacheDir())
   const { AuditError, EMOJI, audit, printAuditReport } = await import('../src/audit.js')
-  // With no file, the package manager's lockfile installing the project too, or each JS one its
-  // stasis.config.json names in its `lockfiles`: their packages the bundle doesn't hold checked for
-  // malware (npm's registry alone), their being found or refused told, not failed.
+  // With no file, the lockfiles' packages the bundle doesn't hold are checked for malware too (npm's registry alone).
   let lockfile = null
   if (plan !== undefined) {
     try {
@@ -412,15 +375,13 @@ if (command === '-v' || command === '--version') {
   }
   let report
   try {
-    // --reason audits that consumer's packages alone; one no file records is refused before any is asked about.
     // OSV is asked about npm packages too, never a private one (upstream checks each name is public).
     report = await audit(files, { why: Boolean(values.why), whyDeep: Boolean(values['why-deep']), whyFull: Boolean(values['why-full']), reason: values.reason, repoAdvisories, github, osv: true, lockfile })
   } catch (cause) {
     if (cause instanceof AuditError) fail(`Error: ${cause.message}`)
     throw cause
   }
-  // Each advisory's source as an icon, where the terminal draws sixel images, sized to its cells; else, in a
-  // terminal, as an emoji, but in the Linux console, which has no glyphs for them. Piped, as neither.
+  // The Linux console has no glyphs for emoji.
   const { capabilities, logos } = await import('../src/sixel.js')
   const terminal = await capabilities()
   const emoji = process.stdout.isTTY && process.env.TERM !== 'linux' ? EMOJI : null
@@ -451,9 +412,7 @@ if (command === '-v' || command === '--version') {
   })
   if (argv.length !== 1) misused('Error: stasis validate takes one bundle, stasis.lock.json or .stasis.tgz')
   if (values.lockfile !== undefined && values['no-lockfile']) misused('Error: --lockfile and --no-lockfile: give one')
-  // The repository is read with githubToken's token and the packages with withNpmToken's, as
-  // `stasis github-bundle` reads them; its trees and the packages fetched are cached where
-  // `stasis audit` caches, each held to its id or integrity as it is read.
+  // Cached where `stasis audit` caches, each tree and package held to its id or integrity as it is read.
   const { createClient } = await import('@preventive/upstream/github.js')
   const { setCacheDir } = await import('@preventive/upstream/npm.js')
   setCacheDir(await cacheDir())
@@ -461,8 +420,7 @@ if (command === '-v' || command === '--version') {
   const { ValidateError, exitCodeOf, validate, printValidationReport } = await import('../src/validate.js')
   let report
   try {
-    // Its dependencies alone only with --only-deps, and held to no lockfile only with --no-lockfile: a
-    // bundle with no repository or commit to read its own code or its lockfile of is refused otherwise.
+    // Without --only-deps or --no-lockfile, a bundle with no repository or commit to read its code from is refused.
     report = await withNpmToken(undefined, () => validate(resolve(argv[0]), {
       client: createClient({ token: githubToken() }),
       github: values.github,
@@ -475,7 +433,6 @@ if (command === '-v' || command === '--version') {
     if (cause instanceof ValidateError) misused(`Error: ${cause.message}`)
     refuse(`Error: ${cause.message}`)
   }
-  // In colour where each stream takes colours: a terminal's, or CI's log.
   printValidationReport(report, { showValid: values['show-valid'] })
   process.exitCode = exitCodeOf(report, { allowUnverified: values['allow-unverified'] })
 } else if (command === 'sbom') {

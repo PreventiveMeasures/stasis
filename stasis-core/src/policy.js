@@ -14,8 +14,7 @@ const EXCLUDE = 'excludeModules'
 const MAX_ALTERNATIVES = 256
 const MAX_LISTED = 20
 
-// The patterns every glob reads alike; anything else (a class, an escape, an extglob, a range, a lone or nested
-// brace) is refused, as Node's glob (`extra`'s) may read it otherwise.
+// What every glob reads alike; anything else is refused, as Node's glob (`extra`'s) may read it otherwise.
 const SIMPLE = /^(?:[\p{L}\p{N}_.@+\-/*?]|\{[\p{L}\p{N}_.@+\-/*?]*,[\p{L}\p{N}_.@+\-/*?,]*\})*$/u
 const isSimple = (pattern) => SIMPLE.test(pattern) && !/[^/]\*\*|\*\*[^/]/u.test(pattern)
 
@@ -39,7 +38,6 @@ const escapeRegExp = (text) => text.replaceAll(/[$()*+.?[\\\]^{|}]/gu, '\\$&')
 // `*` and `?` match a dotfile's characters too, so `.env` doesn't slip past `**`.
 const segmentSource = (segment) => segment.replaceAll(/[*?]|[^*?]+/gu, (part) => (part === '*' ? '[^/]*' : part === '?' ? '[^/]' : escapeRegExp(part)))
 
-// A `**` segment is any number of segments, none included (`a/**` matches `a`, `**/b` matches `b`).
 function patternSource(pattern) {
   const segments = pattern.split('/').filter((segment, i, all) => !(segment === '**' && all[i - 1] === '**'))
   let out = ''
@@ -59,7 +57,6 @@ function patternSource(pattern) {
 // `s`: a name may hold a line break, which `.*` (`**`, a directory's paths) must match too.
 const compile = (alternatives, suffix = '') => new RegExp(`^(?:${alternatives.map(patternSource).join('|')})${suffix}$`, 'su')
 
-// `src` takes in src/**; the root's own `--fs` listing (`.`) is matched by `.` and `**` alone.
 function pathPattern(label, pattern) {
   const alternatives = alternativesOf(label, pattern).map((alternative) => posix.normalize(alternative).replace(/(?<=.)\/+$/u, ''))
   if (alternatives.some(posixPathEscapes)) {
@@ -91,10 +88,9 @@ const listed = (items) => {
 const installedName = (dir) => splitNodeModulesPath(`${dir}/package.json`)?.name
 const manifestName = (manifest) => (typeof manifest?.name === 'string' && manifest.name !== '' ? manifest.name : undefined)
 
-// Each dependency once, as first given.
 const onePerDir = (packages) => [...Map.groupBy(packages, ({ dir }) => dir).values()].map(([first]) => first)
 
-// Each dependency a path is in, by its directory alone (a link's real one): so too one no record names (a --fs stat's).
+// By directory alone, so a dependency no record names (a --fs stat's) counts too.
 const installedIn = (paths, links) => [...new Set(paths.values().map((path) => splitNodeModulesPath(links.get(path) ?? path)?.dir))]
   .filter((dir) => dir !== undefined).map((dir) => ({ dir, name: installedName(dir) }))
 
@@ -114,7 +110,6 @@ const realpathOf = (host, path) => {
   }
 }
 
-// The lookup gives { real, pkg } for a path linking to another file in the root, `pkg` the dependency that one is in.
 export function linksOn(root, host = diskHost) {
   const realRoot = realpathOf(host, root)
   if (realRoot === undefined) return () => undefined
@@ -126,7 +121,6 @@ export function linksOn(root, host = diskHost) {
   return memoized((path) => {
     const absolute = resolve(root, path)
     const real = realpathOf(host, absolute)
-    // Gone: a file a loaded artifact records.
     if (real === undefined || real === absolute) return undefined
     const rel = toPosix(relative(realRoot, real)) || '.'
     if (rel === path || relativeEscapes(rel)) return undefined
@@ -137,7 +131,6 @@ export function linksOn(root, host = diskHost) {
 
 class Policy {
   #rules = new Map()
-  // The rules as given, each list deduped and sorted.
   #given = {}
 
   constructor(label, config) {
@@ -170,8 +163,7 @@ class Policy {
     return name === undefined ? undefined : this.#rules.get(EXCLUDE)?.find(({ test }) => test(name))?.pattern
   }
 
-  // A path is checked as its link's target too; a dependency by its package.json name and its install name:
-  // refused if a disallowing rule matches either, allowed only if an allowing rule matches both.
+  // Refused if a disallowing rule matches either name (or link target), allowed only if allowing rules match both.
   assert({ paths, packages, links = new Map() }, hint = '') {
     const problems = []
     const deps = onePerDir(packages)
@@ -196,7 +188,6 @@ class Policy {
     if (problems.length > 0) throw new Error(`${this.label}: ${problems.join('; ')}${hint}`)
   }
 
-  // A node_modules-scope artifact carries node_modules alone; a link into a dependency counts as that dependency.
   assertArtifact({ modules, formats, config }, { hint, links: linkOf }) {
     const scope = config?.scope ?? 'full'
     const inScope = (path) => scope === 'full' || hasNodeModulesSegment(path)
@@ -222,17 +213,13 @@ class Policy {
 
 export const excludedText = ({ label, dir, pattern }) => `${label}: excludeModules excludes ${dir} (${JSON.stringify(pattern)})`
 
-// The excluded dependency an absolute path is in, else undefined; null where no policy excludes one. A dependency goes
-// by its package.json name and the directory it is really installed in, as disallowedModules matches: a path by its
-// real one (a link's, a pnpm alias's), else (missing, or `installed`, reading nothing a lazy tree would fetch) by its
-// package's. A workspace package linked into node_modules is never one.
+// null where no policy excludes modules. A workspace package linked into node_modules is never one (real path).
 export function moduleExcluder(policies, root, host = diskHost) {
   const excluding = policies.filter((policy) => policy?.excludesModules)
   if (excluding.length === 0) return null
-  // A missing root reaches nothing.
   const bases = [root, realpathOf(host, root)].filter((base) => base !== undefined)
   const fromRoot = (absolute) => bases.map((base) => toPosix(relative(base, absolute))).find((rel) => !relativeEscapes(rel))
-  // The dependency directory `rel` is in, or is (as splitNodeModulesPath splits a path in it).
+  // `rel` may be the dependency directory itself.
   const dirOf = (rel) => {
     if (rel === undefined) return undefined
     return splitNodeModulesPath(rel)?.dir ?? (splitNodeModulesPath(`${rel}/_`)?.dir === rel ? rel : undefined)

@@ -49,7 +49,6 @@ import { bundleFormat, stasisTgzOf, summarize, unpackedSummary, writeFile, write
 import { LANGUAGE_FLAGS, OPTION_FLAGS, checkCombinations, configuredBuilds, nonEmpty, withConfigDefine } from './bundle-options.js'
 import { withNpmToken } from './tokens.js'
 
-// The deepest dir holding every one of `paths`, relative to `cwd` (`..` where they escape it, by remapping).
 export function outermostDir(paths, cwd) {
   if (paths.length === 0) return '.'
   const cwdAbs = posix.resolve(toPosix(cwd))
@@ -59,7 +58,6 @@ export function outermostDir(paths, cwd) {
   return posix.relative(cwdAbs, first.slice(0, depth).join('/') || '/') || '.'
 }
 
-// A url as git fetches from a host: scp's `[user@]host:path`, or a URL of a transport of git's own (lowercase).
 // Not `ssh://git@github.com:owner/name` (host `github.com:owner` to git), `git+https://`, nor a bare path.
 const GIT_URL = /^(?:[^/]*:(?!\/\/)|(?:https?|git|ssh|git\+ssh|ssh\+git):\/\/(?:[^/@]*@)?[^/:@]*(?::\d*)?\/)/u
 
@@ -68,7 +66,6 @@ const submoduleGithub = (url) => (GIT_URL.test(url) && !/^github:/iu.test(url) &
 
 const repoRootAt = (github, commit) => (isValidRepoField('github', github) && isValidRepoField('commit', commit) ? { github, directory: '', commit } : undefined)
 
-// None where `ownership` refuses soldeer.lock or it can't be read: metadata never stops a build.
 function soldeerLocks(baseDir, ownership, host) {
   const { reason, real, outside } = ownership.of('soldeer.lock')
   let lock = null
@@ -82,7 +79,6 @@ function soldeerLocks(baseDir, ownership, host) {
   ]))
 }
 
-// A bucket's `repo` is its checkout's HEAD; a Soldeer git dependency's only at its soldeer.lock `rev`.
 function makeSolidityClassifier(baseDir, ownership, host) {
   const named = ownership.submodules.map(({ path, url, branch }) => [path, { name: url && submoduleGithub(url), branch }])
   const submodules = new Map(named.filter(([, { name }]) => name))
@@ -92,7 +88,6 @@ function makeSolidityClassifier(baseDir, ownership, host) {
   return (path) => {
     const seg = path.startsWith('dependencies/') ? path.slice('dependencies/'.length).split('/')[0] : ''
     if (seg) {
-      // A Soldeer dependency's folder `<name>-<version>`; 0.0.0 where it ends in no semver, as every bucket attests one.
       const [, name = seg, version = '0.0.0'] = /^(.+)-(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)$/u.exec(seg) ?? []
       const bucketDir = `dependencies/${seg}`
       soldeer ??= soldeerLocks(baseDir, ownership, host)
@@ -111,8 +106,7 @@ function makeSolidityClassifier(baseDir, ownership, host) {
   }
 }
 
-// Only a registry's copy is `cargo`, which `stasis audit` asks OSV about: a git checkout's or one with no
-// `.cargo-checksum.json` is never sent to a public advisory database.
+// Only a registry's copy is `cargo`, which `stasis audit` asks OSV about: no other is sent to a public database.
 const vendoredEcosystem = (from) => (from === 'registry' ? 'cargo' : from === 'git' ? 'cargo-git' : 'cargo-unknown')
 
 function makeRustClassifier(cargo) {
@@ -124,8 +118,7 @@ function makeRustClassifier(cargo) {
   }
 }
 
-// Null where `rel` isn't a regular file (a FIFO would hang a read) or doesn't really lie in `within` (a
-// vendored crate's manifest linked to a project file).
+// A FIFO would hang a read; `within` refuses a vendored crate's manifest linked to a project file.
 function readFileWithinBase(baseDir, realBase, rel, within) {
   try {
     assertRealPathWithinBase(realBase, baseDir, rel)
@@ -150,7 +143,6 @@ function assertSelfContained(lang, noun, entries, sources, missing) {
   if (issues.length > 0) throw new Error(`${lang} bundle has unresolved ${noun}s:\n${issues.map((s) => `  ${s}`).join('\n')}`)
 }
 
-// Each of `sources` in the bucket `classify(path)` gives, its `bucketDir` and identity.
 export function bucketsOf(sources, classify) {
   const modules = new Map()
   for (const [path, content] of sources) {
@@ -162,7 +154,6 @@ export function bucketsOf(sources, classify) {
   return modules
 }
 
-// A file of no package goes in "." under the workspace identity: Bundle.parse needs every bucket to attest one.
 function codeBundle({
   baseDir, entries, sources, resolutions, keyedResolutions = new Map(), workspaceName, workspaceVersion = '0.0.0', format, formats,
   conditionKey = format, classifyDep, host, packageOf = packageLookup(baseDir, { host }), consumer = 'bundle', consumerFiles,
@@ -171,7 +162,6 @@ function codeBundle({
     const dep = classifyDep?.(path)
     if (dep) return dep
     const meta = packageOf(path)
-    // One of node_modules whose nearest package.json is the workspace root's (or none) is a misconfigured dep.
     if (splitNodeModulesPath(path) !== null && !(meta && hasNodeModulesSegment(meta.pkgDir))) {
       throw new Error(`No package.json with name+version found for ${path}`)
     }
@@ -183,7 +173,6 @@ function codeBundle({
     modules,
     formats: new Map([...sources.keys()].map((path) => [path, formats?.get(path) ?? format]).filter(([, fileFormat]) => fileFormat !== undefined)),
     imports: new Map([[conditionKey, new Map(resolutions)], ...keyedResolutions]),
-    // Off disk: a synthetic source with no file is not executable.
     executable: new Set([...sources.keys()].filter((path) => observeExecutable(join(baseDir, path), host) === true)),
   }).withReason(consumer, consumerFiles)
 }
@@ -194,7 +183,6 @@ const neverCarried = (rel) => isDotEnvFile(rel) || posix.basename(rel).toLowerCa
 // --manifests: carried as written, secrets too.
 function solidityManifests(baseDir, sources, configFiles, { classifyDep, packageOf, ownership, host }) {
   const realBase = host.realpath(baseDir)
-  // `{ text }`, or `{ why }` it can't be carried (null: nothing is there).
   const carry = (rel) => {
     const { reason, real, outside } = ownership.of(rel)
     if (reason) return { why: reason }
@@ -234,7 +222,6 @@ const isDirEntry = (abs, host) => isDir(abs, host) || (extname(abs) === '' && ho
 
 export const isSolidityEntry = (entry, cwd = process.cwd(), host = diskHost) => entry.endsWith('.sol') || isDirEntry(resolve(cwd, entry), host)
 
-// `fetched` false: `host` is an empty tree standing in for one not fetched yet, which can't say what is missing.
 export function directoryEntryError(entries, cwd = process.cwd(), host = diskHost, { fetched = true } = {}) {
   const dirs = entries.filter((e) => isDirEntry(resolve(cwd, e), host))
   const absent = fetched ? dirs.filter((e) => host.stat(resolve(cwd, e)) === null) : []
@@ -245,7 +232,6 @@ export function directoryEntryError(entries, cwd = process.cwd(), host = diskHos
     : `a directory entry is only supported for Solidity bundles: ${dirs[0]}`
 }
 
-// Each kind of bundle: `is` an entry of it (`what` it is), and its build from disk, but a JS one's (buildJs).
 const KINDS = {
   sol: { is: isSolidityEntry, build: buildSolidityBundle },
   php: { what: '.php file', is: (e) => e.endsWith('.php'), build: buildPhpBundle },
@@ -255,7 +241,6 @@ const KINDS = {
   teal: { what: '.teal file', is: (e) => e.endsWith('.teal'), build: buildTealBundle },
 }
 
-// A missing directory entry is skipped; `env` supplies FOUNDRY_PROFILE / FOUNDRY_REMAPPINGS.
 export async function buildSolidityBundle({ cwd = process.cwd(), entries, mappingFile, manifests = false, env = process.env, host = diskHost } = {}) {
   if (!nonEmpty(entries)) throw new Error('buildSolidityBundle: at least one entry .sol file or directory is required')
   const baseDir = resolve(cwd)
@@ -263,7 +248,6 @@ export async function buildSolidityBundle({ cwd = process.cwd(), entries, mappin
   for (const e of normalized) if (!isSolidityEntry(e, baseDir, host)) throw new Error(`buildSolidityBundle: not a .sol file or directory: ${e}`)
   const expanded = expandSolidityEntries(baseDir, normalized, host)
   const { remappings, libs, ownership, files: configFiles, envUsed } = discoverSolidityConfig(baseDir, { mappingFile, env, host })
-  // The bundle doesn't record the environment, so say when it shaped the resolution.
   if (envUsed.length > 0) console.warn(`[stasis] Solidity imports resolved with ${envUsed.join(', ')} from the environment`)
   const sources = collectSolidityFilesFromDisk(baseDir, expanded, remappings, { libs, ownership, host })
   const { resolutions, missing } = buildSolidityTree(sources, { remappings, baseDir, libs, ownership, host })
@@ -281,7 +265,6 @@ export async function buildSolidityBundle({ cwd = process.cwd(), entries, mappin
   return codeBundle({ baseDir, entries: expanded, sources: bundled, resolutions, workspaceName: 'solidity-bundle', format: 'solidity', formats, classifyDep, packageOf, host })
 }
 
-// A local `source` resolving to no bundled script is fatal; an external one (PATH, `$VAR`, out of the root) dropped.
 export async function buildBashBundle({ cwd = process.cwd(), entries } = {}) {
   assertEntries('buildBashBundle', entries, 'bash')
   const baseDir = resolve(cwd)
@@ -292,7 +275,6 @@ export async function buildBashBundle({ cwd = process.cwd(), entries } = {}) {
   return codeBundle({ baseDir, entries: normalized, sources, resolutions, workspaceName: 'bash-bundle', format: 'shell' })
 }
 
-// The entries alone, as written: a TEAL program includes no other file.
 export async function buildTealBundle({ cwd = process.cwd(), entries } = {}) {
   assertEntries('buildTealBundle', entries, 'teal')
   const baseDir = resolve(cwd)
@@ -317,7 +299,7 @@ export async function buildRustBundle({ cwd = process.cwd(), entries, cargo = fa
   })
   const { sources, formats, tree } = await collectRustBundle(baseDir, normalized, { cargo: cargoCtx, buildScripts: cargoManifests })
   if (cargoManifests) {
-    // Carried as written, credentials too; a file that isn't UTF-8 is refused, not altered.
+    // Carried as written, credentials too.
     const files = new Set()
     for (const path of sources.keys()) for (const f of cargoCtx.buildFilesFor(path)) files.add(f.path)
     const realBase = realpathSync(baseDir)
@@ -362,7 +344,7 @@ export async function buildRustBundle({ cwd = process.cwd(), entries, cargo = fa
   return codeBundle({ baseDir, entries: normalized, sources, resolutions, workspaceName: 'rust-bundle', format: 'rust', formats, classifyDep: makeRustClassifier(cargoCtx) })
 }
 
-// Scanned statically, no PHP executed: the require/include graph strictly, Composer's autoload best-effort.
+// No PHP executed: the require/include graph strictly, Composer's autoload best-effort.
 export async function buildPhpBundle({ cwd = process.cwd(), entries } = {}) {
   assertEntries('buildPhpBundle', entries, 'php')
   const baseDir = resolve(cwd)
@@ -389,8 +371,7 @@ function describeUnresolved(u, show) {
   return `${u.kind} ${u.spec ?? '<dynamic>'} from ${show(u.parentURL)} (${u.reason}${typescript})`
 }
 
-// Static ESM edges load before user code, so a failure there is uncatchable, unlike one past a require()/import().
-// A stylesheet's are static too: its loader resolves each as it builds it, and fails the build on a miss.
+// Static ESM edges (and a stylesheet's, which its loader resolves at build) fail before user code can catch them.
 const STATIC_KINDS = new Set(['import', 'export-from', ...CSS_KINDS])
 
 function linkedThrough(scanner, roots, follows) {
@@ -409,8 +390,6 @@ function linkedThrough(scanner, roots, follows) {
 
 const eagerlyLinked = (scanner) => linkedThrough(scanner, scanner.entries, (e) => STATIC_KINDS.has(e.kind))
 
-// A file outside the root (`within`) the entries link eagerly is the caller's to `refuse` (it throws); one reached
-// only past a require()/import() is left out with what only it reaches, its edges `leftOut`, misses load can catch.
 function withinRoot(scanner, within, refuse) {
   const outside = eagerlyLinked(scanner).values().find((url) => scanner.files.has(url) && !within(url))
   if (outside !== undefined) refuse(outside)
@@ -448,9 +427,6 @@ const listed = (items, line = (s) => s) => {
   return items.slice(0, 10).map((x) => `  ${line(x)}`).join('\n') + more
 }
 
-// Throws where the bundle is broken at load: a parse error, or a miss `generated(u)` says a generator would write
-// or load can't catch (`resolvesUnderTypescript` where one resolves under --typescript); warns of a catchable
-// runtime miss, and of what is `leftOut`.
 function reportScanIssues(scanner, leftOut, { baseDir, generated, label = '', root }) {
   const where = label ? ` (${label})` : ''
   const show = (url) => displayPath(url, baseDir)
@@ -466,9 +442,7 @@ function reportScanIssues(scanner, leftOut, { baseDir, generated, label = '', ro
       typescript ||= u.typescriptURL !== undefined
     }
   }
-  // A file the parser couldn't read cleanly has unknown or partial edges, never a graph to record.
   for (const p of scanner.parseErrors) fatal.push(`parse error in ${show(p.url)}: ${p.message}`)
-  // An edge to a file a source bundle can't carry (.node/.wasm/extensionless), which load would die on.
   for (const byParent of scanner.imports.values()) {
     for (const [parentURL, specMap] of byParent) {
       for (const [spec, childURL] of specMap) {
@@ -489,7 +463,6 @@ function reportScanIssues(scanner, leftOut, { baseDir, generated, label = '', ro
   }
 }
 
-// Trimmed, empties dropped, so a sloppy programmatic caller can't push a bogus token into the resolver.
 const cleanConditions = (conditions) => conditions.map((c) => (typeof c === 'string' ? c.trim() : c)).filter(Boolean)
 
 // Without --typescript the `paths` only hint a miss, so a tsconfig that doesn't load is none.
@@ -501,7 +474,6 @@ function typescriptPathsFor(typescript, baseDir, tsconfig, host, env) {
   return packageTsconfigPaths(baseDir, { host, lenient: !typescript, projectCwd: env.PROJECT_CWD })
 }
 
-// Without --typescript, the entries' imports may imply it, probed under the scans `contextsOf(hintPaths)` returns.
 function typescriptOf(typescript, entries, contextsOf, { baseDir, tsconfig, host, env }) {
   const pathsOf = (ts) => typescriptPathsFor(ts, baseDir, tsconfig, host, env)
   if (typescript) return { typescript, typescriptPaths: pathsOf(true) }
@@ -510,8 +482,7 @@ function typescriptOf(typescript, entries, contextsOf, { baseDir, tsconfig, host
   return { typescript: false, typescriptPaths: hintPaths }
 }
 
-// Through a State, the graph scanned statically: no user code runs. `memo` keeps scans across a lazy tree's rounds.
-// `policy`: the entries' own, beside the config's.
+// Scanned statically: no user code runs.
 export async function buildJsBundle({ cwd = process.cwd(), env = process.env, entries, scope, conditions = [], jsx = false, flow = false, typescript = false, tsconfig, resources, define, packageJSON = false, host = diskHost, innermostRoot = false, extra = false, outputsAt = () => [], memo, generated, policy = null } = {}) {
   assertEntries('buildJsBundle', entries, 'js', 'JS/TS/CSS file')
   const baseDir = resolve(cwd)
@@ -526,7 +497,6 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   const scanOptions = { conditions: scanConditions, jsx, flow, define, host, excludes }
   const typescriptOptions = typescriptOf(typescript, absEntries, (typescriptPaths) => [{ ...scanOptions, typescriptPaths }], { baseDir, tsconfig, host, env })
   const scanned = scan(absEntries, { ...scanOptions, ...typescriptOptions, resources: resourceSet, memo: memo ? nestedMap(memo, 'js') : null, missTargets: generated !== undefined })
-  // A round of a lazy tree that asked for a package already is void: the rest is moot.
   if (memo && host.touches() > 0) throw new Error('buildJsBundle: this round reads a package not unpacked yet')
   // A root holding a stasis file is the project's own choice, whose config the build takes.
   if (innermostRoot && !ROOT_FILES.some((file) => host.stat(join(state.root, file)) !== null)) {
@@ -542,8 +512,7 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   for (const [url, info] of scanner.files) {
     state.addFile(url, info.resource ? { resource: true, reason: 'bundle' } : { format: info.format, isEntry: scanner.entries.has(url), reason: 'bundle' })
   }
-  // An edge every context resolves alike is keyed '*'; one they resolve apart, misses or leave out keeps each
-  // target under its own conditions, so no context is served another's file.
+  // Keyed '*' only where every context resolves alike and none misses, so no context is served another's file.
   const missed = new Set([...scanner.unresolved, ...leftOut].filter((u) => u.spec !== undefined).map((u) => `${u.parentURL}\0${u.spec}`))
   const byParent = new Map()
   for (const [key, parents] of scanner.imports) {
@@ -581,13 +550,12 @@ function innermostRootOf(baseDir, files, root, host) {
 
 const METRO_MAIN_FIELDS = ['react-native', 'browser', 'main']
 
-// What a React Native app's build loads from its root, though nothing the app imports reaches it.
+// Loaded by a React Native app's build though nothing the app imports reaches them.
 const METRO_CONFIG_FILE = 'metro.config.js'
 const METRO_CONFIG_FILES = [METRO_CONFIG_FILE, 'react-native.config.js']
 const RN_CONFIG_FILE = 'rn.config.json'
 const BABEL_CONFIG_FILE = 'babel.config.js'
-// What else a React Native app's build runs in Node: each package `name` as the packages `via` find it in turn
-// (else fewer of them, down to the project), and `file` in it, else its entry, as React Native's CLI runs Metro.
+// Found as React Native's CLI runs Metro: through `via` in turn (else fewer of them), `file` in it, else its entry.
 const METRO_VIA = ['react-native', '@react-native/community-cli-plugin', 'metro']
 const METRO_TOOLCHAIN = [
   { name: 'react-native', file: 'cli.js', via: [] },
@@ -609,7 +577,6 @@ const REQUIRE_KEY = [...NODE_REQUIRE_CONDITIONS].join(', ')
 // What esbuild and webpack 5 both assert besides `import`/`require` and `default`, which Node and Metro never do.
 const BUNDLER_CONDITIONS = ['module']
 
-// `options` the resolver's own (createFieldResolver's).
 export function fieldResolverFor(platform, { mainFields, metro, conditions = [], ...options }) {
   const extras = metro ? ['react-native', ...(platform === 'web' ? ['browser'] : [])] : [...new Set([...BUNDLER_CONDITIONS, ...conditions])]
   const fields = metro ? METRO_MAIN_FIELDS : mainFields
@@ -630,14 +597,12 @@ export function readConfigFile(name, cwd, host = diskHost) {
   return text === null ? null : parseJson(text, `${name === undefined ? '' : `${name}: `}${CONFIG_FILE} is not valid JSON`)
 }
 
-// Each build held to its entries' Policy, `bundle` to the root's; links followed through `files`, the builds' host.
 function assertPolicies(name, { builds = [], builts = [], bundle, root, host = diskHost, files = host, label = CONFIG_FILE }) {
   const links = linksOn(root, files)
   for (const [i, build] of builds.entries()) build.policy?.assertArtifact(builts[i].bundle, { links })
   parsePolicy(label, readConfigFile(name, root, host))?.assertArtifact(bundle, { links })
 }
 
-// The stasis.config.json `key` in `cwd`, true where it is left out.
 function configFlag(key, name, cwd, host) {
   const value = readConfigFile(name, cwd, host)?.[key]
   if (value === undefined) return true
@@ -649,7 +614,6 @@ export const installsDevDependencies = (name, cwd, host) => configFlag('installD
 
 export const configuredLockfiles = (name, cwd, host) => parseLockfilesOption(`${name}: ${CONFIG_FILE}`, readConfigFile(name, cwd, host)?.lockfiles)
 
-// --babel-aliases: babel-plugin-module-resolver's `alias` option as data, from a JSON file in the project.
 function readAliasesFile(baseDir, file, host) {
   const rel = relative(baseDir, resolve(baseDir, file))
   if (relativeEscapes(rel)) throw new Error(`stasis bundle: --babel-aliases must name a file in the project: ${file}`)
@@ -727,14 +691,13 @@ function requireFrom(dir, spec, host) {
 
 const parseModule = (file, host, source = host.readFile(file).toString('utf8')) => getParser().parseSync(file, source, { sourceType: 'unambiguous' }).program
 
-// The method `node` calls (`x.concat(...)` -> 'concat'), on the object named `object` where given.
 function memberCall(node, object) {
   if (node?.type !== 'CallExpression' || node.callee.type !== 'MemberExpression' || node.callee.computed) return undefined
   if (object !== undefined && (node.callee.object.type !== 'Identifier' || node.callee.object.name !== object)) return undefined
   return node.callee.property.name
 }
 
-// What `file` names by `require.resolve('x')`, read off its source, never run. -> [specifier, path][]
+// Read off its source, never run.
 function requireResolutions(file, host) {
   const resolved = []
   const source = host.readFile(file).toString('utf8')
@@ -760,16 +723,12 @@ const standardizeBabelName = (type, name) => (isAbsolute(name) ? name : name
   .replace(OTHER_ORG_DEFAULT, `$1/babel-${type}`)
   .replace(/^module:/u, ''))
 
-// A string naming a Babel plugin or preset by its form, a package or a path.
 const BABEL_MODULE_STRING = /^module:|babel[-/](?:plugin|preset)/u
-// `babel` and `config` in its file's name (create-babel-config.js), or its package's (@org/babel-config).
 const BABEL_CONFIG_NAME = /babel.*config|config.*babel/iu
 const isBabelConfigModule = (rel) => BABEL_CONFIG_NAME.test(posix.basename(rel)) || BABEL_CONFIG_NAME.test(splitNodeModulesPath(rel)?.name ?? '')
 
-// The name of a key, variable or object holding a list -> what an entry of it is taken as.
 const BABEL_LISTS = new Map([['plugins', 'plugin'], ['presets', 'preset']])
 const METRO_ASSET_LISTS = new Map([['assetExts', 'asset']])
-// The array methods making a list of the one they're called on (`concat` with its arguments').
 const LIST_METHODS = new Set(['concat', 'filter', 'flat', 'slice'])
 const MAX_LIST_DEPTH = 8
 function flatDepth(arg) {
@@ -778,7 +737,6 @@ function flatDepth(arg) {
   return arg.type === 'Literal' && typeof arg.value === 'number' ? arg.value : 1
 }
 
-// `__dirname`, a string, or a `path.resolve(...)` or `path.join(...)` of them. -> the path, or null
 function staticPath(node, file) {
   if (node?.type === 'Identifier' && node.name === '__dirname') return dirname(file)
   const string = literalSpec(node)
@@ -790,7 +748,7 @@ function staticPath(node, file) {
   return name === 'resolve' && parts.some((part) => isAbsolute(part)) ? resolve(...parts) : join(...parts)
 }
 
-// A staticPath, as Babel takes a plugin named by path, or what `require.resolve('x')` resolves to. -> it, or null
+// As Babel takes a plugin named by path.
 function babelPathCall(node, file, host) {
   if (memberCall(node, 'require') !== 'resolve') {
     const path = node?.type === 'CallExpression' ? staticPath(node, file) : null
@@ -812,8 +770,6 @@ function babelPathCall(node, file, host) {
   return null
 }
 
-// `entry(type, node)` on each entry (or the first of a `[name, options]` pair) of the `lists` in `program`, read
-// through spreads, variables, branches and LIST_METHODS, never run.
 function readLists(program, lists, entry) {
   const declarators = []
   walkAst(program, (node) => {
@@ -821,8 +777,7 @@ function readLists(program, lists, entry) {
   })
   const inits = Map.groupBy(declarators, (node) => node.id.name)
   const seen = new Map()
-  // `depth` levels of arrays in `node` list (2: one `.flat()` flattens), and an array below them is an entry's
-  // `[name, options]` pair.
+  // `depth`: array levels above an entry (2: one `.flat()` flattens); one below them is a `[name, options]` pair.
   const read = (node, type, depth) => {
     if (!node || depth > MAX_LIST_DEPTH) return
     const key = `${type}${depth}`
@@ -850,13 +805,11 @@ function readLists(program, lists, entry) {
   }
   const listName = (node) => (node.type === 'Identifier' ? node.name : node.type === 'MemberExpression' && !node.computed ? node.property.name : undefined)
   walkAst(program, (node) => {
-    // A list under a key, held in a variable or assigned to a property, so named.
     const [name, value] = node.type === 'Property' && !node.computed ? [node.key.name ?? node.key.value, node.value]
       : node.type === 'VariableDeclarator' ? [listName(node.id), node.init]
       : node.type === 'AssignmentExpression' ? [listName(node.left), node.right]
       : []
     if (lists.has(name)) read(value, lists.get(name), 1)
-    // Or added to one: `push` and `unshift` each argument an entry, `concat` as it concatenates.
     const method = memberCall(node)
     const type = method && lists.get(listName(node.callee.object))
     if (!type) return
@@ -865,7 +818,6 @@ function readLists(program, lists, entry) {
   })
 }
 
-// The plugins and presets `file` lists, as Babel requires them; with `anyString`, any BABEL_MODULE_STRING too.
 function babelNamedModules(file, host, { anyString = false } = {}) {
   const program = parseModule(file, host)
   const named = new Set()
@@ -884,7 +836,7 @@ function babelNamedModules(file, host, { anyString = false } = {}) {
   return named
 }
 
-// Metro's default assetExts and each the Metro config `file` lists, read off its source (one it filters out too).
+// Read off the Metro config's source, one it filters out too.
 function metroAssetExts(baseDir, host, file) {
   const exts = new Set(METRO_ASSET_EXTS)
   const config = resolve(baseDir, file)
@@ -896,7 +848,7 @@ function metroAssetExts(baseDir, host, file) {
   return exts
 }
 
-// rn.config.json's options stasis reads, each [valid, what], as @preventive/rn's rn-config.js checks them.
+// rn.config.json's options, as @preventive/rn's rn-config.js checks them.
 const listOf = (valid) => (value) => Array.isArray(value) && value.every(valid)
 const EXTENSIONS = [listOf((value) => typeof value === 'string' && /^[^./\\][^/\\]*$/u.test(value)), 'a list of extensions, each without its dot ("riv")']
 const isScale = (value) => (typeof value === 'number' && Number.isFinite(value) && value > 0) || (typeof value === 'string' && /^\d+(?:\.\d+)?$/u.test(value) && Number(value) > 0)
@@ -910,7 +862,6 @@ const PATH_GLOBS = [listOf((value) => typeof value === 'string' && isPathGlob(va
 const isPackageGlob = (value) => typeof value === 'string' && /^(?:@[^/]+\/[^/]+|[^@/.][^/]*)$/u.test(value) && !value.includes('\\') && globRegExp(value) !== null
 const PACKAGE_GLOBS = [listOf(isPackageGlob), 'a list of globs of packages\' names ("react-native", "@react-native/*")']
 const RESTRICTIONS = { allowedPaths: PATH_GLOBS, disallowedPaths: PATH_GLOBS, allowedModules: PACKAGE_GLOBS, disallowedModules: PACKAGE_GLOBS }
-// A section, an object of its own options.
 const RN_CONFIG_RESTRICTIONS = { ...RESTRICTIONS, development: RESTRICTIONS, production: RESTRICTIONS }
 
 // Throws where it isn't a JSON object, as rn-bundle refuses to build.
@@ -934,8 +885,6 @@ function rnOptions(config, options, prefix = '') {
   return taken
 }
 
-// --metro: Metro's resolver lists as rn-bundle takes them from rn.config.json and the Metro config it loads
-// (unless rn.config.json has assetExts or metroConfig false), and the `configs` they came of, to carry.
 function metroLists(baseDir, host, config) {
   const rn = config === null ? {} : rnOptions(config, RN_CONFIG_LISTS)
   const metroFile = rn.assetExts !== undefined || rn.metroConfig === false ? null : typeof rn.metroConfig === 'string' ? rn.metroConfig : METRO_CONFIG_FILE
@@ -962,15 +911,14 @@ const JSX_FILE_EXTS = new Set(['.jsx', '.tsx'])
 // metro-config's default `asyncRequireModulePath`, which Metro adds to a build with an `import()`.
 const ASYNC_REQUIRE = 'metro-runtime/src/modules/asyncRequire.js'
 
-// A cache across a lazy tree's rounds: what `read()` gives, kept where it read no package not unpacked yet.
+// Kept across a lazy tree's rounds only where `read()` read no package not unpacked yet.
 const keptAcross = (label, host, memo) => untouchedMemo(host.touches, memo ? { across: nestedMap(memo, label) } : { cache: false })
 
-// `fn()`, its reads probes of what files packages hold, which read none of their code, where `host` (a lazy
-// tree's) tells them apart.
+// Its reads only probe what files packages hold, reading none of their code; a lazy tree's `host` tells them apart.
 const probing = (host, fn) => (host.probing === undefined ? fn() : host.probing(fn))
 
 function metroInsertedFiles(files, { assets, baseDir, babelled, dynamicImports, jsx, resolver, platformResolver, conditions: conds, host, kept }) {
-  // What `spec` resolves to from the files of `list`, once a directory: it resolves alike from every file of one.
+  // Once a directory: it resolves alike from every file of one.
   const resolvedFrom = (list, spec, by = resolver) => {
     const found = new Set()
     for (const from of new Map(list.map((file) => [dirname(file), file])).values()) {
@@ -1006,15 +954,12 @@ function metroInsertedFiles(files, { assets, baseDir, babelled, dynamicImports, 
   return inserted
 }
 
-// A JS/TS Bundle via the legacy-field resolver (`--mainFields`/`--metro`), scanned once per platform: an edge
-// is flat where the platforms agree, else a `{ platform: target }` map. -> buildJs's result
 async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, entries, mainFields, platforms, conditions = [], metro, metroResolver, babel, babelAliases: aliasesFile, jsx = false, flow = false, typescript: typescriptGiven = false, tsconfig, scope, resources, define, packageJSON = false, host = diskHost, memo, generated, policy = null }) {
   const baseDir = resolve(cwd)
   const absEntries = entries.map((e) => resolve(baseDir, e))
   const normalized = normalizeEntries(entries, cwd)
 
-  // A resolved file arrives by its real path, an entry as spelled: below either is within the root. (Realpathed
-  // only when needed, so a missing cwd is still the scan's missing entry.)
+  // An entry comes as spelled, a resolved file by its real path; realpathed lazily, so a missing cwd is the scan's.
   let realRoot
   const fromRoot = memo ? nestedMap(memo, 'paths from the root') : new Map()
   const relWithin = (abs) => upsert(fromRoot, abs, () => {
@@ -1037,7 +982,6 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
   const { resources: resourceSet, packageJSON: withManifests } = fieldBuildOptions('buildResolvedJsBundle', { cwd, scope, resources, packageJSON, host })
   const excludes = moduleExcluder([parsePolicy(CONFIG_FILE, readConfigFile('buildResolvedJsBundle', baseDir, host)), policy], baseDir, host)
 
-  // Each file reached: a resource, or code of the format it is carried in.
   const reached = new Set()
   const resourceRels = new Set()
   const formatsByRel = new Map()
@@ -1048,10 +992,8 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     else formatsByRel.set(rel, format)
     return rel
   }
-  // parentRel -> specifier -> Map<platformKey, targetRel>; collapsed after all platforms scanned.
   const edges = new Map()
   let usesEmpty = false
-  // A disabled import resolves to Metro's own empty module where the project has it, else the reserved one.
   // What an excluded dependency holds is missing here too, as where it isn't installed.
   const present = (file) => excludes?.(file) === undefined
   const metroEmpty = metro && present(join(baseDir, METRO_EMPTY_MODULE)) ? metroEmptyModule(baseDir, host) : null
@@ -1062,13 +1004,11 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
   const babelled = babel || fileAliases !== null
   const leftOutEdges = []
   const rnConfig = metro ? readRnConfig(baseDir, host) : null
-  // Else the resolver's own.
   const { assetExts, sourceExts, assetResolutions, configs: listConfigs } = metro ? metroLists(baseDir, host, rnConfig) : {}
   // A --metro bundle builds as a release build does, so production's restrictions apply, not development's.
   const restrict = rnConfig === null ? null : restrictionsOf(rnOptions(rnConfig, RN_CONFIG_RESTRICTIONS), host.realpath(baseDir), false)
   const metroTaken = new Set()
-  // --babel: a specifier babel-plugin-module-resolver rewrites resolves as rewritten, as Metro resolves it
-  // after Babel; its edge stays keyed by the specifier the source holds.
+  // --babel: resolved as babel-plugin-module-resolver rewrites it, as Metro does; keyed as the source spells it.
   const aliasesOf = memoized((platform) => (babel ? createBabelAliases({ projectDir: baseDir, platform }) : fileAliases))
   const keepsTypeImportsOf = memoized((platform) => (babel ? createBabelTypeImportsKept({ projectDir: baseDir, platform }) : null))
   const aliasedFor = (platform, resolveFn) => {
@@ -1080,17 +1020,14 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
   const fieldFor = (platform, ts, paths, label) => fieldResolverFor(platform, { mainFields, metro, assetExts, sourceExts, assetResolutions, conditions: scanConditions, typescript: ts, typescriptPaths: paths, host, kept: memo && label ? nestedMap(memo, `${label} ${platform ?? '*'}`) : undefined })
   // --metro: built through Babel, which erases an import listing types alone (Scan's `babel`).
   const scanOptionsOf = (platform, extras, resolver, typescriptResolve) => ({ conditions: extras, resolve: aliasedFor(platform, resolver), typescriptResolve: aliasedFor(platform, typescriptResolve), jsx, flow, define, babel: metro, keepsTypeImports: keepsTypeImportsOf(platform), host })
-  // Each platform's resolution without --typescript must tell it (impliesTypescript); not under --metro-resolver,
-  // which has no tsc mapping.
+  // Not under --metro-resolver, which has no tsc mapping.
   const { typescript, typescriptPaths } = typescriptOf(typescriptGiven, absEntries, !metroResolver && ((paths) => platforms.map((platform) => {
     const { extras, resolver } = fieldFor(platform, false, paths)
     return { ...scanOptionsOf(platform, extras, resolver, fieldFor(platform, true, paths).resolver), excludes }
   })), { baseDir, tsconfig, host, env })
-  // A resource that is no asset of Metro's reaches the build only as a transform's input, inlined by a Babel
-  // plugin (`require('./messages.po')`): no edge to one, nor asset registry.
+  // A non-asset resource reaches Metro only as a transform's input (`require('./messages.po')`): no edge, nor registry.
   const isTransformInput = (abs, info) => metro && info?.resource === true && !isAssetFile(abs, assetExts)
-  // A round of a lazy tree that asked for a package already is void: it reads on, for all else it asks for,
-  // but reports and refuses nothing, and stops before it reads the files in.
+  // A round that asked for a package already is void: it reads on, but reports and refuses nothing.
   const voided = () => Boolean(memo) && host.touches() > 0
   const scanWithin = (roots, options, label) => {
     const scanned = scan(roots, { ...options, excludes, memo: memo ? nestedMap(memo, label) : null })
@@ -1132,10 +1069,9 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
       return scanner
     }
     const scanner = staged('scan', () => absorb(absEntries))
-    // --metro: and what Babel and Metro add, scanned in turn; one above the root passed over, as the Metro plugin does.
+    // One above the root passed over, as the Metro plugin does.
     if (metro) {
       const metroAt = performance.now()
-      // A stylesheet is none of the code Babel builds.
       const code = [...scanner.files].filter(([, info]) => !info.resource && info.format !== 'css').map(([url]) => pathOf(url))
       const assets = [...scanner.files].filter(([url, info]) => info.resource && !isTransformInput(pathOf(url), info)).map(([url]) => pathOf(url))
       // As a require(): Babel's CommonJS transform makes one of each it adds, as Metro writes its own.
@@ -1161,13 +1097,10 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
   }
   if (restrict !== null && !voided()) refuseRestricted(usesEmpty && metroEmpty !== null ? [...metroTaken, metroEmpty] : metroTaken, restrict, host)
 
-  // --metro: and the configs and toolchain a React Native build loads in Node, traced as Node entries: their
-  // edges keyed by Node's conditions, as the Metro plugin's run records them, apart from the app's '*' ones.
+  // Node's configs and toolchain: edges keyed by Node's conditions, as the Metro plugin's run records them.
   const keyedResolutions = new Map()
   const keyedFrom = (key, parent) => nestedMap(nestedMap(keyedResolutions, key), parent)
-  // `${parentRel}\0${specifier}` -> the configs' miss.
   const configMissed = new Map()
-  // What the configs reach, and of it what the app's build doesn't: attributed to `bundle`, not `bundle:metro`.
   const configReached = new Set()
   const configOnly = new Set()
   const configsAt = performance.now()
@@ -1192,7 +1125,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
       const file = toolchainFile(entry)
       if (file !== undefined && relWithin(file) !== null) configs.push(file)
     }
-    // And the React Native configs of the app's packages, which its CLI requires, by their real path.
+    // React Native's CLI requires each package's react-native.config.js.
     for (const dir of probing(host, () => linkedPackages(baseDir, host))) {
       const file = join(dir, 'react-native.config.js')
       if (!probing(host, () => host.stat(file)?.isFile())) continue
@@ -1217,15 +1150,13 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     }
     const roots = configs.filter(present)
     const traced = roots.length > 0 ? traceNode(roots) : null
-    // And the transformers beside stasis's Metro plugin, where a config requires it.
     const transformers = [...(traced?.files.keys() ?? [])].map((url) => pathOf(url))
       .filter((file) => basename(file) === 'metro.js' && basename(dirname(file)) === 'src' &&
         readJson(join(dirname(dirname(file)), 'package.json'), host)?.name === '@exodus/stasis-plugins')
       .flatMap((file) => STASIS_METRO_TRANSFORMERS.map((name) => join(dirname(file), name)))
       .filter((file) => host.stat(file)?.isFile() && relWithin(file) !== null && !traced.files.has(pathToFileURL(file).toString()))
     if (transformers.length > 0) traceNode(transformers)
-    // And the plugins and presets the Babel config's modules name, and what any module reached names by
-    // `require.resolve('x')`, which Babel loads: each traced in turn.
+    // What Babel loads: the plugins and presets the config's modules name, and what `require.resolve('x')` names.
     const babelConfig = pathToFileURL(join(baseDir, BABEL_CONFIG_FILE)).toString()
     const resolutionsOf = keptAcross('require.resolve', host, memo)
     const namedOf = keptAcross('babel names', host, memo)
@@ -1270,7 +1201,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
         frontier = [...named].map((file) => pathToFileURL(file).toString())
       }
     }
-    // And the toolchain files the Metro plugin carries for every build, tagged as it does them.
+    // As the Metro plugin carries and tags them for every build.
     for (const specifier of AUTO_INCLUDES) {
       const file = requireFrom(baseDir, specifier, host)
       if (file === undefined || reached.has(file) || relWithin(file) === null || !present(file)) continue
@@ -1285,20 +1216,17 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
   if (voided()) throw new Error('buildResolvedJsBundle: this round reads a package not unpacked yet')
   const carryingAt = performance.now()
 
-  // Each reached file carried as the bytes read, encoded without loss, for the lockfile to hash once wanted.
   const sources = new Map()
   const put = (rel, content, format) => {
     sources.set(rel, content)
     formatsByRel.set(rel, format)
   }
   const putResource = (rel, buf) => (isUtf8(buf) ? put(rel, buf.toString('utf8'), 'resource') : put(rel, buf.toString('base64'), 'resource:base64'))
-  // Code carries its source, UTF-8, which non-UTF-8 bytes would not survive: refused.
   const putCode = (rel, buf, format, what = 'JS bundle source') => {
     if (!isUtf8(buf)) throw new Error(`${what} is not valid UTF-8: ${rel}`)
     put(rel, buf.toString('utf8'), format)
   }
   const realBase = host.realpath(baseDir)
-  // Metro's empty module is carried as the file it is, a code file of Metro's.
   if (usesEmpty && metroEmpty !== null) {
     reached.add(metroEmpty)
     if (formatsByRel.get(toRel(metroEmpty)) === undefined) formatsByRel.set(toRel(metroEmpty), metroFormat(metroEmpty))
@@ -1331,8 +1259,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
       const nm = isCode(rel) && !configOnly.has(rel) && splitNodeModulesPath(rel)
       if (nm) pkgDirs.set(nm.dir, nm.name)
     }
-    // A workspace package linked into node_modules is reached by its real path, but is a dependency all the same
-    // where it is linked, under any name, into a node_modules its importer finds packages in.
+    // A workspace package linked into a node_modules its importer looks in is a dependency, reached by its real path.
     const linkedFrom = memoized((dir) => {
       const parent = dirname(dir)
       const links = new Set(parent === dir ? [] : linkedFrom(parent))
@@ -1366,7 +1293,6 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
           let root = posix.dirname(target)
           while (root !== '.' && !links.has(root)) root = posix.dirname(root)
           if (root === '.' || parent.startsWith(`${root}/`) || pkgDirs.has(root)) continue
-          // Named by its own manifest, whatever name it's linked under.
           pkgDirs.set(root, readPackageJson(baseDir, `${root}/package.json`, { host })?.name)
         }
       }
@@ -1405,8 +1331,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     }
   }
 
-  // --package-json: each bundled module's package.json, and the nearer one a reached file of it has (a
-  // `{"type":"module"}` marker), which Metro's resolver reads for the file, as the State path does.
+  // And the nearer `{"type":"module"}` marker of a reached file, which Metro's resolver reads, as the State path does.
   if (withManifests) {
     const exists = memoized((rel) => packageJSONStat(host, join(baseDir, rel))?.isFile() ?? false)
     const manifests = new Map()
@@ -1429,7 +1354,6 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     }
   }
 
-  // One target across the platforms is flat; else a Map<platform, target>, sorted.
   const collapsed = (byPlatform) => {
     const distinct = new Set(byPlatform.values())
     return distinct.size === 1 ? [...distinct][0] : new Map([...byPlatform].toSorted((a, b) => (a[0] < b[0] ? -1 : 1)))
@@ -1455,8 +1379,6 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
   return { bundle, lockfile: deferredLockfile(bundle), stateBuilt: false, root: baseDir }
 }
 
-// The one language of `entries`, the options checked against it; `name` prefixes errors. `partial`: a
-// stasis.config.json entry may yet complete the options, so what one needs of another is left to the build.
 function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, manifests, scope, lockfile, conditions, mainFields, platforms, metro, metroResolver, babel, babelAliases, jsx, flow, typescript, tsconfig, resources, define, packageJSON, cargo, cargoFeatures, cargoNoDefaultFeatures, cargoAllFeatures, cargoTarget, cargoManifests, host = diskHost, fetched, partial = false }) {
   if (!nonEmpty(entries)) throw new Error(`${name}: at least one entry file is required`)
   const dirError = directoryEntryError(entries, cwd, host, { fetched })
@@ -1465,7 +1387,7 @@ function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, mani
   if (kind === undefined) {
     throw new Error(`${name}: entries must all be .sol, all be .php, all be .js/.cjs/.mjs/.ts/.cts/.mts/.jsx/.tsx/.css, all be .sh/.bash, all be .rs, or all be .teal (no mixing)`)
   }
-  // Each entry flag, whether it is on; `define` parsed (checked) whatever the kind.
+  // `define` parsed (checked) whatever the kind.
   const on = {
     mapping: mappingFile, manifests, cargo, 'cargo-features': nonEmpty(cargoFeatures), 'cargo-no-default-features': cargoNoDefaultFeatures,
     'cargo-all-features': cargoAllFeatures, 'cargo-target': cargoTarget, 'cargo-manifests': cargoManifests, scope: scope !== undefined,
@@ -1491,7 +1413,6 @@ function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, mani
   return kind
 }
 
-// The defines a JS build's scan folds by: under `metro`, Metro's release build's beneath those given.
 const scannedDefine = ({ metro, define }) => (metro ? { ...METRO_RELEASE_DEFINE, ...define } : define)
 
 // By the legacy-field resolver with `mainFields` or `metro`, whose per-platform edges a State can't hold.
@@ -1514,7 +1435,7 @@ function deferredLockfile(bundle) {
   return () => (lockfile ??= Lockfile.fromBundle(now, (file, content) => bundledIntegrity(content, formats.get(file))))
 }
 
-// `built` (without a State) with stasis.config.json's `extra` files but `outputs`, packed as `stasis add` packs them.
+// For a build without a State; packed as `stasis add` packs them.
 function withExtra(built, cwd, { outputs = [], resources, host = diskHost, name = 'bundle' }) {
   const config = readConfigFile(name, cwd, host)
   const patterns = parseExtraOption(CONFIG_FILE, config?.extra)
@@ -1528,7 +1449,6 @@ function withExtra(built, cwd, { outputs = [], resources, host = diskHost, name 
   if (named.size === 0) return built
   // Bundle#sources builds its Map afresh on each read.
   const bundled = built.bundle.sources
-  // A file `extra` names that the build carries itself is attributed to both.
   const carried = [...named.keys()].filter((rel) => bundled.has(rel))
   const files = new Map([...named].filter(([rel]) => !bundled.has(rel)))
   let { bundle } = built
@@ -1547,8 +1467,7 @@ function withExtra(built, cwd, { outputs = [], resources, host = diskHost, name 
   return { ...built, bundle, ...(lockfile && extraLock && { lockfile: () => lockfile().merge(extraLock()) }) }
 }
 
-// From disk, with stasis.config.json's `extra` unless `extra` is false (one of several builds), not yet pinned; its
-// paths relative to `root`. `options` are entryOptionsOf's, and the entries' Policy.
+// Not yet pinned.
 async function buildOfKind(kind, { name, cwd, outputsAt = () => [], extra = true, ...options }) {
   const withExtraOf = (built, resources) => (extra ? withExtra(built, cwd, { outputs: outputsAt(resolve(cwd)), resources }) : built)
   if (kind !== 'js') return withExtraOf({ bundle: await KINDS[kind].build({ ...options, cwd }), root: resolve(cwd) })
@@ -1556,7 +1475,6 @@ async function buildOfKind(kind, { name, cwd, outputsAt = () => [], extra = true
   return built.stateBuilt ? built : withExtraOf(built, options.resources)
 }
 
-// How each Soldeer, Composer and vendored Cargo dependency is installed, where what its integrity is read of tells.
 function archiveAccounts(modules, root) {
   let soldeer, composer
   const told = {
@@ -1567,8 +1485,6 @@ function archiveAccounts(modules, root) {
   return new Map([...modules].map(([dir, { ecosystem }]) => [dir, Object.hasOwn(told, ecosystem) ? told[ecosystem](dir) : undefined]).filter(([, account]) => account))
 }
 
-// `built` with its npm dependencies as their install records name them, whatever its kind (a Solidity import
-// out of node_modules is one): their `accounts`, `accountsOf(modules)` any other's, its lockfile attesting so.
 function pinnedOf(built, root) {
   // Each lockfile, and each copy held to its directory, read once, as accountsOf reads them again.
   const cache = { stores: new Map(), layouts: new Map(), held: new Set() }
@@ -1600,7 +1516,6 @@ function bundleUnder(bundle, dir) {
   })
 }
 
-// `build` (its paths from `cwd`) built from `from`, a directory under cwd, as from there, its paths put under `from`.
 async function solidityFrom(build, from, { cwd, ...args }) {
   if (from === cwd) return buildSolidityBundle({ ...build, ...args, cwd })
   const fromThere = (path) => posix.relative(from, posix.resolve(cwd, path)) || '.'
@@ -1609,7 +1524,7 @@ async function solidityFrom(build, from, { cwd, ...args }) {
   return bundleUnder(bundle, posix.relative(cwd, from))
 }
 
-// Before anything is fetched (`host` an empty tree's, with `fetched: false`). -> the kind of bundle
+// Before anything is fetched (`host` an empty tree's, with `fetched: false`).
 export function checkVfsOptions(name, options) {
   const kind = classifyEntries(name, options)
   if (options.metroResolver) throw new Error(`${name}: metroResolver is not supported`)
@@ -1635,7 +1550,6 @@ export async function buildVfsBundle({ lock, ...options } = {}) {
   return built
 }
 
-// One tree of each lockfile stasis.config.json's `lockfiles` names, else of `packageManager`, or the one detected.
 async function treeSpecs(name, project, cwd, { packageManager, packageManagerVersion, os, why }) {
   const { checkVersion, lockfileSpecs, packageManagerFor } = await import('../vfs-bundle/tree.js')
   const lockfiles = configuredLockfiles(name, cwd, project)
@@ -1673,7 +1587,6 @@ export async function prismaClientsOf({ vfs, cwd = '/', packageManager, client, 
   return (await prismaOutputs(tree, project, { projects: schemaProjects(project, tree.root, tree.projects), strict: false, shared: true })).outputs
 }
 
-// `project` is a Vfs, which `vfs` is, or the disk, for `stasis bundle --deptree`, which gives the `plan` of builds.
 async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/', packageManagerVersion, os, cpu, libc, repo, innermostRoot = false, generate, client, cache, lazy, ...options } = {}, { env = {}, plan, outputsAt = () => [], refuseInstalled = false, why } = {}) {
   const { checkKind, checkLazy, checkTree, layOutTrees, packageManagerOf, pinFromTree, treeHost, unpackedOf, vfsHost } = await import('../vfs-bundle/tree.js')
   const { checkGlob } = await import('../vfs-bundle/glob.js')
@@ -1687,8 +1600,6 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   const packageManagers = specs.map((spec) => spec.packageManager)
   const pms = packageManagers.map((one) => packageManagerOf(name, one))
   if (lazy) for (const one of packageManagers) checkLazy(name, one)
-  // The builds stasis.config.json's `entries` makes, whose union takes `extra` once; else the options given, with
-  // its `define` all the same.
   const configured = plan === undefined ? configuredBuilds(name, { cwd, host: project, entries: options.entries, options }) : null
   const { builds: planned, bundleExtra } = plan ?? { builds: configured?.builds ?? [withConfigDefine(name, options, { cwd, host: project })], bundleExtra: configured !== null }
   if (planned.length === 0) throw new Error(`${name}: no entries given, and ${CONFIG_FILE}'s entries name none`)
@@ -1698,8 +1609,6 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   if (parseExtraOption(CONFIG_FILE, readConfigFile(name, cwd, project)?.extra).some((pattern) => !pattern.startsWith('!'))) checkGlob()
   const installDevDependencies = installsDevDependencies(name, cwd, project)
   await layLazily(name, project, cwd, specs, lazy)
-  // Prisma Clients: asked for, every project's, strictly; else, of a JS build of a Vfs, those the entries reach,
-  // where `generatePrisma` leaves it; or none, their outputs read all the same.
   const generatePrisma = configFlag('generatePrisma', name, cwd, project)
   if (generate?.length > 0 && !generatePrisma) throw new Error(`${name}: generate is given, and ${CONFIG_FILE}'s generatePrisma is false`)
   const vfsJs = vfs !== undefined && pms.some((pm) => pm.kind === 'js')
@@ -1709,8 +1618,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
     checkKind(name, kind, packageManagers)
     return kind
   })
-  // An entry out of what the trees install is in the project already: checked before anything is fetched. (A
-  // Solidity entry that is no .sol file is a directory, skipped where it is missing.)
+  // Checked before anything is fetched; a Solidity entry that is no .sol file is a directory, skipped where missing.
   const installs = new Set(pms.map((pm) => pm.installs))
   for (const [i, build] of builds.entries()) {
     for (const entry of build.entries) {
@@ -1719,8 +1627,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
       if (!posix.relative(cwd, abs).split('/').some((part) => installs.has(part)) && project.stat(abs) === null) throw new Error(`entry not found: ${abs}`)
     }
   }
-  // A Solidity build is built from cwd, but where a Soldeer project the trees lay out is below it: then each .sol
-  // file is built from the innermost project holding it, with its foundry.toml and remappings.
+  // Each .sol file is built from the innermost Soldeer project the trees lay out below cwd, with its foundry.toml.
   const solRoots = specs.filter((spec, i) => pms[i].kind === 'sol' && spec.cwd !== cwd).map((spec) => spec.cwd)
   const projectOf = (file) => solRoots.filter((dir) => isPathWithin(dir, posix.resolve(cwd, file))).reduce((inner, dir) => (isPathWithin(inner, dir) ? dir : inner), cwd)
   const solidityBuilt = async (build, args) => {
@@ -1762,13 +1669,11 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
     }
   }
   const generated = expected.length === 0 ? undefined : prisma.generatedMiss(expected)
-  // For a lazy tree, in rounds, each build keeping what its scans read across them in a memo of its own.
   const memos = tree.unpack === undefined ? undefined : builds.map(() => new Map())
   const attempt = async (reads) => {
     const host = treeHost(tree, outside, reads)
     const args = { cwd, host, env }
-    // A Vfs holds nothing built: a build broken at load by a miss --typescript resolves is built with it
-    // instead, saying nothing of what the first warned.
+    // A Vfs holds nothing built, so one broken by a miss --typescript resolves is rebuilt with it, warnings dropped.
     const jsBuilt = async (build, memo) => {
       const js = (typescript, kept = memo) => buildJs({ ...build, ...args, typescript, innermostRoot, extra: !bundleExtra, outputsAt, memo: kept, generated })
       if (vfs === undefined || build.typescript) return js(build.typescript)
@@ -1779,8 +1684,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
       return first.value
     }
     const builts = []
-    // A build of a round that asked for a package already is void, whatever it threw: the builds after it
-    // are run all the same, for all else they ask for, and the round is set aside after.
+    // A round that asked for a package already is void, whatever it threw: the later builds run all the same.
     let voided
     const ofBuilds = []
     for (const [i, build] of builds.entries()) {
@@ -1803,7 +1707,6 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
     if (voided !== undefined) throw voided.error
     const { root } = builts[0]
     const union = unionOfBuilds(name, ofBuilds, builts)
-    // `extra` once: to the union; else to the one build given, unless its State took it.
     return { root, builts, host, ...bundleExtra || !builts[0].stateBuilt ? withExtra(union, root, { outputs: outputsAt(root), resources: bundleExtra ? undefined : builds[0].resources, host, name }) : union }
   }
   const since = counts()
@@ -1813,7 +1716,6 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   const { bundle, lockfile, root } = built
   // After the lazy rounds, so only the full tree's build is checked.
   assertPolicies(name, { builds, builts: built.builts, bundle, root, host: project, files: built.host, label: `${name}: ${CONFIG_FILE}` })
-  // Said where the bundle carries what generators stasis didn't run would write, as the repo has it.
   if (prismaGeneration === 'detected') for (const warning of prisma.committedWarnings(expected, bundle, root)) console.warn(warning)
   if (repo !== undefined) bundle.repo = repo
   const accounts = pinFromTree(bundle, root, tree)
@@ -1823,8 +1725,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   return { bundle, get lockfile() { return (lock ??= lockfile && withAttested(lockfile(), bundle)) }, stats: { ...tree.stats, unpacked }, packageManager: packageManagers.length === 1 ? packageManagers[0] : undefined, packageManagers, root, accounts, accountsOf: (modules) => pinFromTree({ modules }, root, tree) }
 }
 
-// `to` (a Lockfile or a Bundle) with the ATTESTED_METADATA `from`'s records of the same buckets carry, in place
-// of its own: a build's lockfile, taken before its bundle was pinned, with the bundle's.
+// `to` is a Lockfile or a Bundle: a build's lockfile, taken before its bundle was pinned, with the bundle's.
 function withAttested(to, from) {
   for (const [dir, info] of to.modules) if (from.modules.has(dir)) to.modules.set(dir, withAttestedOf(info, from.modules.get(dir)))
   return to
@@ -1832,7 +1733,6 @@ function withAttested(to, from) {
 
 export const debugging = () => process.env.EXODUS_STASIS_DEBUG === '1' || process.env.EXODUS_STASIS_DEBUG === 'true'
 
-// The time a --metro build's stages took, all told, in milliseconds, for EXODUS_STASIS_DEBUG.
 const stageTimes = { scan: 0, metro: 0, configs: 0, carrying: 0 }
 const staged = (stage, fn) => {
   const at = performance.now()
@@ -1844,8 +1744,7 @@ const staged = (stage, fn) => {
 }
 const seconds = (ms) => `${(ms / 1000).toFixed(2)} s`
 
-// `run()`, said on stderr once it settles under EXODUS_STASIS_DEBUG. Written, not warned: inRounds holds back
-// what a round it sets aside warns.
+// Written, not warned: inRounds holds back what a round it sets aside warns.
 export async function debugTimed(what, run, detail = () => '') {
   if (!debugging()) return run()
   const at = performance.now()
@@ -1878,10 +1777,9 @@ function reportedRounds(attempt, unpack) {
   ]
 }
 
-// The options of a build's entries, each of which stasis.config.json's `entries` may set.
 const entryOptionsOf = (options) => Object.fromEntries(['entries', ...Object.keys(OPTION_FLAGS)].map((key) => [key, options[key]]))
 
-// `stasis bundle`'s Bundle, not written, a JS one held to the project's stasis.lock.json as `stasis bundle` holds it.
+// Not written; a JS one held to the project's stasis.lock.json as `stasis bundle` holds it.
 export async function buildBundle({ cwd = process.cwd(), env = process.env, ...given } = {}) {
   const options = { ...entryOptionsOf(given), cwd, env }
   const built = await buildOfKind(classifyEntries('buildBundle', options), { ...options, name: 'buildBundle' })
@@ -1894,7 +1792,7 @@ export async function buildBundle({ cwd = process.cwd(), env = process.env, ...g
 // Run `stasis bundle` (doc/bundle.md).
 export async function bundleCommand({ cwd = process.cwd(), output, format: asked, lockfile, lockfileOnly = false, brotliQuality, add = false, ...options } = {}) {
   if (add && output === '-') throw new Error('bundleCommand: --add cannot be combined with --output=-')
-  // A run's EXODUS_STASIS_FORMAT, as the build's State reads it: stasis.config.json's format, where set, agrees with it.
+  // EXODUS_STASIS_FORMAT, as the build's State reads it: stasis.config.json's format, where set, must agree with it.
   const fromEnv = { configured: (options.env ?? process.env).EXODUS_STASIS_FORMAT || undefined, configuredBy: 'EXODUS_STASIS_FORMAT' }
   // The flags' and env's, before the build; then the root's too: its config's format, and which bundle is there.
   bundleFormat('bundleCommand: ', { lockfileOnly, lockfile, output, add, brotliQuality, format: asked, ...fromEnv })
@@ -1906,15 +1804,13 @@ export async function bundleCommand({ cwd = process.cwd(), output, format: asked
   const built = await buildOfCommand({ ...options, cwd, output, formatAt, lockfile, lockfileOnly, add })
   const { root } = built
   const format = formatAt(root)
-  // By default at the root, where `stasis run --bundle=load` discovers it: in cwd below the root it would root
-  // the next run and `stasis bundle` there, out of the files above it.
+  // At the root, where `stasis run --bundle=load` finds it: below the root it would root the next run there.
   const target = output ?? relative(resolve(cwd), join(root, bundleFileOf(format)))
 
   let { bundle } = built
   // Only a JS bundle has a lockfile (classifyEntries refuses one for the others).
   const { held } = built
   const mode = held?.lock
-  // --lockfile-only's, without --lockfile, the one the build is held to.
   const locks = lockfile !== undefined || lockfileOnly
   const lockTarget = lockfile ?? held?.label
   if (mode === 'replace' && !locks) throw new Error(`bundleCommand: lock = replace rewrites ${held.label}: give --lockfile`)
@@ -1924,8 +1820,6 @@ export async function bundleCommand({ cwd = process.cwd(), output, format: asked
 
   const outAbs = target === '-' ? undefined : resolve(cwd, target)
   const lockAbs = lockData ? (lockfile === undefined ? held.at : resolve(cwd, lockfile)) : undefined
-  // The `what` at `abs` (`shown` as given) to add to, by `parse`, refused where its paths are another root's;
-  // `lenient`: undefined where it can't be read.
   const existingAt = (what, shown, abs, parse, lenient = false) => {
     let artifact
     try {
@@ -1938,7 +1832,6 @@ export async function bundleCommand({ cwd = process.cwd(), output, format: asked
     return artifact
   }
   const parseLockfile = (buf) => Lockfile.parse(buf.toString('utf8'))
-  // What the bundle on disk carried; undefined where nothing is merged.
   let mergedFrom
   if (add && existsSync(outAbs)) {
     // A .stasis.tgz's reader imported for one alone, as its tar's is.
@@ -1949,8 +1842,7 @@ export async function bundleCommand({ cwd = process.cwd(), output, format: asked
     const links = linksOn(root)
     policy?.assertArtifact(existing, { hint: recordedIn(target), links })
     mergedFrom = existing.sources.size
-    // What it carries already is held to the lockfile too, and to how its packages are installed, read anew
-    // where the build has no account of them: as is what the lockfile there records, written again.
+    // Held to the lockfile, and to its packages' installs, read anew where the build can't tell; as is the lockfile.
     const heldAsInstalled = (artifact, label) => {
       const unread = new Map([...artifact.modules].filter(([dir, info]) => !built.accounts.has(dir) && attestsAny(info)))
       heldToAccounts(artifact.modules, new Map([...built.accountsOf(unread), ...built.accounts]), `${label}: `)
@@ -1964,8 +1856,7 @@ export async function bundleCommand({ cwd = process.cwd(), output, format: asked
       if (mode === 'replace') {
         existingLock = deferredLockfile(existing)()
       } else {
-        // With none on disk the bundle's files can't be attested (their hashes live only in the missing
-        // lockfile): refused rather than written under-attesting.
+        // Their hashes live only in the missing lockfile: refused rather than written under-attesting.
         if (!existsSync(lockAbs)) {
           throw new Error(`bundleCommand: --add can't write a complete lockfile at ${lockTarget}: the bundle at ${target} already carries files, and there's no existing lockfile to merge into`)
         }
@@ -1989,11 +1880,9 @@ export async function bundleCommand({ cwd = process.cwd(), output, format: asked
 
   const dest = lockfileOnly ? undefined : writeOutput(cwd, target, format === 'tgz' ? await stasisTgzOf(bundle) : compressBundleText(bytes, brotliQuality))
   if (lockData) writeFile(lockAbs, lockData)
-  // The bundle's paths are relative to its root; shown relative to cwd, as `dest` is.
   const fromDir = posix.join(toPosix(relative(resolve(cwd), root)), outermostDir(files, root))
   const added = mergedFrom === undefined ? undefined : files.length - mergedFrom
   summarize(files.length, bundle.modules, fromDir, { held: held?.read ? held.label : undefined, dest, added, locked: lockData && lockTarget })
-  // A stasis file written in a package below the root roots stasis run and stasis bundle there.
   const shown = (path) => relative(resolve(cwd), path) || '.'
   for (const file of [lockfileOnly ? undefined : outAbs, lockAbs]) {
     const dir = file && dirname(file)
@@ -2003,9 +1892,6 @@ export async function bundleCommand({ cwd = process.cwd(), output, format: asked
   }
 }
 
-// A build's lockfile held to the one at `at` (shown as `label`), by default the one `lockfile` names, else its
-// project's, by its runs' lock mode: the mode given (EXODUS_STASIS_LOCK, or stasis.config.json's pin), else frozen
-// where the lockfile is there, but under --add, which adds to what is there.
 function heldOf({ bundle, lockfile: built, accounts }, root, { cwd, env, lockfile, add, host = diskHost, at, label }) {
   if (!built) return undefined
   // The lock mode and EXODUS_STASIS_LOCK_FILE of a run at `root` that writes a bundle, as a build does.
@@ -2019,9 +1905,7 @@ function heldOf({ bundle, lockfile: built, accounts }, root, { cwd, env, lockfil
   label ??= relative(resolve(cwd), at)
   const hold = (other, options) => heldToLockfile(other, at, label, lock, { host, ...options })
   const fresh = hold(built, { bundle, accounts })
-  // That `written` (its serialized `bytes`), to be written at `bundleAt`, loads beside the lockfile as `stasis run
-  // --lock=frozen --bundle=load` loads them; stasis.config.json is read without the bundle paths and format it names.
-  // Of a build of none (a Solidity one), nothing.
+  // As `stasis run --lock=frozen --bundle=load` loads it, the config read without the bundle paths and format it names.
   const loads = (written, { bytes, at: bundleAt = join(root, BUNDLE_FILE) } = {}) => {
     if (lock !== 'frozen' || fresh === undefined) return
     // Not EXODUS_STASIS_BROTLI_QUALITY's, which says how a bundle is written.
@@ -2044,9 +1928,6 @@ function heldOf({ bundle, lockfile: built, accounts }, root, { cwd, env, lockfil
   return { lock, at, label, read: fresh !== undefined, lockfile: () => fresh ?? built(), hold, loads }
 }
 
-// `built()` held to the lockfile at `lockAbs` by `mode`: in add, agreeing with it on all both record; in frozen,
-// that too, and it must be there and attest every file built; in none, it must not be there. With `repo` (a GitHub
-// build's), the repo it records, where it records one, must be that; without, one it records is no matter.
 export function heldToLockfile(built, lockAbs, label, mode, { host = diskHost, bundle, accounts = [], repo } = {}) {
   if (mode !== 'add' && mode !== 'frozen' && mode !== 'none') return undefined
   const text = readFileSyncMaybe(dirname(lockAbs), basename(lockAbs), 'utf-8', host)
@@ -2087,8 +1968,7 @@ export function heldToLockfile(built, lockAbs, label, mode, { host = diskHost, b
 const repoAttested = (recorded, repo) => Object.entries(recorded).every(([key, value]) => key === 'private' || (key === 'github' ? sameGithub(value, repo.github) : value === repo[key]))
 const repoLabel = ({ github = '?', commit = '?', directory }) => `${github}@${commit}${directory ? `/${directory}` : ''}`
 
-// --add to an artifact whose paths are relative to another root would key its records and the build's apart, never
-// held to each other; one whose root (where its packages and entries are) can't be told is added to as ever.
+// Another root's paths would key its records and the build's apart; one whose root can't be told is added to as ever.
 function refuseOtherRoot(artifact, what, root, { cwd, at }) {
   const baseDir = resolve(cwd)
   const named = [...artifact.modules].filter(([, info]) => typeof info.name === 'string')
@@ -2110,7 +1990,7 @@ export async function buildCommandBundle(options = {}) {
   return Bundle.parse(bundle.serialize())
 }
 
-// bundleCommand's build, not written; `extra` never takes in `output` and `lockfile`, where it would write.
+// `extra` never takes in `output` and `lockfile`, where it would write.
 async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, output, formatAt, lockfile, lockfileOnly = false, add = false, builds, deptree, client, ...given } = {}) {
   const options = entryOptionsOf(given)
   if (builds !== undefined) {
@@ -2118,7 +1998,6 @@ async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, ou
     const set = Object.entries(options).find(([, value]) => value !== undefined && value !== false && value !== null && !(Array.isArray(value) && value.length === 0))
     if (set) throw new TypeError(`bundleCommand: ${set[0]} can't be combined with builds (each build sets its own)`)
   }
-  // Each build's options, those given where it leaves one out.
   const plans = (builds ?? [{}]).map((build) => ({ ...entryOptionsOf({ ...options, ...build }), policy: build.policy, cwd, env }))
   // --lockfile-only asks for a lockfile as --lockfile does: only a JS bundle has one.
   const kinds = plans.map((plan) => classifyEntries('bundleCommand', { ...plan, lockfile: lockfile ?? (lockfileOnly ? LOCK_FILE : undefined) }))

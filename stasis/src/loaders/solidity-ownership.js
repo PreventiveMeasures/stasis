@@ -1,5 +1,4 @@
-// Who owns each file of a Solidity project, by where it really is. Dependencies are untrusted input: a link
-// one plants out of itself is never followed.
+// Dependencies are untrusted input: a link one plants out of itself is never followed.
 
 import { realpathSync } from 'node:fs'
 import { isAbsolute, join, parse, posix, relative, resolve, sep } from 'node:path'
@@ -14,7 +13,7 @@ import { isDir } from '../resolve-typescript.js'
 // Only Windows' separator: on POSIX a `\\` is part of a name, and must not read as a directory boundary.
 const toSlashes = (p) => (sep === '\\' ? p.replaceAll('\\', '/') : p)
 
-// On disk as the OS resolves it (realpath(3): the filesystem's own spelling, which Node's realpathSync doesn't give).
+// realpath(3) gives the filesystem's own spelling, which Node's realpathSync doesn't.
 const realpathIn = (host, p) => (host === diskHost ? realpathSync.native(p) : host.realpath(p))
 
 export function realpathOrNull(p, host = diskHost) {
@@ -32,10 +31,8 @@ export function canonicalize(p, host) {
 
 const inRoot = (rel) => !relativeEscapes(rel)
 
-// POSIX paths compared by component, as Rust compares `Path`s.
 export const isAbs = (p) => p.startsWith('/')
 export const normalComps = (p) => p.split('/').filter((c) => c !== '' && c !== '.')
-// `Path::strip_prefix`: the remaining components, or null.
 export function stripPrefix(p, base) {
   if (isAbs(p) !== isAbs(base)) return null
   const a = normalComps(p)
@@ -44,13 +41,11 @@ export function stripPrefix(p, base) {
   return a.slice(b.length).join('/')
 }
 
-// How messages name a file of the project at `root`: from the root, by its lexical or its canonical path.
 export function shownFrom(root, host = diskHost, canonicalRoot = canonicalize(root, host) ?? root) {
   return (abs) => stripPrefix(abs, root) || stripPrefix(abs, canonicalRoot) || abs
 }
 
-// As spelled inside `root` with no `..` to resolve, else by real paths. One with no real path is never normalized,
-// which could name another file: it keeps its `..`s, for solidityOwnership to refuse.
+// One with no real path keeps its `..`s, for solidityOwnership to refuse: normalized, it could name another file.
 export function projectRelative(root, abs, host = diskHost) {
   const rel = toSlashes(relative(root, abs))
   if (inRoot(rel) && !toSlashes(abs).split('/').includes('..')) return rel
@@ -61,8 +56,7 @@ export function projectRelative(root, abs, host = diskHost) {
   return shownFrom(lexicalRoot, host, realRoot === null ? lexicalRoot : toSlashes(realRoot))(toSlashes(abs))
 }
 
-// `missing` only when nothing is there at all: the OS may fail to resolve what is there (past PATH_MAX, a loop,
-// `/proc/self/fd/0` on a pipe, a dir it may not search), and a read may still get through.
+// The OS may fail to resolve what is there (past PATH_MAX, a loop, a dir it may not search), yet a read get through.
 function osRealpath(p, host) {
   try {
     return { real: realpathIn(host, p), missing: false }
@@ -71,8 +65,7 @@ function osRealpath(p, host) {
   }
 }
 
-// A BOM kept. Bytes that aren't UTF-8 throw rather than read with U+FFFD in their place: forge, solc and git
-// refuse such a file, and the text bundled or read must be the file's own.
+// Not U+FFFD: forge, solc and git refuse a file that isn't UTF-8, and the text bundled must be the file's own.
 export function decodeUtf8(bytes, label) {
   try {
     return utf8toString(bytes)
@@ -105,10 +98,9 @@ export function readGitmodules(baseDir, host = diskHost) {
 const SUBMODULE_KEYS = new Set(['path', 'url', 'branch'])
 const DROPPABLE = ['branch', 'url']
 
-// Each submodule's last `path`, `url` and `branch` read by the library alone, dropping its branch, then url,
-// until it reads; failing closed: every path given it a dependency, if unnamed.
+// Fails closed: every `path` a submodule is given is a dependency, if unnamed.
 function gitmodulesLeniently(text) {
-  const sections = new Map() // a submodule's name -> its entry of each key, every `path` given it
+  const sections = new Map()
   const notes = []
   for (const { section, subsection, header, keys } of readGitConfig(text)) {
     const variable = subsection === undefined ? section : `${section}.${subsection}`
@@ -177,17 +169,15 @@ const isGitAlpha = (char) => /^[A-Za-z]$/u.test(char)
 const isGitKeyChar = (char) => /^[\dA-Za-z-]$/u.test(char)
 const GIT_ESCAPES = { __proto__: null, t: '\t', b: '\b', n: '\n', '\\': '\\', '"': '"' }
 
-// As git's config.c reads it, refusing what git refuses and nothing more; keys before any header in a first,
-// unnamed section, a key's `text` from the key to its value's end.
+// As git's config.c reads it, refusing what git refuses and nothing more.
 function readGitConfig(text) {
   const src = text.startsWith('\uFEFF') ? text.slice(1) : text // a byte-order mark git skips
   let pos = 0
-  let last = 0 // where the character last read starts
+  let last = 0
   let line = 1
-  let at = 1 // its line
+  let at = 1
   let eof = false
-  // git's get_next_char: CRLF is a line end, a lone CR is space, and the end of the file a line end,
-  // read again at every call after.
+  // git's get_next_char: CRLF is a line end, a lone CR is space, and EOF a line end, read again at every call after.
   const next = () => {
     last = pos
     at = line
@@ -237,7 +227,7 @@ function readGitConfig(text) {
     let value = ''
     let quoted = false
     let comment = false
-    let trim = -1 // where the space at the end begins, outside quotes
+    let trim = -1
     for (;;) {
       let char = next()
       if (char === '\n') {
@@ -306,7 +296,6 @@ function readGitConfig(text) {
   }
 }
 
-// In the filesystem's own order where the host has one; none where the directory can't be read.
 export function dirEntries(dir, host) {
   try {
     return host.readdirUnsorted ? host.readdirUnsorted(dir) : host.readdir(dir)
@@ -316,11 +305,10 @@ export function dirEntries(dir, host) {
 }
 
 const NOTHING = { abs: null, escape: null }
-// A link target's separators, as the OS reads them (a `\\` is part of a name on POSIX).
+// As the OS reads them: on POSIX a `\\` is part of a name.
 const TARGET_SEPARATORS = sep === '\\' ? /[\\/]/u : /\//u
 
-// The dependencies are every `node_modules/<pkg>`, each entry of `dirs` and the `packages`. An `escape` is a link
-// a dependency planted out of itself, one from outside back in, or one the walk can't vouch for.
+// An `escape`: a link a dependency planted out of itself, one from outside back in, or one the walk can't vouch for.
 export function solidityOwnership(baseDir, { dirs = [], packages = [], host = diskHost } = {}) {
   const realBase = realpathIn(host, baseDir)
   const realOf = (p) => realpathOrNull(p, host)
@@ -331,7 +319,6 @@ export function solidityOwnership(baseDir, { dirs = [], packages = [], host = di
   const under = (rel, dir) => rel === dir || rel.startsWith(`${dir}/`)
   const clean = (d) => posix.normalize(toSlashes(d)).replace(/\/+$/u, '')
 
-  // Dirs whose entries are dependencies, and dependency dirs themselves, each by its real path too.
   const holders = new Set()
   const roots = new Set()
   const addReal = (set, rel) => {
@@ -344,7 +331,7 @@ export function solidityOwnership(baseDir, { dirs = [], packages = [], host = di
     return real === null ? null : toRel(real)
   }
   for (const d of dirs.map(projectDir).filter((rel) => rel !== null && inside(rel))) {
-    if (posix.basename(d) === 'node_modules') continue // a package's own rule, below
+    if (posix.basename(d) === 'node_modules') continue
     holders.add(d)
     addReal(holders, d)
     for (const e of dirEntries(join(baseDir, d), host)) if (e.isSymbolicLink() && isDir(join(baseDir, d, e.name), host)) addReal(roots, `${d}/${e.name}`)
@@ -371,8 +358,7 @@ export function solidityOwnership(baseDir, { dirs = [], packages = [], host = di
     return best
   }
 
-  // As realpath resolves `parts`, checking each symlink crossed. A link's dir and target take the filesystem's
-  // spelling (a case-insensitive one finds `lib` for `LIB`) before their owners are judged.
+  // A link's dir and target take the filesystem's spelling (`lib` for `LIB`) before their owners are judged.
   const walk = (start, parts, depth) => {
     let cur = start
     for (const part of parts) {
@@ -418,8 +404,7 @@ export function solidityOwnership(baseDir, { dirs = [], packages = [], host = di
     const path = rel === '' ? realBase : `${realBase}${sep}${rel}`
     let { abs, escape } = walk(realBase, rel.split('/'), 0)
     if (escape === null) {
-      // The OS's answer is the one a read gets: the walk must agree with it, or the path is refused, as it is
-      // when the OS can't resolve it at all.
+      // The OS's answer is the one a read gets: a walk that disagrees is refused, as is a path it can't resolve.
       const { real: os, missing } = osRealpath(path, host)
       const walked = abs === null ? null : abs === path ? os : realOf(abs)
       if (walked !== os || (os === null && !missing)) escape = { link: rel, root: null, why: 'unresolved' }

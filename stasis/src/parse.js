@@ -11,8 +11,6 @@ import { pack, unpack } from '@preventive/archive/tar.js'
 // As upstream's tree verification bounds a tarball.
 export const MAX_TAR_BYTES = 2 ** 30
 
-// A stasis artifact by its leading byte: a lockfile's JSON starts with `{`, a bundle is brotli; a .stasis.tgz by its
-// name (readStasisTgz's). A Lockfile or Bundle in place of the path is taken as it is.
 export function parseFileWithKind(file) {
   if (file instanceof Lockfile) return { kind: 'lockfile', artifact: file }
   if (file instanceof Bundle) return { kind: 'bundle', artifact: file }
@@ -50,16 +48,14 @@ export function parseFile(file) {
   return parseFileWithKind(file).artifact
 }
 
-// Its every member, nothing past the last but zeros, which gzip(1) and tar take for padding: zlib takes a zero after a
-// member for the end of the input, whatever follows it.
+// gzip(1) and tar take trailing zeros for padding, but zlib takes a zero after a member for the end, whatever follows.
 function gunzipStrict(bytes) {
   const { buffer, engine } = gunzipSync(bytes, { info: true, maxOutputLength: MAX_TAR_BYTES })
   if (!bytes.subarray(engine.bytesWritten).every((byte) => byte === 0)) throw new Error('bytes past its gzip stream')
   return buffer
 }
 
-// The bundle of a .stasis.tgz's bytes (`file`, for errors): Bundle.fromTar's, of its tar gunzipped (gunzipStrict)
-// and unpacked with @preventive/archive, which refuses any byte past its end but zeros.
+// @preventive/archive's unpack refuses any byte past the tar's end but zeros.
 export function readStasisTgz(bytes, file) {
   try {
     return { kind: 'bundle', artifact: Bundle.fromTar(unpack(gunzipStrict(bytes)), { integrityOf: sha512integrity }) }
@@ -68,5 +64,4 @@ export function readStasisTgz(bytes, file) {
   }
 }
 
-// A .stasis.tgz of `bundle`: Bundle#toTar's tar, packed with @preventive/archive and gzipped.
 export const writeStasisTgz = (bundle) => gzipSync(pack(bundle.toTar({ integrityOf: sha512integrity })))

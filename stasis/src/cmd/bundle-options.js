@@ -41,24 +41,22 @@ export const BUNDLE_FLAGS = {
   deptree: { type: 'boolean' },
 }
 
-// The flags of the bundle as a whole; every other one is an entry's, which stasis.config.json's `entries` sets.
 const OUTPUT_FLAGS = new Set(['output', 'format', 'lockfile', 'lockfile-only', 'brotli-quality', 'add', 'deptree'])
 const LIST_FLAGS = new Set(['conditions', 'mainFields', 'platforms', 'resources', 'cargo-features'])
 // Given once per value, which a comma doesn't separate (a define's JSON value may hold one).
 const REPEATED_FLAGS = new Set(['define'])
-// The entry flags that run a program -> what they run. Set in stasis.config.json, they take effect only with
-// the same flag (and value) given too, as consent: the config can't make a bare `stasis bundle` run anything.
+// Set in stasis.config.json, these take effect only with the same flag (and value) given too, as consent: the config
+// can't make a bare `stasis bundle` run anything.
 const CONSENT_FLAGS = new Map([
   ['babel', "the project's Babel config"],
   ['metro-resolver', "the project's metro-resolver"],
   ['cargo', "cargo, and what the project's .cargo/config.toml names"],
   ['cargo-target', 'rustc'],
 ])
-// Each entry flag's option, as buildBundle takes it.
 export const OPTION_FLAGS = {
   mappingFile: 'mapping', manifests: 'manifests', scope: 'scope', conditions: 'conditions', mainFields: 'mainFields', metro: 'metro', metroResolver: 'metro-resolver', babel: 'babel', babelAliases: 'babel-aliases', platforms: 'platforms', jsx: 'jsx', flow: 'flow', typescript: 'typescript', tsconfig: 'tsconfig', resources: 'resources', define: 'define', packageJSON: 'package-json', cargo: 'cargo', cargoFeatures: 'cargo-features', cargoNoDefaultFeatures: 'cargo-no-default-features', cargoAllFeatures: 'cargo-all-features', cargoTarget: 'cargo-target', cargoManifests: 'cargo-manifests',
 }
-// The entry flags (and --lockfile) one language's bundles alone take, by its entriesLanguage key, bundle.js's KINDS'.
+// By entriesLanguage key, bundle.js's KINDS'.
 export const LANGUAGE_FLAGS = [
   ['sol', '.sol', ['mapping', 'manifests']],
   ['rust', 'Rust', ['cargo', 'cargo-features', 'cargo-no-default-features', 'cargo-all-features', 'cargo-target', 'cargo-manifests']],
@@ -68,8 +66,7 @@ const flagText = (name, value) => (value === true ? `--${name}` : `--${name}=${v
 const isStrings = (value) => typeof value === 'string' || (Array.isArray(value) && value.every((v) => typeof v === 'string'))
 export const nonEmpty = (list) => Array.isArray(list) && list.length > 0
 
-// Refuses what of buildBundle's `options` the others rule out, `prefix` its message's; `partial`: a stasis.config.json
-// entry may yet complete them, so what one needs of another is left to the build.
+// `partial`: a stasis.config.json entry may yet complete them, so what one needs of another is left to the build.
 export function checkCombinations(prefix, { metro, conditions, mainFields, platforms, metroResolver, babel, babelAliases, typescript, tsconfig }, partial = false) {
   const refusal = [
     [tsconfig !== undefined && !typescript && !partial, '--tsconfig is only valid with --typescript'],
@@ -98,7 +95,6 @@ function entryKey(cwd, entry) {
   return relativeEscapes(rel) ? null : toPosix(rel) || '.'
 }
 
-// The readConfigEntries records of `entries`, and the first `config` names: it may name all of them or none, not some.
 function namedIn(cwd, entries, config, prefix = '') {
   const named = entries.map((entry) => config?.get(entryKey(cwd, entry)))
   const first = entries.find((_, i) => named[i] !== undefined)
@@ -120,7 +116,6 @@ function prefixed(prefix, fn) {
 // A stylesheet is an entry of a JS bundle, whose graph reaches stylesheets.
 const isJsEntry = (entry) => JS_EXTENSIONS.values().some((ext) => entry.endsWith(ext)) || stylesheetFormat(entry) !== undefined
 
-// Which language `entries` all are in, by KINDS key, or `jsAndSol` for JS and Solidity entries together, each built apart.
 function entriesLanguage(entries, cwd, host = diskHost) {
   // Beside JS entries, a directory one is of the Solidity ones.
   const dirError = directoryEntryError(entries.filter((f) => !isJsEntry(f)), cwd, host)
@@ -138,7 +133,6 @@ function entriesLanguage(entries, cwd, host = diskHost) {
   throw new Error('bundle entries must all be .sol, all be .php, all be .js/.cjs/.mjs/.ts/.cts/.mts/.jsx/.tsx/.css, all be .sh/.bash, all be .rs, or all be .teal, or be .js/.cjs/.mjs/.ts/.cts/.mts/.jsx/.tsx/.css and .sol together')
 }
 
-// The entry flags of `values` as buildBundle's options, each checked: first that `lang`'s bundles take it.
 function buildOptions(values, lang) {
   const options = Object.fromEntries(Object.entries(OPTION_FLAGS).map(([key, flag]) => [key, BUNDLE_FLAGS[flag].type === 'boolean' ? Boolean(values[flag]) : values[flag]]))
   const { metro, scope } = options
@@ -192,8 +186,7 @@ function outputOptions(values, { js, sol, jsAndSol }) {
   return { output: values.output, format: values.format, lockfile: values.lockfile, lockfileOnly, brotliQuality, add, deptree }
 }
 
-// An entry's options in stasis.config.json's `entries` as parseArgs would give the flags they alias: `true`
-// for a boolean set (`false` is no flag), a list flag's array as one string, a REPEATED_FLAGS one's as given.
+// As parseArgs would give the flags they alias: `false` is no flag, a list flag's array is one string.
 function entryFlags(what, options) {
   if (!isPlainObject(options)) throw new Error(`${what} must be an object of stasis bundle options`)
   const values = {}
@@ -216,8 +209,7 @@ function entryFlags(what, options) {
   return values
 }
 
-// A config's own `define`, every JS entry's: the --define flags it gives them, or undefined where it sets none. An
-// entry setting its own beside it is refused, which of the two it builds with being no guess to make.
+// An entry setting its own beside it is refused, which of the two it builds with being no guess to make.
 function configDefine(config) {
   const define = config?.define
   if (define === undefined) return undefined
@@ -233,13 +225,10 @@ function configDefine(config) {
   return flags
 }
 
-// The `define` of the stasis.config.json in `cwd`, as the --define flags it gives every JS entry, or undefined.
 export const readConfigDefine = (cwd = process.cwd(), host = diskHost) => configDefine(readConfigFile(undefined, cwd, host))
 
-// The entryKeys a key of `entries` names: its own, or those it matches as a glob pattern, as `extra`'s glob (Node's,
-// whose `*` skips dotfiles) finds them, none in a node_modules: a build laying its tree out from the lockfile globs
-// before any is there. Matching nothing, it stands for itself, as a shell's. Null where it, or a match, is out of
-// `cwd`, which a brace list may yet build a `..` to climb out of (`..{,a}/b.js`).
+// Node's glob `*` skips dotfiles. None in a node_modules: a build laying its tree out from the lockfile globs before
+// any is there. A brace list may yet climb out of `cwd` (`..{,a}/b.js`).
 function keysNamed(what, cwd, entry, host) {
   const key = isAbsolute(entry) ? null : entryKey(cwd, entry)
   if (key === null) return null
@@ -251,8 +240,6 @@ function keysNamed(what, cwd, entry, host) {
   return matches.length > 0 ? matches : [key]
 }
 
-// The `entries` of the stasis.config.json in `cwd`, by entryKey; an entry's own Policy is held beside the config's.
-// A glob pattern's matches are each an entry of its options. A JS entry takes the config's own `define` as its own.
 export function readConfigEntries(cwd = process.cwd(), host = diskHost) {
   const config = readConfigFile(undefined, cwd, host)
   const define = configDefine(config)
@@ -275,12 +262,8 @@ export function readConfigEntries(cwd = process.cwd(), host = diskHost) {
   return named
 }
 
-// The entries `config` names, to bundle with none given: each as written, a pattern's as the paths it stands for.
 export const configEntries = (config) => [...(config ?? [])].map(([key, { entry }]) => (isGlobPattern(entry) ? key : entry))
 
-// Where `config` names every entry, each is built with its options there, the flags given only the bundle's own
-// and the consent its CONSENT_FLAGS need; where it names none, all are built with the flags. Either way, JS entries
-// take the `define` of the stasis.config.json in `cwd`, which no --define may be given beside.
 export function bundlePlan({ cwd = process.cwd(), entries, values, config = null }) {
   const lang = entriesLanguage(entries, cwd)
   const output = outputOptions(values, lang)
@@ -318,14 +301,11 @@ export function bundlePlan({ cwd = process.cwd(), entries, values, config = null
   })) }
 }
 
-// `entry`'s language, and the options of `named`, its readConfigEntries record; `what` prefixes errors.
 function entryBuild(what, entry, named, cwd, host = diskHost) {
   const language = prefixed(what, () => entriesLanguage([entry], cwd, host))
   return { entry, named, language, options: prefixed(what, () => buildOptions(named.values, language)) }
 }
 
-// The entryBuilds of the same language, options and Policy as one build, of the first one's Policy labelled with the
-// keys naming them, a pattern's once.
 function grouped(prefix, built) {
   const groups = Map.groupBy(built, ({ language, options, named }) => JSON.stringify([language, options, named.policy?.key]))
   return [...groups.values()].map((group) => {
@@ -337,11 +317,9 @@ function grouped(prefix, built) {
   })
 }
 
-// Those whose values are a set, in whatever order given.
 const SET_OPTIONS = new Set(['conditions', 'platforms', 'resources', 'cargoFeatures'])
 const DEFAULT_OPTIONS = buildOptions({}, {})
-// An option's value as compared: a set's sorted (each of `resources` as parseResourcesOption takes it), defines
-// by name, 'null' for no value or no define.
+// Each of `resources` as parseResourcesOption takes it.
 const comparable = (key, value) => {
   if (value === undefined || value === null || (key === 'define' && isPlainObject(value) && Object.keys(value).length === 0)) return 'null'
   if (key === 'resources' && Array.isArray(value)) value = value.map((v) => (typeof v === 'string' ? v.toLowerCase().replace(/^\./u, '') : v))
@@ -353,8 +331,6 @@ const optionText = (key, value) => (key === 'define'
   ? Object.entries(value).map(([name, v]) => `--define=${name}=${JSON.stringify(v)}`).join(' ')
   : flagText(OPTION_FLAGS[key], Array.isArray(value) ? value.join(',') : value))
 
-// The `define` of the stasis.config.json in `cwd`, parsed, for a bundle of a project it runs nothing of: a define
-// given (off its default) must be the same.
 function configuredDefine(name, { cwd, host, options }) {
   const flags = prefixed(`${name}: `, () => readConfigDefine(cwd, host))
   if (flags === undefined) return undefined
@@ -366,16 +342,13 @@ function configuredDefine(name, { cwd, host, options }) {
   return define
 }
 
-// `options`, of a build of entries the config's `entries` doesn't name, for a bundle of a project it runs nothing of
-// (vfs-bundle's): with the config's `define` where they are JS, as configuredBuilds gives the entries it names.
+// For vfs-bundle's builds of entries the config doesn't name, as configuredBuilds gives the entries it names.
 export function withConfigDefine(name, options, { cwd, host = diskHost }) {
   const define = configuredDefine(name, { cwd, host, options })
   return define === undefined || !Array.isArray(options.entries) || !options.entries.every(isJsEntry) ? options : { ...options, define }
 }
 
-// The builds of `entries` (by default, all it names) the config names, for a bundle of a project it runs nothing
-// of (vfs-bundle's), or null where it names none. Each option given off its default must be what each entry sets,
-// and none may run a program, checked after each entry's own.
+// For vfs-bundle's bundle of a project it runs nothing of; null where the config names none of `entries`.
 export function configuredBuilds(name, { cwd, host = diskHost, entries, options = {} }) {
   const config = prefixed(`${name}: `, () => readConfigEntries(cwd, host))
   if (config === null || (entries !== undefined && !Array.isArray(entries))) return null

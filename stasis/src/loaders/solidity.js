@@ -9,7 +9,6 @@ import { isDir, isFile } from '../resolve-typescript.js'
 import { ancestors, applyToDir, collectFromDisk, isDotRelative } from './paths.js'
 import { decodeUtf8, realpathOrNull, solidityOwnership } from './solidity-ownership.js'
 
-// By char code: identifier start [A-Za-z_$], identifier part [\w$], digit, and a number literal's [\w.].
 const isIdentStart = (c) => (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 95 || c === 36
 const isDigit = (c) => c >= 48 && c <= 57
 const isIdentPart = (c) => isIdentStart(c) || isDigit(c)
@@ -18,11 +17,10 @@ const STRING_ESCAPES = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', 0
 
 const utf8 = (s) => [...Buffer.from(s, 'utf8')]
 
-// `value` null where unterminated on its line, as solc rejects it. A literal is bytes, as in solc: `\xNN` one
-// byte, `\uNNNN` and plain text their UTF-8, and the path those bytes read as UTF-8.
+// Bytes, as in solc: `\xNN` one byte, `\uNNNN` its UTF-8; null where unterminated on its line, as solc rejects it.
 function readStringLiteral(text, i) {
   const quote = text.charCodeAt(i)
-  let bytes = null // set at the first escape; until then the literal is a plain slice
+  let bytes = null
   let start = i + 1
   let j = start
   while (j < text.length) {
@@ -47,7 +45,7 @@ function readStringLiteral(text, i) {
       bytes.push(...utf8(String.fromCodePoint(Number.parseInt(text.slice(j + 2, j + 6), 16))))
       j += 6
     } else if (next === '\r' && text[j + 2] === '\n') {
-      j += 3 // line continuation
+      j += 3
     } else if (next === '\n' || next === '\r') {
       j += 2
     } else if (next === undefined) {
@@ -70,14 +68,14 @@ export function extractSolImports(content) {
   while (i < n) {
     const c = content.charCodeAt(i)
     const next = content.charCodeAt(i + 1)
-    if (c === 47 && next === 47) { // `//`, to the end of the line (`\n` or `\r`, as solc ends it)
+    if (c === 47 && next === 47) { // `\n` or `\r` ends it, as in solc
       let eol = i + 2
       while (eol < n && content.charCodeAt(eol) !== 10 && content.charCodeAt(eol) !== 13) eol++
       i = eol
-    } else if (c === 47 && next === 42) { // `/*`
+    } else if (c === 47 && next === 42) {
       const close = content.indexOf('*/', i + 2)
       i = close === -1 ? n : close + 2
-    } else if (c === 34 || c === 39) { // `"` or `'`
+    } else if (c === 34 || c === 39) {
       const { value, end } = readStringLiteral(content, i)
       // An unterminated literal ends the import too (solc rejects the file).
       if (inImport && value !== null) specs.push(value)
@@ -89,20 +87,18 @@ export function extractSolImports(content) {
       if (j - i === 6 && content.startsWith('import', i)) inImport = true
       i = j
     } else if (isDigit(c)) {
-      // A number literal (`0x1f`, `1e18`, `1_000`): its letters aren't identifiers.
       let j = i + 1
       while (j < n && isNumberPart(content.charCodeAt(j))) j++
       i = j
     } else {
-      if (c === 59) inImport = false // `;`
+      if (c === 59) inImport = false
       i++
     }
   }
   return specs
 }
 
-// As solc remaps: of those whose context and prefix match, the longest context wins, then the longest prefix,
-// then the one listed last; its target replaces the prefix verbatim (`//` collapsed).
+// As solc remaps: longest context, then longest prefix, then the last listed; the target replaces the prefix verbatim.
 export function applyRemappings(name, fromFile, remappings) {
   let best = null
   for (const r of remappings) {
@@ -125,8 +121,7 @@ function projectFile(baseDir, spec, host) {
 // No `.`/`..`/empty segment: a bare spec can't wander out of the directory it's looked up in.
 const isPlainSpec = (spec) => spec.split('/').every((p) => p !== '' && p !== '.' && p !== '..')
 
-// Forge's absolute import inside a library (`src/B.sol` from `lib/dep/src/A.sol`), as foundry-compilers'
-// `resolve_absolute_library` finds it, forge passing the match to solc as an include path.
+// foundry-compilers' `resolve_absolute_library`: forge passes the match to solc as an include path.
 function libraryFile(baseDir, spec, fromFile, libs, host) {
   const lib = libs.map((l) => posix.normalize(toPosix(l)).replace(/\/$/u, '')).find((l) => fromFile.startsWith(`${l}/`))
   if (!lib) return null
@@ -152,8 +147,7 @@ function nodeModulesFile(baseDir, spec, fromFile, host) {
 // `{ reason: null }` for an import naming no file.
 function resolveImport(specifier, fromFile, { remappings = [], baseDir, libs = [], ownership, host = diskHost } = {}) {
   const relativeImport = isDotRelative(specifier)
-  // solc clamps a relative import climbing above the root there, but one reaching out of the project is
-  // refused, not redirected.
+  // solc clamps an import climbing above the root; one reaching out of the project is refused, not redirected.
   const name = relativeImport ? applyToDir(fromFile, specifier.split('/')) : specifier
   if (name === null) return { reason: 'it climbs above the project root' }
   let path = applyRemappings(name, fromFile, remappings)
@@ -174,10 +168,8 @@ function resolveImport(specifier, fromFile, { remappings = [], baseDir, libs = [
   return { path }
 }
 
-// Relative, remapped, then in the importer's library, the project, node_modules; null too where refused.
 export const resolveSolImport = (specifier, fromFile, options = {}) => resolveImport(specifier, fromFile, options).path ?? null
 
-// Each import, resolved (within `within`) or warned of; one naming no file but a `verbatim` key is that key.
 function importsOf(content, from, options, verbatim, within = null) {
   return extractSolImports(content).map((spec) => {
     const { path, reason } = resolveImport(spec, from, options)
@@ -212,11 +204,9 @@ export function collectSolidityFilesFromDisk(baseDir, entries, remappings, { lib
   return collectFromDisk(baseDir, entries, files, (relPath, content) => importsOf(content, relPath, options, knownEntries).map(({ path }) => path).filter(Boolean))
 }
 
-// Symlinks followed as forge's walkdir (`follow_links`) collects a source dir: a linked directory whose real
-// path is on the current walk is a loop and skipped; two links to one directory are two directories.
+// As forge's walkdir (`follow_links`): a link back onto the current walk is a loop; two links to one dir are two dirs.
 function solidityFilesUnder(baseDir, dir, host) {
   const out = []
-  // One may repeat: a real directory reached again through a link is walked, as walkdir does, checked only at links.
   const stack = []
   const walk = (rel, real) => {
     stack.push(real)

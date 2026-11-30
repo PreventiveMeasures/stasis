@@ -1,14 +1,9 @@
 import { satisfies, valid } from '@preventive/upstream/semver.js'
 
-// Files that are no evidence of a package's real code: one shipped only as these is not audited. Each `range` is
-// VERIFIED, widened only after re-checking `file`; `integrity` is the sha512 of each copy of it there, as a lockfile has it.
+// Each `range` is VERIFIED: widen it only after re-checking `file` and the `integrity` of each copy of it.
 export const CORRECTIONS = Object.freeze([
   {
-    // ws's browser build is a noop stub -- `module.exports = function () { throw
-    // new Error('ws does not work in the browser...') }` -- with none of the
-    // WebSocket implementation in it. browser.js ships from 6.0.0 on; every copy
-    // through 8.22.0 (latest at the time of writing) is one of these two, which
-    // differ only in a space; re-check browser.js before widening.
+    // A throwing stub, none of ws's WebSocket code; every copy through 8.22.0 is one of these two.
     ecosystem: 'npm',
     name: 'ws',
     file: 'browser.js',
@@ -19,11 +14,7 @@ export const CORRECTIONS = Object.freeze([
     ],
   },
   {
-    // node-fetch's browser build re-exports the environment's native fetch
-    // (`module.exports = globalObject.fetch`, plus Headers/Request/Response) --
-    // none of the node-fetch implementation, where its advisories live, is in it.
-    // browser.js ships only from 2.0.0 through 2.7.0 (3.x dropped it); every copy
-    // in the range is one of these, which differ in how they find the global.
+    // Re-exports the native fetch, none of node-fetch's code; browser.js ships only from 2.0.0 through 2.7.0.
     ecosystem: 'npm',
     name: 'node-fetch',
     file: 'browser.js',
@@ -40,8 +31,7 @@ export const CORRECTIONS = Object.freeze([
   },
 ].map((correction) => Object.freeze({ ...correction, integrity: Object.freeze(correction.integrity) })))
 
-// A manifest is never code, though the graph records resolver reads of `package.json` (react-native scans its siblings'
-// for Haste), nor are those other ecosystems' bundles carry (--cargo-manifests, --manifests): their names, by ecosystem.
+// Never code, though the graph records resolver reads of `package.json` (react-native scans its siblings' for Haste).
 const MANIFESTS = Object.fromEntries([
   [['npm', 'npm:directory'], ['package.json']],
   [['cargo', 'cargo-git', 'cargo-unknown'], ['Cargo.toml', 'Cargo.lock', '.cargo-checksum.json']],

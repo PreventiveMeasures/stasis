@@ -23,7 +23,6 @@ function readBundle(bundleAbs) {
     assert(engine.bytesWritten === raw.length, 'trailing bytes after the brotli stream')
     const { version, config, sources, modules = {}, formats = {}, executable = [] } = JSON.parse(buffer.toString('utf8'))
     assert(version === 1, `unsupported bundle version ${version}`)
-    // A node_modules-scope bundle carries dependencies alone.
     assert(config?.scope === 'full' ? isObject(sources) : config?.scope === 'node_modules' && sources === undefined, 'scope must be full, with sources, or node_modules, without')
     assert(isObject(modules) && Object.keys(modules).every((dir) => dir.split('/').includes('node_modules')), 'modules must be node_modules buckets')
     assert(isObject(formats) && Object.values(formats).every((format) => typeof format === 'string'), 'formats must map paths to strings')
@@ -95,8 +94,7 @@ function extract(bundleFile, output = '.') {
       mkdirSync(dirname(abs), { recursive: true })
       writeFileSync(abs, bytes, { flag: 'wx' }) // fails if created since the check
     }
-    // Only the execute bit is attested: set where readable (owner's at least) or dropped, clearing
-    // setuid/setgid/sticky. Never through a symlink.
+    // Only the execute bit is attested (set where readable, else dropped), clearing setuid/setgid/sticky; no symlinks.
     const stats = lstatSync(abs)
     if (process.platform === 'win32' || stats.isSymbolicLink()) continue
     const rwx = stats.mode & 0o777

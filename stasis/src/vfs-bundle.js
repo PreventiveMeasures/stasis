@@ -13,7 +13,6 @@ export { bundleFileBytes } from './cmd/output.js'
 export { setCacheDir } from '@preventive/deptree/pnpm.js'
 export { Vfs } from '@preventive/vfs'
 
-// Reading `vfs` as it is at each call.
 export function createVfsHost(vfs) {
   checkVfs('createVfsHost', vfs)
   return vfsHost(vfs, { cache: false })

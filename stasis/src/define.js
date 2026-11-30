@@ -1,7 +1,6 @@
 import { isPlainObject, memoized } from '@exodus/stasis-core/util'
 
-// --define: globals' values (`__DEV__`, `process.env.NODE_ENV`) the scan takes as constants, leaving out the imports in
-// branches they keep from running. No test folds that Metro wouldn't fold, so a --metro bundle lacks no file Metro holds.
+// No test folds that Metro wouldn't fold, so a --metro bundle lacks no file Metro holds.
 
 // What Metro's release build (`dev: false`) inlines and its prelude gives the globals: --metro's default defines.
 export const METRO_RELEASE_DEFINE = Object.freeze({ __DEV__: false, 'process.env.NODE_ENV': 'production' })
@@ -22,7 +21,7 @@ export function parseDefine(name, define) {
   return new Map(Object.entries(define))
 }
 
-// `--define=KEY=VALUE` texts -> parseDefine's object. VALUE is JSON, as esbuild's --define takes it.
+// VALUE is JSON, as esbuild's --define takes it.
 export function parseDefineFlags(name, texts) {
   if (texts.length === 0) throw usageError(name, '--define must give at least one KEY=VALUE')
   const define = {}
@@ -46,7 +45,6 @@ const UNKNOWN = Symbol('unknown')
 export const WRAPPERS = new Set(['ParenthesizedExpression', 'TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'TSTypeAssertion'])
 const EQUALITY = new Set(['===', '!==', '==', '!='])
 const SKIP_KEYS = new Set(['type', 'loc', 'range', 'start', 'end', 'typeAnnotation', 'returnType', 'typeParameters', 'typeArguments'])
-// The child a node of each type binds or writes; functions, `delete` and for-in/of are ownPaths' own.
 const BINDS = {
   __proto__: null,
   VariableDeclarator: 'id', ClassDeclaration: 'id', ClassExpression: 'id',
@@ -56,9 +54,7 @@ const BINDS = {
 }
 const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
 
-// The dotted path `node` names from its root identifier. Read, plain property accesses alone, as Metro inlines them:
-// not `process.env['NODE_ENV']` or `process.env?.NODE_ENV`. `written`, as far as it is static (`process.env[name]`
-// writes `process.env`).
+// Read, plain property accesses alone, as Metro inlines them: not `process.env['NODE_ENV']` or `process.env?.NODE_ENV`.
 function memberPath(node, written = false) {
   const parts = []
   while (WRAPPERS.has(node.type) || node.type === 'MemberExpression') {
@@ -80,9 +76,8 @@ function memberPath(node, written = false) {
   return parts.join('.')
 }
 
-// A declaration of `process` or an assignment to `process.env.NODE_ENV` makes it the file's own, not the define's:
-// each path the file binds or writes, by how many times. What is only declared for the type checker
-// (`declare const __DEV__: boolean`) binds nothing.
+// A declaration of `process` or an assignment to `process.env.NODE_ENV` makes it the file's own, not the define's.
+// What is only declared for the type checker (`declare const __DEV__: boolean`) binds nothing.
 function ownPaths(program) {
   const paths = new Map()
   const target = (node) => {
@@ -93,7 +88,6 @@ function ownPaths(program) {
     else if (node.type === 'RestElement') target(node.argument)
     else if (node.type === 'TSParameterProperty') target(node.parameter)
     else {
-      // An identifier, or a member (through any wrapper) as far as it is static; nothing else names a path.
       const path = memberPath(node, true)
       if (path !== null) paths.set(path, (paths.get(path) ?? 0) + 1)
     }
@@ -122,8 +116,6 @@ function owned(own, key) {
   return false
 }
 
-// Each `const` of the module's scope (exported or not) by its name, where that declaration is the one binding of the
-// name in the file and nothing writes it: what the name reads anywhere in the file.
 function moduleConstants(program, own) {
   const constants = new Map()
   for (const statement of program.body) {
@@ -136,10 +128,8 @@ function moduleConstants(program, own) {
   return constants
 }
 
-// For a branch whose test folds, the children to walk: the test and the side that runs. null where no define applies
-// to the file (each one given is the file's own). `constants`: a name read after the module's `const` that is its one
-// binding (moduleConstants) folds as that const's value does. The scan leaves it off, folding only what it is sure
-// Metro folds; it is for a file read, not bundled (a next.config.*).
+// Null where no define applies. `constants` is only for a file read, not bundled (a next.config.*): the scan folds only
+// what it is sure Metro folds.
 export function branchFolder(defines, program, { constants = false } = {}) {
   if (defines.size === 0 && !constants) return null
   const own = ownPaths(program)
@@ -197,8 +187,7 @@ export function branchFolder(defines, program, { constants = false } = {}) {
     }
   }
 
-  // A `typeof` only beside a string other than 'symbol' and 'object', the one Babel's typeof-symbol transform leaves
-  // as it is (it makes any other a call).
+  // `typeof` only beside a string but 'symbol' or 'object': Babel's typeof-symbol transform makes any other a call.
   const operand = (node, other) => {
     while (WRAPPERS.has(node.type)) node = node.expression
     if (node.type !== 'UnaryExpression' || node.operator !== 'typeof') return fold(node)

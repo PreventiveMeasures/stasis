@@ -25,7 +25,7 @@ export const nearest = (cwd, holds) => ancestors(cwd).find(holds) ?? null
 
 export const holding = (host, ...names) => (dir) => names.some((name) => isFile(join(dir, name), host))
 
-// Of a dir holding a package.json: an unreadable one is a package all the same; a nameless one is a `type` marker.
+// An unreadable package.json is a package all the same; a nameless one is a `type` marker.
 function holdsPackage(host, dir) {
   const json = readJson(join(dir, 'package.json'), host)
   return json === null || json.name !== undefined
@@ -40,7 +40,6 @@ function outsider(host, root, cwd, projects) {
   return null
 }
 
-// deptree's refusals name no file for yarn.lock and soldeer.lock.
 const naming = (file, promise) => promise.catch((cause) => {
   if (!(cause instanceof LockfileError || cause instanceof TomlError)) throw cause
   throw new Error(`${file}: ${cause.message}`, { cause })
@@ -66,7 +65,7 @@ export function projectView(host, root) {
   }
 }
 
-// detect-libc's familySync by the report alone, 'unknown' (pnpm installs all) where it can't tell; no reverse DNS to stall.
+// As detect-libc's familySync, by the report alone: no reverse DNS to stall. 'unknown': pnpm installs all.
 function reportedLibc() {
   if (process.platform !== 'linux' || !process.report) return 'unknown'
   const { excludeNetwork } = process.report
@@ -82,8 +81,7 @@ function reportedLibc() {
 }
 const currentLibc = memoized(reportedLibc)
 
-// No Node: a tree laid out to be read, not run, is for none, which takes every engines.node. A libc is detected only
-// for this machine's os; for another, unless given, pnpm matches none ('unknown').
+// No Node: a tree laid out to be read, not run, takes every engines.node. With 'unknown', pnpm matches no libc.
 const target = ({ os = process.platform, cpu = process.arch, libc = os === process.platform ? currentLibc() : 'unknown' }) => ({ os, cpu, libc })
 
 export function checkNonEmpty(name, fields) {
@@ -92,7 +90,6 @@ export function checkNonEmpty(name, fields) {
   }
 }
 
-// The target a tree is laid out for, and the store it is cached in.
 export function checkTree(name, { os, cpu, libc, cache }) {
   checkNonEmpty(name, { os, cpu })
   if (libc !== undefined && !['glibc', 'musl', 'unknown'].includes(libc)) throw new TypeError(`${name}: libc must be one of 'glibc', 'musl', 'unknown'`)
@@ -111,7 +108,7 @@ function yarn1Root(host, cwd) {
   return nearest(cwd, holding(host, 'yarn.lock'))
 }
 
-// As npm finds its local prefix: the first directory above `dir` whose workspaces (npm's glob on `os`) take it.
+// As npm finds its local prefix.
 function npmWorkspaceRoot(host, dir, os) {
   return dir === '/' ? null : nearest(dirname(dir), (above) => {
     const declared = readJson(join(above, 'package.json'), host)?.workspaces
@@ -122,8 +119,7 @@ function npmWorkspaceRoot(host, dir, os) {
   })
 }
 
-// npm installs the package cwd is in from npmWorkspaceRoot's, whatever package-lock.json is nearer; any other from the
-// nearest package-lock.json beside a package.json. A nameless package.json is a package where a workspace root takes it.
+// npm installs a workspace from its root, whatever lockfile is nearer; there a nameless package.json is a package.
 function npmRoot(host, cwd, os) {
   for (const dir of ancestors(cwd)) {
     if (!isFile(join(dir, 'package.json'), host)) continue
@@ -233,7 +229,6 @@ export const lazyTaken = (project, packageManager, cwd) => PACKAGE_MANAGERS[pack
 
 export const lockfileOf = (packageManager) => PACKAGE_MANAGERS[packageManager].lockfile
 
-// The root is cwd or above it, so none is without a lockfile there.
 function rootOf(host, pm, cwd, os) {
   if (nearest(cwd, holding(host, pm.lockfile)) === null) return null
   const found = pm.root(host, cwd, os)
@@ -292,7 +287,6 @@ export function checkVfs(name, vfs) {
   if (missing) throw new TypeError(`${name}: vfs must be a @preventive/vfs Vfs holding the project`)
 }
 
-// What layOutTrees checks of a tree before any is fetched, and its `build`.
 function planTree({ project, packageManager, cwd, packageManagerVersion, os, cpu, libc, lazy = false, refuseInstalled, path, client, cache, installDevDependencies = true }) {
   const pm = PACKAGE_MANAGERS[packageManager]
   const found = pm.root(project, cwd, os)
@@ -380,7 +374,6 @@ export async function layOutTrees(options) {
   for (const plan of plans) {
     const dirs = [...plan.projects].map((dir) => join(plan.root, dir, plan.pm.installs))
     for (const at of dirs) {
-      // As [the one claimed, the outer of the two]: the first claimed below it, else the nearest at or above it.
       const below = claimed.keys().find((dir) => dir.startsWith(`${at}/`))
       const outer = nearest(at, (dir) => claimed.has(dir))
       const clash = below !== undefined ? [below, at] : outer === null ? undefined : [outer, outer]
@@ -398,7 +391,6 @@ export async function layOutTrees(options) {
   return trees.length === 1 ? trees[0] : forestOf(trees)
 }
 
-// What a tree serves of its root: its projects' installs and the files it writes there; and what it hides of the rest.
 function layoutOf(tree) {
   const { installs, hides } = PACKAGE_MANAGERS[tree.packageManager]
   const files = tree.vfs.readdir('/').filter((name) => tree.vfs.lstat(`/${name}`).type === 'file')
@@ -469,7 +461,7 @@ function forestOf(trees) {
   }
   if (!members.some(({ tree }) => tree.asking !== undefined)) return forest
   const inside = (member, dirs) => new Set(dirs.map((dir) => dir.slice(member.prefix.length)))
-  // Onto the forest itself, keeping its getters: each read asks, and each dir is unpacked, in the tree that owns it.
+  // Onto the forest itself, keeping its getters.
   return Object.assign(forest, {
     asking(path, listing) {
       const member = ownerOf(path)
@@ -485,7 +477,6 @@ function forestOf(trees) {
 
 const PACKAGE_NAME = /^(?:@[^/@.][^/]*\/)?[^/@.][^/]*$/u
 
-// The `roots` the package at `dir` depends on, found as Node finds them from it: what the build likely reads next.
 function dependenciesOf(vfs, dir, roots) {
   const manifest = readJson(`${dir}/package.json`, vfs)
   if (!isPlainObject(manifest)) return []
@@ -502,8 +493,7 @@ function dependenciesOf(vfs, dir, roots) {
   return [...names].filter((name) => PACKAGE_NAME.test(name)).map(found).filter((real) => roots.has(real))
 }
 
-// Each package unpacked is cleaned as the full tree's (positive patterns clean each path by its own). What a package
-// `read` depends on is unpacked with it, not what a probed one does; one deptree refuses then is left for the build.
+// What a `read` package depends on is unpacked with it, not a probed one's; one deptree refuses is left for the build.
 function lazyTree({ vfs, installed, unpack }, cleanAll) {
   const roots = new Set(installed.map(({ path }) => `/${path}`).filter((dir) => vfs.isDirectory(dir)))
   const unpacked = new Set()
@@ -539,9 +529,6 @@ const githubRoot = (url) => {
   return github === null ? undefined : { github, directory: '' }
 }
 
-// Each dependency of `bundle` at the full commit the tree installs it from: an npm package at its gitHead, only where
-// the bundle records its repo; a Soldeer git dependency at its `rev`, of its repo's root. One installed from a directory
-// (deptree copies it from the project as read) records it, from `root`, tagged npm:directory. -> accounts, by dir
 export function pinFromTree(bundle, root, tree) {
   if (tree.trees !== undefined) return new Map(tree.trees.flatMap((one) => [...pinFromTree(bundle, root, one)]))
   const { root: from, installed, packageManager } = tree
@@ -582,8 +569,6 @@ function stackless(make) {
   }
 }
 
-// A `host` over `vfs`; with `root` (a real path) and `outside` (a host of the rest), the Vfs's `/` is `root`, serving
-// what it `installs`, a path `hides` takes and a node_modules out of `root` being none. Links are walked as the OS does.
 export function vfsHost(vfs, { root, outside, installs = [], hides, cache = true, touches = () => 0, retouch } = {}) {
   if (sep !== '/') throw new Error('The Vfs host is POSIX-only')
   const disk = outside ?? null
@@ -615,7 +600,7 @@ export function vfsHost(vfs, { root, outside, installs = [], hides, cache = true
     }
   }
 
-  // `p` is a real path but for its last name; null when it exists and isn't a link.
+  // `p` must be a real path but for its last name.
   const readlink = (p) => {
     const zone = zoneOf(p)
     if (zone === 'outside') return disk.readlink(p)
@@ -629,7 +614,6 @@ export function vfsHost(vfs, { root, outside, installs = [], hides, cache = true
   const realOf = (p, hops) => {
     const parentReal = realpath(dirname(p), hops)
     const name = basename(p)
-    // A `.` or `..` is taken in the real dir before it, which must be one.
     if (name === '.' || name === '..') {
       if (statOf(parentReal)?.isDirectory() !== true) throw new VfsError('ENOTDIR', p)
       return name === '.' ? parentReal : dirname(parentReal)
@@ -684,7 +668,6 @@ export function vfsHost(vfs, { root, outside, installs = [], hides, cache = true
       const dir = inVfs(real)
       return vfs.readdir(dir).map((name) => dirent(name, vfs.lstat(join(dir, name)).type)).toSorted(byName)
     }
-    // An outside directory shows the tree's installed paths in place of its own, and nothing that is none.
     const out = disk.readdir(real).filter((d) => zoneOf(join(real, d.name)) === 'outside')
     for (const name of (installedIn.get(real) ?? []).map((dir) => basename(dir))) {
       const node = nodeAt(join(real, name))

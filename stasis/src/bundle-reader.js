@@ -8,7 +8,6 @@ import { assert } from '@exodus/stasis-core/util'
 
 import { JsonStreamParser } from './json-stream.js'
 
-// Rejects as soon as `signal` aborts, without waiting for `promise` (onFile gets the signal to stop itself).
 const untilAborted = (promise, signal) => (signal === undefined ? promise : new Promise((resolve, reject) => {
   const abort = () => reject(signal.reason)
   if (signal.aborted) abort()
@@ -16,11 +15,10 @@ const untilAborted = (promise, signal) => (signal === undefined ? promise : new 
   Promise.resolve(promise).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
 }))
 
-// Left in place of each streamed file; fromJSON's contents-free mode requires one per file.
+// fromJSON's contents-free mode requires a placeholder per file.
 const STREAMED = Symbol('streamed')
 
-// parseBundleBytes(source), without holding the decompressed bytes or the JSON text whole. onFile gets each file in
-// stream order, before the bundle is validated: what it receives is provisional until readBundle resolves.
+// onFile gets each file before the bundle is validated: what it receives is provisional until readBundle resolves.
 export async function readBundle(source, { onFile, signal } = {}) {
   assert(onFile === undefined || typeof onFile === 'function', 'readBundle: onFile must be a function')
   let input = source
@@ -28,8 +26,8 @@ export async function readBundle(source, { onFile, signal } = {}) {
   else if (source instanceof ArrayBuffer) input = [new Uint8Array(source)]
   else if (ArrayBuffer.isView(source)) input = [new Uint8Array(source.buffer, source.byteOffset, source.byteLength)]
 
-  const formats = new Map() // as far as they have streamed: newer bundles put them before any file
-  const delivered = new Map() // file -> the format onFile was given
+  const formats = new Map() // newer bundles put them before any file
+  const delivered = new Map()
   const pending = []
   const parser = new JsonStreamParser(onFile && {
     onString(contents, path) {
@@ -46,8 +44,7 @@ export async function readBundle(source, { onFile, signal } = {}) {
 
   // Big chunks let zlib's thread pool decompress ahead of the parser; zlib's 16 KiB default runs about 2x slower.
   const decompress = createBrotliDecompress({ chunkSize: 1024 * 1024, readableHighWaterMark: 4 * 1024 * 1024 })
-  // Bytes given past the decoder's bytesWritten are trailing junk. Counting them takes `input` out of pipeline's
-  // hands, so this destroys it on pipeline's signal as pipeline would: one waiting for a chunk holds it open.
+  // Out of pipeline's hands, `input` is destroyed on its signal as pipeline would: one awaiting a chunk holds it open.
   let given = 0
   async function* counted({ signal: stop }) {
     const destroy = () => input.destroy?.()
@@ -81,7 +78,6 @@ export async function readBundle(source, { onFile, signal } = {}) {
 
   const bundle = Bundle.fromJSON(parser.end(), { contents: !onFile })
   if (onFile) {
-    // fromJSON required a placeholder per file, so onFile got each one; it must have got nothing else.
     const files = bundle.modules.values().reduce((sum, info) => sum + Object.keys(info.files).length, 0)
     assert(delivered.size === files, 'bundle carries file contents outside its file list')
     // A later `formats` key replaces the one onFile was told about.

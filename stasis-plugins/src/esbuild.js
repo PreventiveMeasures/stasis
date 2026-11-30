@@ -4,8 +4,7 @@ import assert from 'node:assert/strict'
 
 import { Bundle } from '@exodus/stasis-core/bundle'
 import { PluginState, assertCodeUtf8, assertPersistableAttributes, fileURL, ownOrResolvedState, unsupportedExtension } from './plugins.js'
-// Pre-patch snapshot, not `import { readFile }`: under --fs=async that builtin is patched, and
-// this plugin loads after, so a direct import would route esbuild's reads through the capture hook.
+// Not `import { readFile }`: --fs=async patches that builtin before this plugin loads.
 import { realReadFile } from '@exodus/stasis-core/state-util'
 import { EMPTY_MODULE_PATH, classifyExtension, isPlainObject, memoized } from '@exodus/stasis-core/util'
 
@@ -13,14 +12,13 @@ import { EMPTY_MODULE_PATH, classifyExtension, isPlainObject, memoized } from '@
 const RESOLVE_OPTIONS = ['absWorkingDir', 'alias', 'conditions', 'external', 'mainFields', 'nodePaths',
   'packages', 'platform', 'preserveSymlinks', 'resolveExtensions', 'tsconfig', 'tsconfigRaw']
 
-// A stylesheet's imports, whose URL's query and fragment (`./icons.svg#check`) esbuild keeps as the result's suffix.
+// esbuild keeps a stylesheet URL's query and fragment (`./icons.svg#check`) as the result's suffix.
 const CSS_RESOLVE_KINDS = new Set(['import-rule', 'composes-from', 'url-token'])
 const urlSuffix = (specifier) => {
   const at = specifier.search(/[?#]/u)
   return at === -1 ? '' : specifier.slice(at)
 }
 
-// One import of `specifier` as `kind` would issue it, as the probe's stdin.
 function probeSource(specifier, kind) {
   const quoted = JSON.stringify(specifier)
   if (kind === 'require-call' || kind === 'require-resolve') return { contents: `require(${quoted})`, loader: 'js' }
@@ -30,8 +28,7 @@ function probeSource(specifier, kind) {
   return { contents: `import ${quoted}`, loader: 'js' }
 }
 
-// A `browser` map key or a path, loosened past esbuild's matching (bare, plus each resolve extension, plus `/index`,
-// with or without './'): equal loose keys are a SUPERSET of esbuild's matches -- only a probe decides.
+// Looser than esbuild's matching (extensions, `/index`, './'): a SUPERSET of its matches; a probe decides.
 function looseBrowserKey(path) {
   const parts = path.replaceAll('\\', '/').split('/').filter((part) => part !== '' && part !== '.')
   const stem = (part) => part.replace(/\..*$/su, '')
@@ -40,7 +37,6 @@ function looseBrowserKey(path) {
   return parts.join('/')
 }
 
-// The loose keys a directory's package.json `browser` map sends to `false` (esbuild's "disabled").
 async function browserFalseKeys(dir) {
   const browser = await realReadFile(join(dir, 'package.json'), 'utf8')
     .then((text) => JSON.parse(text)?.browser)
@@ -56,11 +52,9 @@ export class StasisEsbuild {
   #transform
   #resource
   #platform
-  #emptyModule // URL of the empty module disabled imports point at, once capture recorded it
+  #emptyModule
 
-  // Only for load mode: `loaders` per-extension overrides (RN's '.js' -> 'jsx'), `transform(source, { path, loader })`
-  // a code rewrite (`stasis build --platform=hermes`), `resource(source, { path })` a module for a resource no loader
-  // names (`stasis build --metro`'s asset module), `platform` the one a --metro per-platform edge resolves for.
+  // The second argument is for load mode only.
   constructor(options = {}, { loaders, transform, resource, platform } = {}) {
     this.#stasis = new PluginState('StasisEsbuild', 'esbuild', ownOrResolvedState('StasisEsbuild', options))
     this.#loaders = loaders ?? new Map()
@@ -69,23 +63,19 @@ export class StasisEsbuild {
     this.#platform = platform
   }
 
-  // A configured override, else from the extension (.cjs/.mjs/.cts/.mts drop their module letter, .css keeps it).
   #loaderFor(path) {
     const ext = extname(path)
     return this.#loaders.get(ext) ?? ext.slice(1).replace(/^[cm](?=[jt]s$)/u, '')
   }
 
-  // dir -> Promise<[{ dir, keys }]>: every directory from `dir` up whose `browser` map disables something, nearest
-  // first. A superset, as esbuild consults only the nearest map.
+  // A superset: esbuild consults only the nearest `browser` map.
   #browserFalseScopes = memoized((dir) => {
     const parent = dirname(dir)
     return Promise.all([browserFalseKeys(dir), parent === dir ? [] : this.#browserFalseScopes(parent)])
       .then(([keys, above]) => (keys.size > 0 ? [{ dir, keys }, ...above] : above))
   })
 
-  // Whether some `browser` map `false` entry could match this resolution: the resolved path (and, for a relative
-  // specifier, the path it names) under each map's dir, or a bare specifier as is or as './<importer dir>/<specifier>'
-  // (a Browserify quirk esbuild keeps).
+  // A bare specifier may also match as './<importer dir>/<specifier>', a Browserify quirk esbuild keeps.
   async #mayBeDisabled(path, specifier, resolveDir) {
     const isPackagePath = !isAbsolute(specifier) && !/^\.\.?(?:\/|$)/u.test(specifier)
     const paths = isPackagePath ? [path] : [path, resolvePath(resolveDir, specifier)]
@@ -98,8 +88,6 @@ export class StasisEsbuild {
     })
   }
 
-  // esbuild's own verdict: a one-import build with the build's resolve options and every load stubbed empty, whose
-  // metafile still names a disabled module `(disabled):<path>`. -> that path (absolute), or null
   #probeDisabled = memoized(({ specifier, kind, resolveDir, build: { esbuild, initialOptions } }) => {
     const options = Object.fromEntries(RESOLVE_OPTIONS.filter((k) => initialOptions[k] !== undefined).map((k) => [k, initialOptions[k]]))
     const cwd = initialOptions.absWorkingDir ?? process.cwd()
@@ -118,9 +106,7 @@ export class StasisEsbuild {
     }, () => null)
   }, ({ specifier, kind, resolveDir }) => JSON.stringify([kind, resolveDir, specifier]))
 
-  // A `browser` field `false` makes esbuild resolve an import to an empty "disabled" module, but its resolve API
-  // drops that flag: a bare name comes back namespace-less, a file as its plain path, which a probe confirms where a
-  // `false` entry could match.
+  // esbuild's resolve API drops the "disabled" flag: a bare name comes back namespace-less, a file as its plain path.
   async #isDisabled(res, specifier, { kind, resolveDir }, build) {
     if (res.external) return false
     if (res.namespace === '') return true
@@ -145,15 +131,13 @@ export class StasisEsbuild {
       })
     }
 
-    // A failed build mustn't overwrite the user's good file.
     if (stasis.ownsWrite) {
       onEnd((result) => {
         if (result.errors.length === 0) state.write()
       })
     }
 
-    // Load mode resolves through the bundle's import map: the file may not be on disk. namespace 'file' with the
-    // original path (esbuild doesn't stat a plugin's) keeps the output (banners, asset names, maps) a capture's.
+    // namespace 'file' with the original path (esbuild doesn't stat a plugin's) keeps the output a capture's.
     if (loadBundle) {
       onResolve({ filter: /$/ }, ({ path: specifier, importer, kind: resolveKind, with: attrs }) => {
         const isEntry = resolveKind === 'entry-point'
@@ -163,15 +147,13 @@ export class StasisEsbuild {
           url = specifier.startsWith('file:') ? specifier : fileURL(resolvePath(process.cwd(), specifier))
           if (state.config.full) state.assertEntry(url)
         } else {
-          // Looked up even for a built-in's name: a browser build records `fs` where a `browser` field disables it or
-          // a package by that name serves it. KNOWN GAP: a Node-loader-captured bundle keys an attributed edge under
-          // specific conditions, which this `*` lookup won't match.
+          // Even for a built-in's name: a browser build records `fs` where a `browser` field disables it or a package
+          // serves it. KNOWN GAP: a Node-loader capture keys an attributed edge under conditions a `*` lookup misses.
           url = stasis.attestedImport(importer, specifier, { importAttributes: attrs, platform: this.#platform })?.url
           if (url === undefined) return undefined
         }
         const format = state.getFormat(url)
         const kind = url === emptyModuleURL ? 'empty' : Bundle.isResourceFormat(format) ? 'resource' : 'code'
-        // A stylesheet URL's query and fragment, which the emitted URL carries, as esbuild's own resolution keeps them.
         const suffix = CSS_RESOLVE_KINDS.has(resolveKind) ? urlSuffix(specifier) : ''
         return { path: fileURLToPath(url), namespace: 'file', ...(suffix && { suffix }), pluginData: { isEntry, kind } }
       })
@@ -191,7 +173,7 @@ export class StasisEsbuild {
         }
         return undefined
       }
-      // But a stylesheet URL's own query and fragment, esbuild's suffix of it, which load mode reads off the specifier.
+      // Load mode can only read a stylesheet URL's suffix back off the specifier.
       assert.ok(res.suffix === '' || (CSS_RESOLVE_KINDS.has(args.kind) && res.suffix === urlSuffix(specifier)),
         `StasisEsbuild: a sibling plugin set res.suffix='${res.suffix}' on '${specifier}', which stasis can't persist`)
 
@@ -199,8 +181,7 @@ export class StasisEsbuild {
       if (res.namespace === 'file' && !res.external) {
         kind = classifyExtension(res.path, state.config.resources)
         if (kind === 'unknown') return { errors: [{ text: unsupportedExtension('StasisEsbuild', `'${res.path}'`) }] }
-        // Resources too: load mode resolves every specifier through this map, so one with no edge would fall through
-        // to esbuild's disk resolver, unattested.
+        // Resources too: load mode resolves every specifier through this map, else via esbuild's disk resolver.
         if (!isEntry) stasis.addImport(args.importer, specifier, res.path, attrs)
       }
       return { ...res, pluginData: { ...res.pluginData, isEntry, kind } }
@@ -214,7 +195,6 @@ export class StasisEsbuild {
       // getFile verifies the hash and throws on a file the bundle doesn't carry: no disk fallback.
       if (loadBundle) {
         const { source } = state.getFile(fileURL(path))
-        // esbuild's own loader for disabled modules, which a CSS @import, `composes` or url() accepts too.
         if (kind === 'empty') return { contents: source, loader: 'empty' }
         if (kind === 'resource') {
           const override = this.#loaders.get(extname(path))

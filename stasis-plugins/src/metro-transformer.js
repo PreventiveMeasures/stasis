@@ -8,16 +8,12 @@ import { servedByBundle } from '@exodus/stasis-core/state-util'
 import { upsert } from '@exodus/stasis-core/util'
 import { transformContext } from './metro-babel-transformer.js'
 
-// The worker half of StasisMetro, wired by withStasis() as `transformerPath` around the project's transformer. It
-// keeps each import as written for the serializer (./metro-babel-transformer.js), and is the LOAD half: a per-worker
-// seam, as load only reads an immutable bundle, replacing Metro's `data` with the bundle's hash-verified bytes. Metro
-// reads and hashes each file before this runs, so sources must stay on disk: attested bytes, fail closed on drift.
+// StasisMetro's worker half, wired by withStasis() as `transformerPath`. Under load it replaces Metro's `data` with the
+// bundle's verified bytes; Metro reads and hashes each file before this runs, so sources must stay on disk.
 
 const require = createRequire(import.meta.url)
 
-// The project's transformer: the `transformerPath` withStasis() replaced, else EXODUS_STASIS_METRO_BASE_TRANSFORMER,
-// else Metro's default, a name resolved from the project root first, as Metro requires it from its own dir. This
-// transformer itself (wired by hand as well) means Metro's default.
+// From the project root first, as Metro requires its default from its own dir; this transformer itself means that.
 const bases = new Map()
 function baseOf(config, projectRoot = process.cwd()) {
   const path = config?.stasisBaseTransformerPath ?? (process.env.EXODUS_STASIS_METRO_BASE_TRANSFORMER || 'metro-transform-worker')
@@ -31,8 +27,8 @@ function baseOf(config, projectRoot = process.cwd()) {
 
 const baseConfig = ({ stasisBaseTransformerPath: _, ...config } = {}) => config
 
-// The worker's load State, null outside load (a pass-through, so wiring this permanently is safe). A failure is
-// cached and rethrown on every call, never passed through after the first. It never writes, so claims no write path.
+// Null outside load, so wiring this permanently is safe. A failure is rethrown on every call, never passed through.
+// It never writes, so claims no write path.
 let loaded
 function getLoadState() {
   if (loaded === undefined) {
@@ -52,9 +48,7 @@ const BABEL_TRANSFORMER = fileURLToPath(new URL('./metro-babel-transformer.js', 
 // Metro resolves a configured Babel transformer; its default stays a name, which the base requires from its own dir.
 const resolveBabelTransformer = (base, path) => (isAbsolute(path) ? path : createRequire(base.file).resolve(path))
 
-// Each dependency as the source wrote it: `stasisAsWritten` where Babel rewrote its specifier (several written apart
-// may be rewritten alike), `stasisInserted` where no specifier in the source names it (a Babel helper, Metro's
-// asyncRequire). The imports a Babel plugin consumed ride on the module's first output's data, as `stasisConsumed`.
+// Read by StasisMetro's serializer in the main process; several specifiers written apart may be rewritten alike.
 function withAsWritten(result, { asWritten, consumed }) {
   if (!Array.isArray(result?.dependencies)) return result
   const dependencies = result.dependencies.map((dep) => {
@@ -88,7 +82,7 @@ export async function transform(config, projectRoot, filename, data, options) {
   return withAsWritten(result, context)
 }
 
-// The base's key, marked by the load State transform() goes by, so a load result never shares a disk build's entry.
+// So a load result never shares a disk build's cache entry.
 export function getCacheKey(config, opts) {
   const { transformer } = baseOf(config, opts?.projectRoot)
   const baseKey = typeof transformer.getCacheKey === 'function' ? transformer.getCacheKey(baseConfig(config), opts) : ''

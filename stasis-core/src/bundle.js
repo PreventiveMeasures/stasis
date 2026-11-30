@@ -34,7 +34,6 @@ import { Lockfile } from './lockfile.js'
 const VERSION = 1
 const LEGACY_VERSION = 0
 
-// A bundle, to the parts it shares with a lockfile: it writes no empty bucket, and holds its contents to what it may carry.
 const BUNDLE = {
   what: 'bundle',
   regenerate: 'artifact (bundle=replace)',
@@ -70,7 +69,6 @@ function contentsLocked() {
   throw new Error('bundle: file contents are not retained by this contents-free Bundle')
 }
 
-// Each file stays an own enumerable key, but reading its contents throws; each value must be a placeholder.
 const lockModule = (dir, { files, ...info }) => {
   const locked = Object.create(null)
   for (const [rel, value] of Object.entries(files)) {
@@ -95,13 +93,11 @@ const mergeReason = (a, b) => {
 
 export const isValidRepoField = (key, value) => Object.hasOwn(REPO_FIELDS, key) && REPO_FIELDS[key](value)
 
-// What normalized blocks `a` and `b` of one thing, by their `key` (`same` of the two), agree on; `a`'s key is kept.
 const agreed = (a, b, key, same) => {
   if (a?.[key] === undefined || !same(a[key], b?.[key])) return undefined
   return fromEntries(Object.entries(a).filter(([field, value]) => field === key || value === b[field]))
 }
 
-// The fields both agree on, and a `private` stamp either side gives the repository.
 export const mergeRepo = (a, b) => {
   const merged = agreed(a, b, 'github', sameGithub)
   return stampedRepo(merged, b) ?? stampedRepo(merged, a) ?? merged
@@ -116,8 +112,7 @@ const parsedRepo = (repo) => {
 
 const PACKAGE_FIELDS = { npm: PACKAGE_BLOCK, composer: PACKAGE_BLOCK, cargo: PACKAGE_BLOCK }
 
-// fromLockfile's, fromTar's and toTar's alone, with the web's globals, so the rest loads in a runtime without them: UTF-8
-// as it is, a byte order mark kept as text; and base64, in chunks a call's arguments hold.
+// Only fromLockfile, fromTar and toTar touch the web's globals, so the rest loads in a runtime without them.
 const utf8 = () => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 function base64(bytes) {
   let binary = ''
@@ -129,12 +124,10 @@ const fromBase64 = (text) => Uint8Array.from(atob(text), (char) => char.charCode
 const mergePackage = (a, b) =>
   fromEntries(Object.keys(PACKAGE_FIELDS).map((ecosystem) => [ecosystem, agreed(a?.[ecosystem], b?.[ecosystem], 'name', Object.is)]))
 
-// JSON shape of stasis.code.br; callers own the brotli wrap. parse accepts legacy v0 and v1, serialize writes v1.
 export class Bundle {
   static VERSION = VERSION
 
-  // Informational, not attested; validated on every assignment, and frozen. In a lockfile of a GitHub build's alone
-  // (Lockfile#repo), never one of a bundle's.
+  // Informational, not attested.
   #repo
   get repo() {
     return this.#repo
@@ -142,7 +135,6 @@ export class Bundle {
   set repo(repo) {
     this.#repo = normalizeRepo(repo)
   }
-  // `{ npm | composer | cargo: { name, version } }`: as `repo`, but never set by a build.
   #package
   get package() {
     return this.#package
@@ -161,12 +153,12 @@ export class Bundle {
     this.formats = formats ?? new Map()
     this.imports = imports ?? new Map()
     this.executable = executable ?? new Set() // files only, never a `directory`
-    this.reason = reason // informational only, NOT attested -- never consulted for verification
+    this.reason = reason // NOT attested: never consulted for verification
     this.repo = repo
     this.package = pkg
   }
 
-  // The raw stored contents by flat key: resources stay base64.
+  // Resources stay base64.
   get sources() {
     const m = new Map()
     for (const [dir, { files }] of this.modules) {
@@ -188,11 +180,7 @@ export class Bundle {
     return Bundle.fromJSON(JSON.parse(text))
   }
 
-  // The bundle of a lockfile's files, each `read(file)`'s bytes (a Uint8Array; it throws where there is none) held to the
-  // digest it records, `integrityOf(bytes)` (an SRI sha512, as state-util's sha512integrity), as a `stasis run
-  // --lock=frozen` replay holds them; of the repository it records. A directory capture (format 'directory') is no file
-  // to load. Held to the file rules parse holds a bundle to and Lockfile.parse holds no lockfile to: no file key twice,
-  // no file no bundle may carry, and no content for a payload-free stat record.
+  // Held to Bundle.parse's file rules, which Lockfile.parse doesn't check.
   static fromLockfile(lockfile, { read, integrityOf }) {
     assert(lockfile.imports, 'stasis: lockfile has no recorded import graph')
     const formats = lockfile.formats ?? new Map()
@@ -225,12 +213,7 @@ export class Bundle {
     return bundle
   }
 
-  // The bundle of a .stasis.tgz's tar, unpacked (its entries `{ name, type, mode, data }`, as @preventive/archive's unpack
-  // gives them; the caller gunzips and unpacks it, as it unbrotlis a stasis.code.br): fromLockfile's of the
-  // stasis.lock.json at its top and its first entry (toTar's, so a reader of the stream meets it before any file), which
-  // must attest exactly its files, each of the bytes and execute bit it attests, nothing else in it but directories,
-  // and record no directory capture (a listing, which a tar holds none of; a stat record, payload-free, it may). Throws
-  // naming what isn't.
+  // The lockfile comes first so a reader of the stream meets it before any file.
   static fromTar(entries, { integrityOf }) {
     const files = new Map()
     let first
@@ -265,12 +248,6 @@ export class Bundle {
     return bundle
   }
 
-  // What fromTar takes back: the bundle's tar, to pack (its entries `{ name, mode, data }`, as @preventive/archive's pack
-  // takes them; the caller packs and gzips it, as it brotlis a stasis.code.br). The stasis.lock.json of its files at its
-  // top, each file's digest `integrityOf(bytes)`'s, of the repository the bundle records; then each file by its path,
-  // an executable one 0o755. A bundle recording a directory capture (a `--fs` run's listing, which a tar holds none
-  // of) is refused; a stat record, payload-free, is its lockfile's; `reason` and `package`, which a lockfile records
-  // none of, are left out.
   toTar({ integrityOf }) {
     for (const [file, format] of this.formats) assert(format !== 'directory', `bundle: a .stasis.tgz can't hold directory capture '${file}'`)
     const text = new TextEncoder()
@@ -284,7 +261,6 @@ export class Bundle {
     ]
   }
 
-  // The `sources` key of the file whose contents sit at JSON key path `path`, else undefined; throws if non-canonical.
   static fileKeyAt(path) {
     const [top, dir, files, rel] = path
     if (typeof dir !== 'string') return undefined
@@ -298,7 +274,6 @@ export class Bundle {
     return undefined
   }
 
-  // parse() on an already-parsed value; `contents: false` takes a symbol placeholder per file and locks contents out.
   static fromJSON(json, { contents = true } = {}) {
     assert(json.version === VERSION || json.version === LEGACY_VERSION)
     assertScope(json.config?.scope, 'bundle')
@@ -357,7 +332,6 @@ export class Bundle {
     return new Bundle({ ...this, reason, repo: this.repo, package: this.package })
   }
 
-  // Strict union of two Bundles (returns a NEW one): any genuine conflict throws -- a bundle is an attestation.
   merge(other) {
     return new Bundle({
       ...mergedParts(this, other, 'bundle merge'),

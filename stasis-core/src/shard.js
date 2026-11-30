@@ -1,5 +1,4 @@
-// Child->root capture forwarding (--child-process). Content, listings, stat kinds and exec bits are re-derived from
-// the root's OWN disk, so a shard can't inject content or a forged bit; `files` and `formats` are independent.
+// Child->root forwarding: the root re-derives content and exec bits from its OWN disk, so a shard can't forge them.
 
 import { assertScope, isArtifactKey, KNOWN_FORMATS, assert, isPlainObject, objectToMaps } from './artifact-util.js'
 
@@ -39,7 +38,6 @@ function assertShard(files, formats, imports) {
     for (const [parent, specs] of byParent) {
       assertKey(parent, 'shard import parent')
       assert(specs instanceof Map, `shard imports for ${parent}: expected a specifier map`)
-      // A file, or (--metro) a platform -> file map; nothing deeper.
       for (const [, target] of specs) {
         for (const file of target instanceof Map ? target.values() : [target]) assertKey(file, `shard import target from ${parent}`)
       }

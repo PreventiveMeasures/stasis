@@ -1,4 +1,4 @@
-// Imports no Node builtin, so `./bundle` and `./lockfile` load in any JS runtime; util.js re-exports it all.
+// Imports no Node builtin, so `./bundle` and `./lockfile` load in any JS runtime.
 
 export const NODE_FORMATS = new Set(['module', 'commonjs', 'json', 'module-typescript', 'commonjs-typescript'])
 export const SOURCE_LANGUAGE_FORMATS = new Set(['solidity', 'php', 'shell', 'rust', 'teal'])
@@ -6,9 +6,7 @@ export const NATIVE_BUILD_FORMATS = new Set([
   'java', 'kotlin', 'gradle', 'objc', 'objcpp', 'swift', 'c', 'cpp', 'c-header', 'cpp-header',
   'ruby', 'python', 'cmake', 'podspec', 'podfile', 'podfile-lock', 'gemfile', 'gemfile-lock', 'template', 'xml', 'env', 'fastlane', 'pbxproj',
 ])
-// JS and TS whose module type no Node load decides: the code Metro builds from source, which is Metro's to load.
 export const GENERIC_FORMATS = new Set(['generic-javascript', 'generic-typescript'])
-// Stylesheets, whose imports a bundler's CSS loader follows (webpack's css-loader, Next.js, esbuild), never Node.
 export const STYLESHEET_FORMATS = new Set(['css'])
 export const RESOURCE_FORMATS = new Set(['resource', 'resource:base64'])
 export const STAT_FORMATS = new Set(['stat:file', 'stat:directory'])
@@ -19,14 +17,13 @@ export const KNOWN_FORMATS = new Set([
   ...GENERIC_FORMATS,
   ...STYLESHEET_FORMATS,
   ...RESOURCE_FORMATS,
-  'patch', // a `.patch` unified diff (pnpm patchedDependencies, patch-package): UTF-8 text applied by a patch step
+  'patch',
   'directory',
   ...STAT_FORMATS,
 ])
 
 export const isStatFormat = (format) => STAT_FORMATS.has(format)
 
-// A disabled import's target (a `browser` field mapping it to `false`): never on disk, carried as empty CommonJS.
 export const EMPTY_MODULE_PATH = '.stasis/empty-module.js'
 
 export const erasedTypeScriptFormat = (format) =>
@@ -34,11 +31,9 @@ export const erasedTypeScriptFormat = (format) =>
 
 const formatKind = (format) => (format === 'directory' || format === 'stat:directory' ? 'directory' : 'file')
 
-// A file Metro builds and Node loads both: the format Node loads it in says what the generic one leaves open.
 const NODE_JS_FORMATS = new Set(['module', 'commonjs', 'module-typescript', 'commonjs-typescript'])
 const yieldsTo = (generic, format) => GENERIC_FORMATS.has(generic) && NODE_JS_FORMATS.has(format)
 
-// Whether `attested` attests an observed `format`: a generic observation is the Node format's too.
 export const attestsFormat = (attested, format) => attested === format || yieldsTo(format, attested)
 
 export function reconcileFormat(format, currentFormat, name) {
@@ -62,14 +57,13 @@ export const REPO_FIELDS = {
   github: (v) => typeof v === 'string' && GITHUB_REPO.test(v),
   directory: (v) => typeof v === 'string' && v.length <= 1024 && (v === '' || REPO_DIRECTORY.test(v)),
   commit: (v) => typeof v === 'string' && GIT_SHA.test(v),
-  // A stamp that the repository isn't public, `true` alone: no build detects one, so none says it is public.
+  // `true` alone: no build detects that a repository is public, so none says it is.
   private: (v) => v === true,
 }
 
 export const sameGithub = (a, b) => a?.toLowerCase() === b?.toLowerCase()
 
-// `repo` stamped private where `other`, of the same repository, is: a merge dropping the stamp would send its name
-// where it must not go. Undefined where `repo` takes nothing.
+// A merge dropping the private stamp would send the name where it must not go.
 export const stampedRepo = (repo, other) => {
   if (repo === undefined || repo.private === true || other?.private !== true || !sameGithub(repo.github, other.github)) return undefined
   return Object.freeze({ ...repo, private: true })
@@ -93,17 +87,12 @@ export const normalizeRepo = (repo, what = 'bundle repo') => normalizeBlock(repo
 // An untagged node_modules bucket is npm's: an artifact from before the `ecosystem` tag records none.
 export const dependencyEcosystem = (dir, ecosystem) => ecosystem ?? (hasNodeModulesSegment(dir) ? 'npm' : undefined)
 
-// An npm package installed from a directory (a `file:` one, which pnpm and yarn copy into node_modules) is no registry's
-// package of its name: tagged apart, its record naming the directory. `npm:`, as other installs may be told apart too.
 export const NPM_DIRECTORY = 'npm:directory'
 
-// The package manager's ecosystem an install of it is of: npm's, whether from a registry or a directory.
 export const ecosystemFamily = (ecosystem) => (ecosystem === NPM_DIRECTORY ? 'npm' : ecosystem)
 
-// What a package manager of npm's installed into node_modules, from a registry or a directory: its install tells which.
 export const isNpmInstalled = (dir, ecosystem) => hasNodeModulesSegment(dir) && ecosystemFamily(dependencyEcosystem(dir, ecosystem)) === 'npm'
 
-// The normalizer of a record's `field` block: only a bucket `carries` takes (a `kind` one) holds it, `required` set.
 const blockMetadata = (field, fields, required, carries, kind) => (dir, { ecosystem, [field]: block }, what) => {
   if (block === undefined) return undefined
   if (!carries(dir, ecosystem)) assert(false, `${what}: '${dir}' is no ${kind} bucket, and carries no ${field}`)
@@ -112,7 +101,6 @@ const blockMetadata = (field, fields, required, carries, kind) => (dir, { ecosys
   return normalized
 }
 
-// `github` is required: a `directory` or `commit` places nothing without the repository it is in.
 const normalizeModuleRepo = blockMetadata('repo', REPO_FIELDS, 'github',
   (dir, ecosystem) => dependencyEcosystem(dir, ecosystem) !== undefined, "dependency's")
 
@@ -120,10 +108,8 @@ const SRI = { sha1: /^sha1-[A-Za-z\d+/]{27}=$/u, sha256: /^sha256-[A-Za-z\d+/]{4
 // From the bundle root, `..` leading it alone: pnpm names a patch from the lockfile's directory, which may be above it.
 const PATCH_FILE = /^(?:\.\.\/)*(?!\.\.?(?:\/|$))[^/\\\p{Cc}]+(?:\/(?!\.\.?(?:\/|$))[^/\\\p{Cc}]+)*$/u
 const PATCH_FIELDS = { integrity: (v) => typeof v === 'string' && SRI.sha256.test(v), file: (v) => typeof v === 'string' && v.length <= 4096 && PATCH_FILE.test(v) }
-// As a patch's file, but `.` (the bundle root) and `..` (one above it) name a directory too.
 const isDirectoryPath = (v) => typeof v === 'string' && (v === '.' || /^\.\.(?:\/\.\.)*$/u.test(v) || PATCH_FIELDS.file(v))
 
-// Required of an `npm:directory` record, and carried by no other.
 const normalizeModuleDirectory = (dir, { ecosystem, directory }, what) => {
   const tagged = ecosystem === NPM_DIRECTORY && hasNodeModulesSegment(dir)
   if (directory === undefined) {
@@ -182,7 +168,6 @@ function carriedEntries(entries, files) {
   return carried.size === 0 ? undefined : Object.freeze(fromEntries(sortedByPath(carried).map((dir) => [dir, entries[dir]])))
 }
 
-// The normalizer of a record's `field` of sub-directories of its bucket, each a package `named` as it must be.
 const dirMetadata = (field, named) => (dir, { name, ecosystem, files, [field]: entries }, what) => {
   if (entries === undefined) return undefined
   if (dependencyEcosystem(dir, ecosystem) === undefined) assert(false, `${what}: '${dir}' is no dependency's bucket, and carries no ${field}`)
@@ -207,14 +192,12 @@ const METADATA = { ...RECORD_METADATA, ...DIR_METADATA }
 const MODULE_METADATA = Object.keys(METADATA)
 const OPTIONAL_KEYS = ['ecosystem', ...MODULE_METADATA]
 
-// An npm record with a `directory` is `npm:directory`'s, one without npm's: a record takes the tag with the value, as
-// it gains one of its install, or loses one taken apart (State#absorbBundleRecord) until it is given back.
+// The tag follows `directory`, which State#absorbBundleRecord may take off a record and later give back.
 const ecosystemOf = ({ ecosystem, directory }) => {
   if (directory !== undefined) return ecosystem === undefined || ecosystem === 'npm' ? NPM_DIRECTORY : ecosystem
   return ecosystemFamily(ecosystem)
 }
 
-// Canonical key order; `ecosystem` and the metadata are omitted (not undefined) when absent.
 export const moduleInfo = (info) => {
   const record = { name: info.name, version: info.version }
   for (const key of OPTIONAL_KEYS) {
@@ -225,8 +208,6 @@ export const moduleInfo = (info) => {
   return record
 }
 
-// How a record's package was installed, which two records of one bucket must agree on: the directory it was copied
-// from; of a patch, its text's integrity, and the `file` it was found at where both record one.
 const AGREE = {
   directory: (a, b) => a === b,
   integrity: (a, b) => a === b,
@@ -238,9 +219,6 @@ export const sameAttested = (field, a, b) => AGREE[field](a, b)
 export const attestsAny = (record) => ATTESTED_METADATA.some((field) => record[field] !== undefined)
 export const withAttestedOf = (record, from) => moduleInfo({ ...record, ...Object.fromEntries(ATTESTED_METADATA.map((field) => [field, from[field]])) })
 
-// What a record attests there is none of, by what it records of its install: one of an archive's integrity or a patch
-// was installed from no directory (a patch to one is refused), one from a directory of no archive, and either,
-// recording no patch, unpatched.
 const ATTESTS_NONE = { directory: ['integrity', 'patch'], integrity: ['directory'], patch: ['integrity', 'directory'] }
 // null where it attests there is none; undefined: it tells nothing.
 export const attestedOf = (record, field) => record[field] ?? (ATTESTS_NONE[field].some((by) => record[by] !== undefined) ? null : undefined)
@@ -251,20 +229,16 @@ const agree = (field, record, other, what) => {
   assert(false, `${what} ${field} mismatch (${ours} vs ${theirs})`)
 }
 
-// What `record` attests must be `other`'s: `other` recording none of it is a mismatch too.
 export function assertAttested(record, other, what) {
   for (const field of ATTESTED_METADATA) if (attestedOf(record, field) !== undefined) agree(field, record, other, what)
 }
 
-// `record`'s block (a patch) with what `other`'s, which agrees with it, records and it lacks (a patch's `file`).
 const filledBlock = (field, record, other) => {
   const [ours, theirs] = [record[field], other[field]]
   if (![ours, theirs].every((block) => block !== null && typeof block === 'object')) return undefined
   return Object.keys(theirs).some((key) => ours[key] === undefined) ? Object.freeze({ ...theirs, ...ours }) : undefined
 }
 
-// What `record` and `other` both attest agrees, and `record` takes what of it it lacks (a patch's `file`); with `adds`,
-// what `other` alone records too. withFilledOf holds them to what both record, withMetadataOf to what both attest.
 function withOf(record, other, what, attests, adds) {
   let added
   for (const field of Object.keys(RECORD_METADATA)) {
@@ -292,7 +266,6 @@ export function heldToAccounts(modules, accounts, prefix = '') {
   }
 }
 
-// `modules`, each file's value `map(file, value)`'s (`file` its flat key): one it maps to undefined is left out.
 export const mapFiles = (modules, map) => new Map(modules.entries().map(([dir, info]) => {
   const files = Object.create(null)
   for (const [rel, value] of Object.entries(info.files)) {
@@ -369,7 +342,6 @@ export function assert(condition, msg) {
 }
 
 export const LOCK_FILE = 'stasis.lock.json'
-// A mode's execute bits: any of them makes a file executable, as stasis reads one from disk or a tar.
 export const EXECUTE_BITS = 0o111
 export const CONFIG_FILE = 'stasis.config.json'
 export const BUNDLE_FILE = 'stasis.code.br'
@@ -377,15 +349,12 @@ export const BUNDLE_FILE = 'stasis.code.br'
 export const SCOPES = new Set(['node_modules', 'full'])
 export const assertScope = (scope, what) => assert(SCOPES.has(scope), `${what} scope must be node_modules or full, got ${JSON.stringify(scope)}`)
 
-// A file name (`base`) of `file`'s: `file`, or `<name>.<file>`.
 export const isNameOf = (base, file) => base === file || base.endsWith(`.${file}`)
 
-// In any case: a case-insensitive disk resolves `STASIS.LOCK.JSON` to it too. `<name>.stasis.lock.json` is a
-// `<name>.stasis.code.br`'s.
+// In any case: a case-insensitive disk resolves `STASIS.LOCK.JSON` to it too.
 export const isLockfileName = (path) => isNameOf(path.slice(path.lastIndexOf('/') + 1).toLowerCase(), LOCK_FILE)
 
-// Once extracted, each is the project's own: the lockfile a frozen extract checks, or a package manager's hook or config,
-// a Yarn PnP file or git metadata, which run code or redirect installs and imports.
+// Once extracted these are the project's own, and run code or redirect installs and imports.
 const FORBIDDEN = /(?:^|\/)(?:\.git(?:\/|$)|(?:\.npm-extension\.[cm]?[jt]s|\.?pnpmfile\.[cm]?[jt]s|\.npmrc|\.yarnrc(?:\.yml)?|\.?bunfig\.toml|\.pnp\.(?:c?js|loader\.mjs|data\.json))$)/iu
 // The project's own may be carried; a dependency's would root a pnpm workspace, or be loaded as the project's env.
 const FORBIDDEN_IN_PACKAGE = /(?:^|\/)node_modules\/(?:[^/]*\/)*(?:pnpm-workspace\.yaml|\.env\.[^/]*|[^/]*\.env)$/iu
@@ -417,7 +386,6 @@ function compareSegments(al, bl) {
 
 export const sortPaths = (a, b) => compareSegments(a.split('/'), b.split('/'))
 
-// Each key split once, not at each of the sort's comparisons.
 export const sortedByPath = (items, keyOf = (item) => item) => Array.from(items, (item) => ({ item, segments: keyOf(item).split('/') }))
   .toSorted((a, b) => compareSegments(a.segments, b.segments))
   .map(({ item }) => item)
@@ -489,7 +457,6 @@ export function parseFormats(json) {
   return formats
 }
 
-// getImport resolves each path against the root at load. A target is a file, or (--metro) a { platform: file } map.
 function assertImports(imports) {
   for (const [, byParent] of imports) {
     assert(byParent instanceof Map)
@@ -512,7 +479,6 @@ function assertImports(imports) {
   }
 }
 
-// `record` (its `files` set) of the metadata `fields` alone, each held to what its bucket may carry.
 function heldRecord(dir, record, what, fields) {
   const metadata = {}
   for (const [field, normalize] of Object.entries(METADATA)) metadata[field] = fields.includes(field) ? normalize(dir, record, what) : undefined
@@ -554,9 +520,6 @@ export function parseBuckets(json, what, fields = MODULE_METADATA) {
   return modules
 }
 
-// Bundle's and Lockfile's parts, told apart by a `kind`: `what` it is called, the artifact to `regenerate` on a duplicate
-// file key, its bucket `metadata` and `skipEmpty` (groupModules), and what else its file keys are held to (`checkFiles`).
-
 // Unique across buckets: hashes, attestation lookups and a bundle's `sources` key on the flat path.
 export function checkedFileKeys(modules, formats, { what, regenerate, checkFiles }) {
   const flatKeys = flatFileKeys(modules, what, (key) => assert(false,
@@ -565,7 +528,6 @@ export function checkedFileKeys(modules, formats, { what, regenerate, checkFiles
   return flatKeys
 }
 
-// Of JSON whose own shape its artifact checked; `modules` are a v0 bundle's, regrouped from its flat sources.
 export function parseParts(json, kind, modules) {
   const { what } = kind
   const { scope } = json.config
@@ -587,7 +549,6 @@ export function parseParts(json, kind, modules) {
   }
 }
 
-// Each part is undefined where it is none, which JSON.stringify drops. An in-memory lockfile's formats may be null.
 export function serializedParts({ config: { scope }, entries, modules, formats, imports, executable }, kind) {
   const { what } = kind
   checkedFileKeys(modules, formats, kind)
@@ -613,7 +574,6 @@ export function importTargetsEqual(a, b) {
 
 const fmtTarget = (t) => (t instanceof Map ? `{${[...t].map(([p, f]) => `${p}: ${f}`).join(', ')}}` : t)
 
-// The union of import maps, each edge `put(specifiers, specifier, target, parent)` into its parent's specifier map.
 export function unionImports(maps, put) {
   const out = new Map()
   for (const imports of maps) {
@@ -681,8 +641,7 @@ export function flatFileKeys(modules, what, onDuplicate) {
   return owners
 }
 
-// Result `files` objects are null-prototype, so a `__proto__` file name is a plain own key. With
-// `held`, `b` is held to `a`, not merged into it: what `b` alone attests stays a claim of its own files.
+// Result `files` objects are null-prototype, so a `__proto__` file name is a plain own key.
 export function mergeModuleMaps(a, b, label, { held = false } = {}) {
   const out = new Map()
   for (const modules of [a, b]) {
@@ -697,8 +656,7 @@ export function mergeModuleMaps(a, b, label, { held = false } = {}) {
       assert(existing.version === info.version,
         `${label}: module '${dir}' version mismatch ('${existing.version}' vs '${info.version}')` +
         ((existing.version == null) === (info.version == null) ? '' : '; regenerate it (bundle=replace / lock=replace)'))
-      // An npm record and an npm:directory one are of one package manager: whether it installed the package from a
-      // directory is attested (withMetadataOf), an older stasis's record of one, attesting nothing, taken to it.
+      // By family: withMetadataOf checks the directory, and an older stasis's npm record of one attests none.
       assert(ecosystemFamily(existing.ecosystem) === ecosystemFamily(info.ecosystem),
         `${label}: module '${dir}' ecosystem mismatch ('${existing.ecosystem ?? '(none)'}' vs '${info.ecosystem ?? '(none)'}')`)
       // An attested value one side alone records is of its files alone: the other may add none.
@@ -721,8 +679,7 @@ export function mergeModuleMaps(a, b, label, { held = false } = {}) {
   return out
 }
 
-// A strict union: any genuine conflict throws, an artifact being an attestation. An in-memory lockfile's imports and
-// formats may be null: two merge only alike.
+// A strict union: any genuine conflict throws, an artifact being an attestation.
 export function mergedParts(a, b, label, options) {
   assert(a.config.scope === b.config.scope, `${label}: scope mismatch ('${a.config.scope}' vs '${b.config.scope}')`)
   for (const part of ['imports', 'formats']) {

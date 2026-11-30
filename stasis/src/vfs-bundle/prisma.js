@@ -10,8 +10,7 @@ import { isDir, isFile, loadTsconfigCompilerOptions } from '../resolve-typescrip
 import { getParser, literalSpec, syntaxErrors } from '../scan.js'
 import { holding, nearest, projectView } from './tree.js'
 
-// The client `prisma generate` would write, running nothing of the repo: schema, config, tsconfig.json and package.json
-// are read as data. GENERATOR builds 7.10.0's in memory; an older version's is that rewritten (DOWN).
+// Runs nothing of the repo. GENERATOR builds 7.10.0's client in memory; an older version's is that rewritten (DOWN).
 
 const GENERATOR = '@prisma/client-generator-ts'
 const GENERATOR_VERSION = '7.10.0'
@@ -46,7 +45,6 @@ const packageFormat = ({ host, version }) => (dir) => {
   try { return file !== null && JSON.parse(host.readFile(file).toString('utf8')).type === 'module' ? 'esm' : 'cjs' } catch { return 'cjs' }
 }
 
-// Kept to the statements `roots` reach by any word (more than used, never less); refused if it requires what `given` lacks.
 function compiled(main, roots, parameters, given) {
   const source = readFileSync(main, 'utf8')
   const { body } = getParser().parseSync(main, source, { sourceType: 'script' }).program
@@ -119,7 +117,6 @@ function schemaEngines(near) {
       mergeSchemas: calling((files) => engine.merge_schemas(JSON.stringify({ schema: files }))),
     }
   }
-  // externalToInternalDmmf, the generator's, reads no schema: its get-dmmf has no engine.
   return { schemaEngine, externalToInternalDmmf: getDmmf({}).externalToInternalDmmf }
 }
 
@@ -201,7 +198,6 @@ function configSchema(file, text) {
     }
   }
   if (config === undefined) refuse('no default export')
-  // Each const once, against cycles.
   const peel = (node, seen = new Set()) => {
     if (['TSAsExpression', 'TSSatisfiesExpression', 'ParenthesizedExpression'].includes(node.type)) return peel(node.expression, seen)
     return node.type === 'Identifier' && consts.has(node.name) && !seen.has(node.name) ? peel(consts.get(node.name), seen.add(node.name)) : node
@@ -259,7 +255,6 @@ function generatorOptions(peer, host, config, outputDir) {
   return { target, generatedFileExtension, importFileExtension, moduleFormat, compilerBuild }
 }
 
-// A missing `from` means the client isn't the one these rewrites were written against: refused unless `optional` (null).
 function swap(text, from, to, { path, all, optional }) {
   if (typeof from === 'string' ? text.includes(from) : from.test(text)) return all ? text.replaceAll(from, () => to) : text.replace(from, () => to)
   if (optional) return null
@@ -275,13 +270,11 @@ function dropModelSchemas(text, path) {
   const match = /^config\.runtimeDataModel = JSON\.parse\((".*")\)$/mu.exec(text)
   if (match === null) throw new Error(`prisma: ${path} of the ${GENERATOR_VERSION} client holds no runtimeDataModel`)
   const model = JSON.parse(JSON.parse(match[1]))
-  // Must round-trip, or the rewrite wouldn't match the generator's own serialization.
   if (JSON.stringify(JSON.stringify(model)) !== match[1]) throw new Error(`prisma: ${path}: the runtimeDataModel does not serialize back as written`)
   for (const each of Object.values(model.models)) delete each.schema
   return text.replace(match[0], () => `config.runtimeDataModel = JSON.parse(${JSON.stringify(JSON.stringify(model))})`)
 }
 
-// 7.8.0's PrismaClientOptions, which 7.9.0 splits into interfaces.
 const UNION_OPTIONS = `export type PrismaClientOptions = ({
   /**
    * Instance of a Driver Adapter, e.g., like one provided by \`@prisma/adapter-pg\`.
@@ -298,7 +291,6 @@ const UNION_OPTIONS = `export type PrismaClientOptions = ({
 
 // The constructor example in the docs: with an adapter from 7.4.2, without before.
 const example = (indent) => [`${indent}* const prisma = new PrismaClient({\n${indent}*   adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL })\n${indent}* })\n`, `${indent}* const prisma = new PrismaClient()\n`]
-// Each version's rewrites of the next newer one's client, by file stem; none where only the stamps (STAMPS) differ.
 const DOWN = {
   '7.9.1': { [CLASS]: dropModelSchemas },
   '7.8.0': {
@@ -318,7 +310,6 @@ const DOWN = {
     // MongoDB's transactions take no isolation level.
     [CLASS]: (text, path) => swap(text, '[...P], options?: { maxWait?: number, timeout?: number, ', '[...P], options?: { ', { path, optional: true })
       ?? swap(text, '[...P], options?: { maxWait?: number, timeout?: number })', '[...P])', { path }),
-    // 7.8.0's query plan cache option.
     [NAMESPACE]: (text, path) => swap(text, /  \/\*\*\n   \* Optional maximum size for the query plan cache\.[^]*?\n  queryPlanCacheMaxSize\?: number\n/u, '', { path }),
   },
   '7.5.0': { [MODELS]: (text) => text.replace(/^export (type Get(\w+)GroupByPayload<T extends \2GroupByArgs> = )/mu, '$1') },
@@ -346,14 +337,13 @@ function asVersion(text, path, version, extension) {
   return text
 }
 
-// The generator's nested map of files, by path.
 const flatFiles = (map, at = '') => Object.entries(map).flatMap(([name, content]) => (typeof content === 'string' || Buffer.isBuffer(content) ? [[at + name, content]] : flatFiles(content, `${at}${name}/`)))
 
 const readingSchema = (path, what) => Promise.try(what).catch((cause) => { throw new Error(`prisma: ${path}: ${cause.message}`, { cause }) })
 
 const outputOf = (generator, path) => posix.resolve(posix.dirname(generator.sourceFilePath ?? path), generator.output.value)
 
-// The bundle takes what it reaches there as committed, however stale; none in node_modules, nor one env() names.
+// The bundle takes what it reaches there as committed, however stale.
 function committedOutput(host, generator, path) {
   if (generator.output === null || generator.output.fromEnvVar !== null) return undefined
   const output = outputOf(generator, path)
@@ -364,8 +354,7 @@ const ours = (generator) => generator.provider.value === PROVIDER && generator.p
 const SKIPPED = `stasis generates the ${JSON.stringify(PROVIDER)} provider's alone`
 const notGenerating = (writer, why, committed) => `not generating ${writer}: ${why}${committed === undefined ? '' : `, and takes its output, ${committed}, as committed`}`
 
-// Not warned of: with no `output`, it writes types alone into its own package (a placeholder in node_modules), but
-// with `generateDatamodel = "true"` getDatamodel() too, code a bundle may run.
+// Not warned of: with no `output` it writes types alone into its package, but with `generateDatamodel = "true"` code.
 const POTHOS = 'prisma-pothos-types'
 const needsNoOutput = (generator) => generator.provider.value === POTHOS && generator.provider.fromEnvVar === null &&
   generator.output === null && generator.config.generateDatamodel !== 'true'
@@ -477,7 +466,6 @@ async function generateSchema({ host, path, prisma, say, skip }) {
   return outputs
 }
 
-// Read from the schemas alone: a project's is the one generation took, else each a supported Prisma would take.
 export function expectedOutputs({ host, root, projects, outputs = [], reasons = new Map(), schemas, off }) {
   const generated = new Set(outputs.map(({ dir }) => dir))
   const taken = (dir, version) => {
@@ -504,7 +492,6 @@ export function expectedOutputs({ host, root, projects, outputs = [], reasons = 
   })
 }
 
-// A TypeScript import may leave the extension out, or write `.js` for a `.ts` file.
 function withoutExtension(path) {
   const stripped = path.replace(/\.d\.[mc]?ts$/iu, '')
   const ext = pathExt(stripped)

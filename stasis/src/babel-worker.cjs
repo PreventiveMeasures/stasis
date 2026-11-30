@@ -4,13 +4,8 @@ const { Worker, MessageChannel, isMainThread, parentPort, workerData } = require
 const { once } = require('node:events')
 const { availableParallelism } = require('node:os')
 
-// Babel transforms are CPU-bound and `stasis build` fires many concurrently (esbuild loads
-// files in parallel), so they run on a small worker-thread pool off the main thread. Workers
-// are unref()ed: a pending transform keeps the process alive through its open MessagePort,
-// but an idle pool never holds the process open after the build finishes.
-//
-// Babel is the project's dependency, not stasis's, so each pool is keyed by the resolved
-// @babel/core entry path and the worker loads that exact copy (passed via workerData).
+// CPU-bound, and esbuild fires many at once: a small pool, unref()ed so only a pending transform keeps the process alive.
+// Babel is the project's: a pool per resolved @babel/core path, its workers loading that exact copy.
 if (isMainThread) {
   const maxWorkers = availableParallelism() >= 4 ? 2 : 1
   const pools = new Map() // resolved @babel/core path -> [{ worker, busy }]
@@ -25,8 +20,7 @@ if (isMainThread) {
     if (workers.length < maxWorkers) {
       const worker = new Worker(__filename, { workerData: { babelPath } })
       worker.unref()
-      // unhandled top-level errors crash the process automatically, which is the desired
-      // behavior -- no need to listen to 'error'
+      // No 'error' listener: an unhandled error crashing the process is what's wanted.
       workers.unshift({ worker, busy: 0 })
     } else if (workers.length > 1) {
       workers.sort((a, b) => a.busy - b.busy)

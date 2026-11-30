@@ -16,41 +16,30 @@ const envBool = (name, value) => {
 
 const envList = (value) => value.split(',').map((s) => s.trim()).filter(Boolean)
 
-// `lockFile` and `bundle` are flag/env-only; `extra`, `entries`, `define`, TREE_FLAGS and `lockfiles` are file-only.
-// Config has a getter of each, `bundle`'s named bundleMode.
 const OPTIONS = {
   scope: { env: 'EXODUS_STASIS_SCOPE', valid: SCOPES },
   lock: { env: 'EXODUS_STASIS_LOCK', valid: LOCK_MODES },
-  // Exact lockfile path, bypassing `stasis.lock.json` discovery; bundler plugins can't set it.
   lockFile: { env: 'EXODUS_STASIS_LOCK_FILE', type: 'string' },
   bundle: { env: 'EXODUS_STASIS_BUNDLE', valid: BUNDLE_MODES },
   bundleFile: { env: 'EXODUS_STASIS_BUNDLE_FILE', type: 'string' },
-  // The bundle's, which its file's name must agree with: br (stasis.code.br) or tgz (stasis.tgz by default).
   format: { env: 'EXODUS_STASIS_FORMAT', valid: BUNDLE_FORMATS },
-  // When set, resources go to this file and code-only to bundleFile; bundle=load reads both.
   resourcesBundleFile: { env: 'EXODUS_STASIS_RESOURCES_BUNDLE_FILE', type: 'string' },
   debug: { env: 'EXODUS_STASIS_DEBUG', parse: envBool, type: 'boolean' },
-  // A forked child writes a shard the root merges. Not attested.
   childProcess: { env: 'EXODUS_STASIS_CHILD_PROCESS', parse: envBool, type: 'boolean' },
-  // Opt-in: bundle every bundled module's package.json even if the run never reached it. Not attested.
   packageJSON: { env: 'EXODUS_STASIS_PACKAGE_JSON', parse: envBool, type: 'boolean' },
-  // Undefined leaves fs untouched. Not serialized.
   fs: { env: 'EXODUS_STASIS_FS', valid: FS_MODES },
-  // undefined -> DEFAULT_BROTLI_QUALITY. Not serialized: output decompresses identically.
   brotliQuality: { env: 'EXODUS_STASIS_BROTLI_QUALITY', parse: parseBrotliQuality },
   // Compared as parsed sets, not raw strings: ['png','svg'] and 'svg,png' are the same allowlist.
   resources: { env: 'EXODUS_STASIS_RESOURCES', parse: (name, value) => parseResourcesOption('env', envList(value)), option: (value) => parseResourcesOption('options', value) },
 }
 const OPTION_KEYS = Object.keys(OPTIONS)
 
-// Config's getters of what the options give: tests of the modes, and `values`, the config a lockfile or bundle records.
 const DERIVED = {
   bundle: ({ bundle }) => bundle !== 'none' && bundle !== 'ignore',
   ignoreBundle: ({ bundle }) => bundle === 'ignore',
   writeBundle: ({ bundle }) => bundle === 'add' || bundle === 'replace',
   replaceBundle: ({ bundle }) => bundle === 'replace',
   loadBundle: ({ bundle }) => bundle === 'load',
-  // bundle=frozen: loaded, never rewritten, and disk is checked against it (load serves bytes instead).
   frozenBundle: ({ bundle }) => bundle === 'frozen',
   full: ({ scope }) => scope === 'full',
   frozen: ({ lock }) => lock === 'frozen',
@@ -62,7 +51,6 @@ const DERIVED = {
 }
 const TREE_FLAGS = ['installDevDependencies', 'lazyDependencies', 'generatePrisma']
 const CONFIG_FILE_KEYS = [...OPTION_KEYS.filter((key) => key !== 'lockFile' && key !== 'bundle'), 'extra', 'entries', 'define', ...TREE_FLAGS, 'lockfiles', ...POLICY_KEYS]
-// The one mode a stasis.config.json can pin: a run that writes, loads or ignores is given its modes explicitly.
 const CONFIG_FILE_LOCK = 'frozen'
 
 export const assertKnownKeys = (keys, known, what) => {
@@ -89,7 +77,6 @@ export class Config {
   #ownLock
   #opts
 
-  // `ownLock`: a build's, which takes no lock mode or lock file of EXODUS_STASIS_LOCK(_FILE) or stasis.config.json.
   constructor(options = {}) {
     const { env = process.env, host = diskHost, ownLock = false, ...rest } = options
     assertKnownKeys(Object.keys(rest), OPTION_KEYS, 'Config')
@@ -128,11 +115,8 @@ export class Config {
       fs: str('fs'),
       brotliQuality: this.#envValue('brotliQuality') ?? explicit.brotliQuality,
       resources: parseResourcesOption('resources', this.#env.resources !== undefined ? envList(this.#env.resources) : explicit.resources),
-      // Attested beside what a writing run reaches (State#includeExtra). Not serialized.
       extra: [],
-      // File-only, not serialized.
       policy: null,
-      // Env-only: a capturing child flushes its shard on SIGTERM (jest-worker force-kills Metro workers). Not attested.
       shardSignalFlush: envBool('EXODUS_STASIS_SHARD_SIGNAL_FLUSH', env.EXODUS_STASIS_SHARD_SIGNAL_FLUSH ?? ''),
     }
     this.#checkInvariants()
@@ -144,7 +128,6 @@ export class Config {
     return raw === undefined || !parse ? raw : parse(env, raw)
   }
 
-  // Of a key the options set.
   #explicitValue(key) {
     return OPTIONS[key].option?.(this.#explicit[key]) ?? this.#explicit[key]
   }
@@ -155,7 +138,6 @@ export class Config {
     if (brotliQuality !== undefined && !isBrotliQuality(brotliQuality)) {
       throw new RangeError(`brotliQuality must be an integer 0..11 (got ${JSON.stringify(brotliQuality)})`)
     }
-    // --fs captures into the bundle (add/replace) or serves from it (load); other modes have nothing to do.
     if (fs !== undefined && !['add', 'replace', 'load'].includes(bundle)) {
       throw new RangeError(`fs requires bundle=(add|replace|load) (got bundle='${bundle}')`)
     }
@@ -165,10 +147,9 @@ export class Config {
     if (resourcesBundleFile !== undefined && (bundle === 'none' || bundle === 'ignore')) {
       throw new RangeError(`resourcesBundleFile requires an active bundle mode (got bundle='${bundle}')`)
     }
-    // A State that writes refuses a .stasis.tgz (State#refuseWritingTgz): a build's, writing nothing, reads one.
+    // A State that writes refuses a .stasis.tgz (#claimBundlePaths): a build's, writing nothing, reads one.
     assertFormatOf(bundleFile, format, `format=${format}`)
 
-    // Write targets must be distinct: canonicalize so './x.br' vs 'x.br' and symlinks to one inode compare equal.
     const claimed = new Map()
     for (const label of ['lockFile', 'bundleFile', 'resourcesBundleFile']) {
       const value = this.#opts[label]
@@ -215,8 +196,7 @@ export class Config {
     this.#opts.policy = parsePolicy(CONFIG_FILE, config)
     this.#checkInvariants()
 
-    // Explicit constructor options are as authoritative as the env: an on-disk config can't override --scope=full.
-    // The constructor held them to agree, so the env's, where set, stands for both.
+    // Flags/env outrank the file (e.g. --scope=full); the constructor held them to agree, so env stands for both.
     try {
       for (const key of CONFIG_FILE_KEYS) {
         if (this.#env[key] !== undefined) {
@@ -230,7 +210,6 @@ export class Config {
     }
   }
 
-  // Read-only: a getter of each value, and of each DERIVED of them.
   static {
     for (const key of [...OPTION_KEYS, 'extra', 'policy', 'shardSignalFlush']) {
       Object.defineProperty(this.prototype, key === 'bundle' ? 'bundleMode' : key, { get() { return this.#opts[key] } })
@@ -240,7 +219,6 @@ export class Config {
     }
   }
 
-  // As a stasis.config.json holds it: `lock` only where it is the one a file can pin, `bundle` never.
   get json() {
     const { scope, lock, resources } = this.#opts
     const data = { scope }

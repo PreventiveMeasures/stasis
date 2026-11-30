@@ -2,8 +2,6 @@ import { assert, assertScope, isPlainObject, mapFiles, mergedParts, moduleFileKe
 
 const VERSION = 0
 
-// A lockfile, to the parts it shares with a bundle: it records what the directory, or tarball and patch, a package was
-// installed from are, and the copies it ships, so it can be audited alone.
 const LOCKFILE = { what: 'lockfile', regenerate: 'lockfile (lock=replace)', metadata: ['directory', 'integrity', 'patch', 'vendored'] }
 
 export class Lockfile {
@@ -11,9 +9,7 @@ export class Lockfile {
 
   version = VERSION
 
-  // Where a GitHub build's (`stasis github-bundle`'s) was built, as a bundle's `repo`; validated on every
-  // assignment, and frozen. Only github-bundle writes one, and holds a build to it; `stasis validate` reads own code
-  // of it. Neither `stasis bundle` nor `stasis run` reads one: a merge, or a lockfile of a bundle, carries none.
+  // Only `stasis github-bundle` writes one; a merge, or a lockfile of a bundle, carries none.
   #repo
   get repo() {
     return this.#repo
@@ -28,7 +24,7 @@ export class Lockfile {
     this.repo = repo
     this.entries = entries ?? new Set()
     this.modules = modules ?? new Map()
-    // conditions -> parent -> specifier -> resolved file, and file -> format: null only on an in-memory construct.
+    // null only on an in-memory construct.
     this.imports = imports ?? null
     this.formats = formats ?? null
     this.executable = executable ?? new Set() // files only, never a `directory`
@@ -58,12 +54,11 @@ export class Lockfile {
     return JSON.stringify(store, undefined, 2) + '\n'
   }
 
-  // A strict union: buckets must agree, and a file in both must carry the identical hash (fail closed).
   merge(other, label = 'lockfile merge', options) {
     return new Lockfile(mergedParts(this, other, label, options))
   }
 
-  // merge, refusing a file both record whose execute bit `other` gives otherwise (merge lets `other`'s win).
+  // merge lets `other`'s execute bit win.
   mergeAgreeing(other, label = 'lockfile merge', options) {
     const merged = this.merge(other, label, options)
     const recorded = moduleFileKeys(this.modules, { scope: this.config.scope })

@@ -6,8 +6,7 @@ import { diskHost } from '@exodus/stasis-core/host'
 import { RELATIVE_REQUEST } from './resolve-node.js'
 import { hostMemo } from './vfs-bundle/lazy.js'
 
-// tsc-style module resolution (`--typescript`) for scan.js and resolve-fields.js: it only completes a miss with
-// an on-disk TypeScript source, so a resolution that succeeded is never rewritten (an on-disk `.js` beats its `.ts`).
+// --typescript only completes a miss: a resolution that succeeded is never rewritten (a `.js` beats its `.ts`).
 
 const TS_SIBLING_EXTS = new Map([
   ['.js', ['.ts', '.tsx']],
@@ -70,7 +69,6 @@ export function nearestPackage(file, host = diskHost, read = readManifest) {
   }
 }
 
-// `dir` and each directory above it, up to the nearest node_modules or the root: those a package there may hold.
 function* packageDirs(dir) {
   for (; basename(dir) !== 'node_modules'; dir = dirname(dir)) {
     yield dir
@@ -78,10 +76,9 @@ function* packageDirs(dir) {
   }
 }
 
-// A `.d.ts` is types-only, erased at runtime: no resolution lands on one.
+// A `.d.ts` is erased at runtime: no resolution lands on one.
 export const isSourceFile = (path, host = diskHost) => !isTypeDeclaration(path) && isFile(path, host)
 const firstSource = (candidates, host) => candidates.find((path) => isSourceFile(path, host)) ?? null
-// tsc's pick for a JS output, the first of its TS siblings on disk: null for none.
 export const typescriptSource = (output, host) => firstSource(typescriptSiblings(output), host)
 
 function probeFile(base, exts, host) {
@@ -91,7 +88,6 @@ function probeFile(base, exts, host) {
 
 const probeIndex = (dir, exts, host) => firstSource(exts.map((ext) => join(dir, `index${ext}`)), host)
 
-// `dirOnly` skips the file rules ('.', '..', a trailing '/'). An unbuilt output's source is probed without `outputs`.
 function probeTypescriptTarget(base, { js = false, dirOnly = false, outputs, host }) {
   // tsc's tryAddingExtensions order; `.js`/`.jsx` only with `js`, for a path Node never probed (a tsconfig paths target).
   const exts = js ? ['.ts', '.tsx', '.js', '.jsx'] : ['.ts', '.tsx']
@@ -120,8 +116,7 @@ function leniently(lenient, read) {
   }
 }
 
-// dir -> the compiler options of its tsconfig.json, each loaded once: null where it has none. `lenient` is for builds
-// that only hint: a tsconfig.json that doesn't load maps nothing rather than failing them.
+// `lenient` is for builds that only hint: a tsconfig.json that doesn't load maps nothing rather than failing them.
 function tsconfigsOf(host, lenient) {
   const configs = hostMemo(host)
   return (dir) => configs(dir, () => {
@@ -150,8 +145,7 @@ function packageHolding(path, host) {
   return null
 }
 
-// tsc's tryLoadInputFileForPath. Call it only once `path` missed, as it reads the tsconfig.json. `pkgDir`: the
-// package naming `path`, whose `outDir` may lie outside it.
+// tsc's tryLoadInputFileForPath: only once `path` missed, as it reads the tsconfig. `pkgDir`'s outDir may lie outside it.
 export function fromOutputSource(path, probeSource, { outputs, host = diskHost, pkgDir } = {}) {
   if (outputs == null) return null
   const owner = pkgDir ?? packageHolding(path, host)
@@ -170,8 +164,7 @@ function expandTarget(value, wildcard, conditions) {
   return key === undefined ? [] : expandTarget(value[key], wildcard, conditions)
 }
 
-// Exact key first (never one with a '*'), else the longest prefix (with `longest`, then the longest key), the first of
-// a tie: with `longest`, Node's PATTERN_KEY_COMPARE order.
+// Exact key first (never one with a '*'), else the longest prefix; with `longest`, Node's PATTERN_KEY_COMPARE order.
 function bestKey(map, spec, longest) {
   if (Object.hasOwn(map, spec) && !spec.includes('*')) return { key: spec, wildcard: null }
   let best = null
@@ -190,7 +183,6 @@ function bestKey(map, spec, longest) {
 // Node's PACKAGE_TARGET_RESOLVE refuses a target leaving the package ('..' hops and node_modules re-entry).
 const validRelativeTarget = (target) => target.startsWith('./') && !target.split('/').some((seg) => seg === '..' || seg === 'node_modules')
 
-// `key`: '.', './sub' or '#name'. Exports sugar (a bare string, array or conditions object) is the '.' target.
 // Substitution only, as Node requires exports and imports targets to name exact files.
 export function typescriptExportsTarget(pkgDir, exports, key, { conditions = new Set(), host = diskHost, outputs = tsconfigOutputsOf({ host }) } = {}) {
   if (exports == null) return null
@@ -208,8 +200,7 @@ export function typescriptExportsTarget(pkgDir, exports, key, { conditions = new
   return null
 }
 
-// tsconfig.json is JSONC: its comments go, then any comma before a closing bracket, each but in a string (one left
-// open runs to the end). A config that exists but does not parse fails closed.
+// tsconfig.json is JSONC: comments, then trailing commas, go, but in a string (one left open runs to the end).
 const JSONC_STRING = String.raw`"(?:[^"\\]|\\[^]?)*(?:"|$)`
 const JSONC_COMMENTS = new RegExp(String.raw`(${JSONC_STRING})|//[^\n]*|/\*[^]*?(?:\*/|$)`, 'gu')
 const JSONC_TRAILING_COMMAS = new RegExp(String.raw`(${JSONC_STRING})|,(?=\s*[\]}])`, 'gu')
@@ -325,7 +316,6 @@ export function packageTsconfigPaths(cwd, { host = diskHost, lenient = false, pr
     if (workspaceRoot === null) return projectPackage
     return packageDirs(dirname(realpathOr(parentFile, host))).find((dir) => dir === workspaceRoot || holdsNamedPackage(dir, host)) ?? null
   }
-  // A package's tsconfig.json is loaded once, for its `paths` and its outputs alike.
   const configs = tsconfigsOf(host, lenient)
   const matcherOf = memoized((dir) => {
     const options = configs(dir)
@@ -346,19 +336,15 @@ const IN_NODE_MODULES = /(?:^|[\\/])node_modules(?:[\\/]|$)/u
 
 // By real path: workspace packages linked in through node_modules really lie outside it, so they keep the mapping.
 export const inNodeModules = (file, host = diskHost) => IN_NODE_MODULES.test(realpathOr(file, host))
-// `path` (null for none) where it lies outside node_modules, else null.
 export const outsideNodeModules = (path, host) => (path == null || inNodeModules(path, host) ? null : path)
 
-// A specifier naming a path: relative, as Node takes one, or absolute.
 export const isPathRequest = (spec) => RELATIVE_REQUEST.test(spec) || isAbsolute(spec)
 
-// Where a tsconfig `paths` alias points a bare specifier imported from outside node_modules.
 export function typescriptAliasTargets(parentFile, spec, paths, host) {
   if (paths === null || isPathRequest(spec) || spec.startsWith('#') || inNodeModules(parentFile, host)) return []
   return paths.matchPaths(spec, parentFile)
 }
 
-// Always null from or into node_modules. `paths`: a tsconfig paths matcher, whose `outputs` map unbuilt outputs.
 export function resolveTypescriptFallback(parentFile, spec, { conditions = new Set(), paths = null, host = diskHost } = {}) {
   if (inNodeModules(parentFile, host)) return null
   return outsideNodeModules(typescriptTarget(parentFile, spec, { conditions, paths, host }), host)

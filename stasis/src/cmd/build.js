@@ -20,7 +20,6 @@ import { parseFileWithKind } from '../parse.js'
 import { getParser, syntaxErrors } from '../scan.js'
 import { writeFile } from './output.js'
 
-// Bundle.fromLockfile's, each attested file read from disk under `root`.
 export function bundleFromLockfile(lockfile, { root }) {
   const read = (file) => {
     try {
@@ -38,7 +37,6 @@ const BUILDABLE_FORMATS = new Set([
   'css', 'resource', 'resource:base64', 'directory', 'stat:file', 'stat:directory',
 ])
 
-// esbuild is an optional peer dependency: the local install's, else a global one.
 async function importEsbuild() {
   let mod
   try {
@@ -76,8 +74,7 @@ function resolveGlobalEsbuild() {
   return undefined
 }
 
-// The recorded entry `entryArg` names (by its path from `cwd` too), else the artifact's only one, as long as it and
-// what it reaches can be built: another entry or a `stasis add` attachment doesn't block it.
+// Only it and what it reaches must be buildable: another entry or a `stasis add` attachment doesn't block it.
 function buildableEntry(artifact, entryArg, { cwd, root, label }) {
   if (artifact.config.scope !== 'full') {
     throw new Error(
@@ -115,7 +112,6 @@ function buildableEntry(artifact, entryArg, { cwd, root, label }) {
   return entry
 }
 
-// A bundle-load State serving `bundle`, with no discovery on disk (no package.json, config or stray stasis.code.br).
 function loadStateForBundle(root, bundle) {
   const state = new State(root, { bundle: 'load', lock: 'ignore', scope: bundle.config.scope, skipDiscovery: true })
   const served = Map.groupBy(bundle.sources, ([file]) => Bundle.isResourceFormat(bundle.formats.get(file)))
@@ -130,11 +126,10 @@ function loadStateForBundle(root, bundle) {
 
 const asBytes = (source) => (Buffer.isBuffer(source) ? source : Buffer.from(source))
 
-// The bytes the artifact carries for `file`, verified by getFile.
+// Verified by getFile.
 const readCarried = (state, file) => asBytes(state.getFile(pathToFileURL(resolve(state.root, file)).toString()).source)
 
-// Each Metro asset served as the module Metro builds of it (@preventive/rn's), from the artifact's bytes, never disk,
-// its require of the registry added as Metro adds it.
+// From the artifact's bytes, never disk; its require of the registry added as Metro adds it.
 function metroAssetResource(state, platform, built) {
   const listing = bundleDirHost(state)
   const registryFor = assetRegistryResolver(platform, state.sources)
@@ -151,8 +146,7 @@ function metroAssetResource(state, platform, built) {
   }
 }
 
-// --flow, as Metro's Babel builds a file: Flow types stripped from a file marked `@flow`, else only where
-// esbuild can't parse it; what still doesn't parse fails the build in esbuild.
+// As Metro's Babel builds a file: Flow stripped from a file marked `@flow`, else only where esbuild can't parse it.
 function createFlowTransform(esbuild) {
   return async (source, { path, loader }) => {
     if (!FLOW_EXTS.has(extname(path))) return undefined
@@ -176,8 +170,7 @@ const chainTransforms = (first, second) => async (source, file) => {
   return (await second(firstMade?.contents ?? source, { ...file, loader: firstMade?.loader ?? file.loader })) ?? firstMade
 }
 
-// The build's `flags` under `entry`'s options in the stasis.config.json the artifact carries that say how its code is
-// built, where the flags given leave them unset (flow not under --babel, whose config compiles it), each taken said.
+// Only where the flags given leave them unset (flow not under --babel, whose config compiles it).
 function withConfigOptions(state, entry, flags) {
   if (!state.sources.has(CONFIG_FILE) && !state.resources.has(CONFIG_FILE)) return flags
   const carried = `stasis build: the artifact's ${CONFIG_FILE}`
@@ -188,10 +181,9 @@ function withConfigOptions(state, entry, flags) {
     throw new Error(`${carried} is not valid JSON`, { cause })
   }
   const entries = config?.entries
-  // The config's own `define` is every entry's, named in its entries or not, and no entry's own is beside it.
   const shared = config?.define !== undefined
   if (entries !== undefined && !isPlainObject(entries)) throw new Error(`${carried}: entries must be an object`)
-  // As `stasis bundle` names it: by its path, else by a glob pattern matching it, none of them in a node_modules.
+  // As `stasis bundle` names it.
   const what = (key) => `${carried}: entries ${JSON.stringify(key)}`
   const matches = (key) => isGlobPattern(key) && !hasNodeModulesSegment(entry) && posix.matchesGlob(entry, entryGlob(what(key), key))
   const keys = Object.keys(entries ?? {})
@@ -248,8 +240,7 @@ function withConfigOptions(state, entry, flags) {
   return { loader, flow, define, metro }
 }
 
-// Run `stasis build`: esbuild over one recorded entry, following the artifact's recorded import graph exactly,
-// not esbuild's resolver: `external` only steers the specifiers it doesn't record.
+// Run `stasis build` (doc/build.md). `external` only steers the specifiers the artifact doesn't record.
 export async function buildCommand({
   cwd = process.cwd(), artifact, entry, output, format, platform = 'node', babel = false, flow = false, minify = false,
   sourcemap = false, define = {}, external = [], loader = {}, metro, assetsDest,
@@ -263,7 +254,7 @@ export async function buildCommand({
   if (flow && babel) {
     throw new Error("stasis build: --flow and --babel don't combine: pass one")
   }
-  // --platform=hermes is stasis's target, esbuild's 'neutral': code downleveled to Hermes' dialect, and no ESM.
+  // --platform=hermes is stasis's target, esbuild's 'neutral': code downleveled to Hermes' dialect.
   const hermes = platform === 'hermes'
   format ??= hermes ? 'iife' : 'esm'
   if (hermes && format === 'esm') {
@@ -271,7 +262,6 @@ export async function buildCommand({
   }
   const artifactAbs = resolve(cwd, artifact)
   const { kind, artifact: parsed } = parseFileWithKind(artifactAbs)
-  // Paths are the artifact's directory's, where a lockfile's sources are read and verified.
   const root = dirname(artifactAbs)
   const selectedEntry = buildableEntry(parsed, entry, { cwd, root, label: artifact })
 
@@ -280,8 +270,7 @@ export async function buildCommand({
   const entryPoint = resolve(state.root, selectedEntry)
 
   ;({ loader, flow, define, metro } = withConfigOptions(state, selectedEntry, { loader, flow, babel, define, metro }))
-  // As `stasis bundle --metro` reads the files; METRO_RELEASE_DEFINE's names too, since outside Metro's
-  // prelude `__DEV__` is no global at all.
+  // As `stasis bundle --metro` reads the files; outside Metro's prelude `__DEV__` is no global at all.
   if (metro !== undefined) {
     if (loader['.js'] === undefined) loader = { ...loader, '.js': 'jsx' }
     if (!babel) flow = true
@@ -301,8 +290,7 @@ export async function buildCommand({
 
   const outAbs = resolve(cwd, output)
   const asFile = /\.[cm]?js$/u.test(output)
-  // Never overwrite a file the artifact attests: esbuild's own overwrite check fires only after writing
-  // (corrupting a lockfile's hash), so it builds write:false and each output is checked before any is written.
+  // Never overwrite an attested file: esbuild checks only after writing, so it builds write:false and checks first.
   const attested = new Set([...state.sources.keys(), ...state.resources.keys()].map((f) => resolve(state.root, f)))
 
   const result = await esbuild.build({

@@ -33,11 +33,9 @@ function readPackageJSON(host, pkgAbsolute) {
   return json
 }
 
-// The format of a .js/.ts by its package's `type`. With none, Node decides by syntax detection: either is possible,
-// commonjs the default.
+// With no `type`, Node decides by syntax detection: either is possible, commonjs the default.
 const TYPED_FORMATS = { __proto__: null, '.js': { commonjs: 'commonjs', module: 'module' }, '.ts': { commonjs: 'commonjs-typescript', module: 'module-typescript' } }
 
-// 'import' or 'require', as a condition list or #conditionsKey asserts; null for '*' or a set naming both or neither.
 function resolutionContext(conditions) {
   const list = typeof conditions === 'string' ? conditions.split(' (with: ')[0].split(', ') : conditions
   const asImport = list.includes('import')
@@ -68,13 +66,10 @@ export class State {
   formats = new Map()
   modules = new Map()
   imports = new Map()
-  // Disk is authoritative: a file that lost its execute bit drops out.
   executable = new Set()
   config
   root
   #parent
-  // Shared with sidecars: every record's `dirs`, the `files` of each absorbed with ATTESTED_METADATA, and the
-  // `bundles`' own record of each package they attest something of, which the run's record may not take.
   #absorbed = { dirs: new Set(), files: new Map(), bundles: new Map() }
   #attestedByBundle = new Set()
   #isPreload = false
@@ -82,22 +77,15 @@ export class State {
   #policy = null
   #linksOf = null
   #claims = new Map()
-  // Whether it claims its write paths: a build's, writing nothing, doesn't.
   #claim
-  // Its sidecars by mode: writeBundle ones contribute to the lockfile, loadBundle ones are served from (getFs*Family).
   #sidecars = { writeBundle: new Set(), loadBundle: new Set() }
-  // The loaded lockfile's { imports, formats }: may be supersets of what a run observes, so kept apart from the
-  // live maps.
+  // The loaded lockfile's { imports, formats }, kept apart from the live maps: they may be supersets of a run's.
   #lock = null
-  // What THIS process recorded, not the seeded baseline: shardSnapshot forwards only these.
   #observed = new Set()
   #reasonFiles = new Map()
-  // 'run' files it loaded itself, and ones it only fs-read after a plugin attached (#reasonClaims).
   #runOwn = new Set()
   #fsReadPostPlugin = new Set()
   #pluginAttached = false
-  // [source, { imports, formats }] a frozen run holds what it reaches to (a frozen lockfile's and bundle's), apart
-  // from the live maps its edges and formats extend: anything one never recorded is rejected.
   #frozenBy = []
   #observedResolutions = new Map()
   #executedFiles = new Set()
@@ -106,12 +94,9 @@ export class State {
   // Keys backfilled native edges, so the lockfile is Node-version-stable.
   #requireConditions = null
   #preloadRoot = null
-  // The text write() last wrote of each artifact, which it skips writing again.
   #written = new Map()
   #absorbedRepos = new Map()
 
-  // `preload`: the unique preload State. `parent`: a sidecar sharing the parent's hashes/entries/modules.
-  // `skipDiscovery`: caller-populated, read-only, NO filesystem discovery. The rest go to Config.
   constructor(root, options = {}) {
     const { preload: isPreload = false, parent: parentState, preloadRoot, skipDiscovery = false, host = diskHost, env = process.env, claim = true, checkPolicy = true, ...configOptions } = options
     this.config = new Config({ ...configOptions, env, host })
@@ -121,7 +106,6 @@ export class State {
     assert.ok(!(isPreload && parentState), 'preload and parent are mutually exclusive')
     this.#isPreload = isPreload
 
-    // The code half of the bundle, and where it is read from.
     let sources, sourcesPath
     if (parentState) {
       // A sidecar shares the parent's maps and attestation: a version skew is unsound (another copy is fine).
@@ -140,7 +124,6 @@ export class State {
       assert.ok(this.config.bundleFile, 'sidecar State requires bundleFile')
       // Before it absorbs anything into what it shares.
       if (claim && this.config.writeBundle) this.#claimBundlePaths('sidecar ')
-      // frozenBundle too: it has its own attestation snapshot to build. What it absorbs reaches the parent.
       sourcesPath = this.config.bundleFile
       if (this.config.bundle) sources = this.#readMaybe(sourcesPath)
     } else {
@@ -170,7 +153,6 @@ export class State {
         if (dirname(cursor) === cursor) break
       }
 
-      // The top-level package.json by default; a stasis.config.json opts a dir in.
       this.root = potentialRoots.at(-1)
       assert.ok(this.root, `stasis: no package.json found at or above ${resolve(root)}`)
 
@@ -178,12 +160,10 @@ export class State {
       const explicitLockPath = this.config.lockFile
       // A flag/env `bundleFile` is rootDir-INDEPENDENT, so NOT a root signal: else load's root could diverge.
       const explicitBundlePath = this.config.bundleFile
-      // Where no root has a signal, the outermost's: explicit artifacts load against it.
       let lockProbe
       for (const rootDir of potentialRoots) {
         const config = readFileSyncMaybe(rootDir, CONFIG_FILE, 'utf-8', this.#host)
         lockProbe = explicitLockPath ? null : readFileSyncMaybe(rootDir, LOCK_FILE, 'utf-8', this.#host)
-        // Root signals: a config, a lockfile, or a bundle at a DEFAULT path (an explicit one still loads, below).
         const bundleThere = !explicitBundlePath && [BUNDLE_FILE, TGZ_FILE].some((name) => this.#exists(join(rootDir, name)))
         if (config === null && lockProbe === null && !bundleThere) continue
         this.root = rootDir
@@ -220,9 +200,8 @@ export class State {
       this.#frozenBy.push(['frozen bundle', { imports: structuredClone(this.imports), formats: new Map(this.formats) }])
     }
     if (parentState) {
-      // Its own bundles' alone: its parent's are held already.
       if (this.#attestedByBundle.size > 0) this.#holdToInstalled(this.#bundlePath)
-      // AFTER every fallible step, so a throw leaves no dead reference. A frozen sidecar joins neither registry.
+      // AFTER every fallible step, so a throw leaves no dead reference.
       for (const mode of ['writeBundle', 'loadBundle']) if (this.config[mode]) parentState.sidecars(mode).add(this)
     } else {
       this.#holdToInstalled(this.#lock === null ? this.#bundlePath : this.#lockPath)
@@ -236,12 +215,9 @@ export class State {
     return this.#host.stat(p) !== null
   }
 
-  // The ATTESTED_METADATA absorbed of the artifact at `path`, and what each bundle attests, held to how each
-  // package was installed; kept as recorded where no account tells (nothing installed, as where a bundle runs).
   #holdToInstalled(path) {
     const { files, bundles } = this.#absorbed
-    // What only its bundles attest of a package is its record's too where they hold every file of it; else
-    // it stays theirs, which a run writing its bundle again would drop: refused.
+    // What only bundles attest joins the record if they hold all its files; else a bundle rewrite drops it: refused.
     for (const dir of this.#attestedByBundle) {
       const [module, own] = [this.modules.get(dir), bundles.get(dir)]
       const alone = Object.fromEntries(ATTESTED_METADATA.filter((field) => module[field] === undefined && own[field] !== undefined).map((field) => [field, own[field]]))
@@ -256,8 +232,6 @@ export class State {
     heldToAccounts(bundles, accounts, `${relative(this.root, this.#bundlePath)}: `)
   }
 
-  // A bundle's record of a package merged into the State's (`record`, if any). What it alone attests agrees
-  // with every other bundle's of the files it covers (mergeModuleMaps), and is taken once all are absorbed.
   #absorbBundleRecord(dir, info, record, what) {
     const { dirs, files, bundles } = this.#absorbed
     dirs.add(dir)
@@ -265,12 +239,9 @@ export class State {
       this.#attestedByBundle.add(dir)
       const known = bundles.get(dir)
       bundles.set(dir, known === undefined ? info : mergeModuleMaps(new Map([[dir, known]]), new Map([[dir, info]]), 'bundle').get(dir))
-      // A later bundle's files (a sidecar's) of what it attests alike are absorbed, not this run's.
       const baseline = files.get(dir)
       if (baseline && ATTESTED_METADATA.every((field) => record?.[field] === undefined || sameAttested(field, record[field], info[field]))) for (const rel of Object.keys(info.files)) baseline.add(rel)
     }
-    // One attesting none of what the record took already (a sidecar's, after its parent's) adds no
-    // file to it where its files are the record's too: the value was recorded without them.
     const lacked = this.config.writeBundle && record ? ATTESTED_METADATA.find((field) => record[field] !== undefined && info[field] === undefined) : undefined
     const added = lacked === undefined ? undefined : Object.keys(info.files).find((rel) => !(files.get(dir)?.has(rel) ?? Object.hasOwn(record.files, rel)))
     if (added !== undefined) assert.fail(`bundle: module '${dir}' ${lacked} is recorded of one side's files, not of '${moduleFileKey(dir, added)}' the other adds`)
@@ -279,12 +250,10 @@ export class State {
     return moduleInfo(record === undefined ? { ...info, ...alone, files: Object.create(null) } : { ...withMetadataOf(record, info, what), ...alone })
   }
 
-  // Not what a lockfile alone locks (what an install would lay out, not what one did), nor onto a record
-  // absorbed, whose other files this run may not have read: of a file this run adds, an install record tells.
+  // Not what a lockfile alone locks: that's what an install would lay out, not what one did.
   #recordInstalled() {
     const accounts = installedAccounts(this.modules, this.root, { locate: true })
     heldToAccounts(this.modules, accounts)
-    // Onto an absorbed record, what attests nothing alone (a patch's file), its other files perhaps not this run's.
     for (const [dir, account] of accounts) if (!account.locked) this.modules.set(dir, (this.#absorbed.dirs.has(dir) ? withFilledOf : withMetadataOf)(this.modules.get(dir), account))
     for (const [dir, files] of this.#absorbed.files) {
       const [module, account] = [this.modules.get(dir), accounts.get(dir)]
@@ -299,7 +268,6 @@ export class State {
     return readFileSyncMaybe(dirname(path), basename(path), encoding, this.#host)
   }
 
-  // Lockfile.parse requires both imports and formats, so an absorbed lockfile always attests them.
   #absorbLockfile(lock, lockPath) {
     if (lock && !this.config.useLockfile && !this.config.ignoreLockfile) throw new Error(`Unexpected ${lockPath} with config.lock = 'none'`)
     if (!lock || !this.config.useLockfile || this.config.replaceLockfile) return
@@ -320,9 +288,6 @@ export class State {
     this.#lock = { imports: lockfile.imports, formats: lockfile.formats }
   }
 
-  // A bundle half as read from `path`, unless this run replaces it: its files to this.resources where a resource
-  // format tags them (all of the resources half's), else to this.sources. `executable` is unioned: a lockfile or the
-  // other half may have contributed.
   #absorbBundle(half, path, bytes) {
     if (!bytes || !this.config.bundle || this.config.replaceBundle) return
     const bundle = parseBundleFile(bytes, path)
@@ -332,8 +297,7 @@ export class State {
     assert.equal(bundle.config.scope, this.config.scope)
     this.#assertLoaded(bundle, path)
     if (half === 'resources') {
-      // The resources half of a split layout carries ONLY resource-format files: populated imports/entries mean
-      // mixed halves or tampering, widening trust on the code side.
+      // Populated imports/entries mean mixed halves or tampering, widening trust on the code side.
       assert.equal(bundle.imports.size, 0, `resources bundle ${path} must have empty imports`)
       assert.equal(bundle.entries.size, 0, `resources bundle ${path} must have empty entries`)
       for (const [file, format] of bundle.formats) {
@@ -366,7 +330,6 @@ export class State {
     }
   }
 
-  // Cross-checked against the loaded lockfile, else absorbed as the source of truth.
   #mergeBundleMetadata(bundle) {
     if (this.#lock !== null) {
       if (bundle.entries.size > 0) {
@@ -378,7 +341,6 @@ export class State {
         assert.equal(info.name, lockModule.name)
         // Strict, absent included: every absorb site requires v1, so a missing version is a real identity.
         assert.equal(info.version, lockModule.version, `bundle module ${dir} version mismatch with lockfile`)
-        // The bundle's metadata is taken where the lockfile records none, to be written again.
         this.modules.set(dir, this.#absorbBundleRecord(dir, info, lockModule, `bundle module ${dir} (against the lockfile)`))
         for (const rel of Object.keys(info.files)) assert.ok(Object.hasOwn(lockModule.files, rel), `bundle file ${dir}/${rel} missing in lockfile`)
       }
@@ -404,7 +366,6 @@ export class State {
       for (const [dir, info] of bundle.modules) {
         const existing = this.modules.get(dir)
         if (existing !== undefined) {
-          // A dir may be added twice (code + resource halves).
           assert.equal(info.name, existing.name, `bundle ${dir} name mismatch`)
           assert.equal(info.version, existing.version, `bundle ${dir} version mismatch`)
         }
@@ -423,8 +384,7 @@ export class State {
     }
   }
 
-  // Under the exact conditions key, else only where every condition set agrees on one target. An observed edge
-  // from a workspace parent in node_modules scope may be unknown.
+  // An observed edge from a workspace parent in node_modules scope may be unknown.
   #assertAttestedResolution(attestation, source, { key, parent, specifier }, file, { what = 'observed', targetPlatform } = {}) {
     const edge = `'${specifier}' from ${parent} (${key})`
     let attested = attestation.get(key)?.get(parent)?.get(specifier)
@@ -473,7 +433,6 @@ export class State {
     return this.#claims.get(canonical)
   }
 
-  // Refuse a path another live State (ANY copy) already claims; canonicalized so `./x`/`x`/symlinks compare equal.
   #claimWritePath(key, prefix = '') {
     const value = this.config[key]
     if (!value) return
@@ -505,19 +464,16 @@ export class State {
     }
   }
 
-  // linksOn() of the root: what the State records under a link is its target's.
   get #links() {
     return (this.#linksOf ??= linksOn(this.root, this.#host))
   }
 
-  // The Policy's path rules on a path recorded without reading it, in the attested zone and recorded nowhere yet.
   #checkUnreadPath(file) {
     if (this.#policy !== null && (this.config.full || hasNodeModulesSegment(file)) && !this.hashes.has(file) && !this.formats.has(file)) {
       this.#policy.assertPath(file, undefined, this.#links(file))
     }
   }
 
-  // Before a run verifies against, serves or (adding to it) rewrites an artifact the Policy refuses.
   #assertLoaded(artifact, path) {
     this.#policy?.assertArtifact(artifact, { hint: ` -- recorded in ${relative(this.root, resolve(path))}; rebuild it (lock=replace / bundle=replace)`, links: this.#links })
   }
@@ -541,14 +497,11 @@ export class State {
     return pathToFileURL(resolve(this.root, file)).toString()
   }
 
-  // As opposed to known by a stat record or a seeded hash alone.
   #bundled(file) {
     return this.sources.has(file) || this.resources.has(file)
   }
 
-  // { absolute, file }: `file` the project-relative key (this.relative's), undefined outside the root. A node_modules
-  // file whose REAL path is outside node_modules is a linked-in workspace source (pnpm): its real one's. Cached, sound
-  // only because the tree holds still mid-run; the cached result is shared: never mutate it.
+  // A linked-in workspace source (pnpm) keys by its REAL path. Cached, as the tree holds still: never mutate a result.
   #canonical = memoized((url) => {
     const absolute = this.absolute(url)
     const file = this.#keyOf(absolute)
@@ -560,19 +513,16 @@ export class State {
     return { absolute: real, file: realFile }
   })
 
-  // As this.relative, but undefined outside the project root.
   #keyOf(absolute) {
     const file = relative(this.root, absolute)
     return relativeEscapes(file) ? undefined : file === '' ? '.' : file
   }
 
-  // Throws, as this.relative, for a URL outside the project root.
   #canonicalFile(url) {
     const { absolute, file } = this.#canonical(url)
     return file ?? this.relative(absolute)
   }
 
-  // Undefined outside the project root: the shims then pass through.
   #canonicalFileMaybe(url) {
     try { return this.#canonical(url).file } catch { return undefined }
   }
@@ -583,7 +533,6 @@ export class State {
     return file !== undefined && splitNodeModulesPath(file) !== null
   }
 
-  // Cached: a require() asks up to three times.
   excludedModule(url) {
     if (!this.config.policy?.excludesModules || !url.startsWith('file:')) return undefined
     this.#excluded ??= memoized(moduleExcluder([this.config.policy], this.root, this.#host))
@@ -599,11 +548,9 @@ export class State {
       if (packageJSONStat(this.#host, candidate)?.isFile()) return candidate
       if (dir === this.root || dirname(dir) === dir) break
     }
-    // Unreachable: state.root is resolved to a dir that has package.json.
     assert.fail(`no package.json at or above directory ${this.relative(dirAbsolute)}`)
   }
 
-  // The owning package bucket, registered. `synthetic` (EMPTY_MODULE_PATH) must NOT exist on disk.
   #locateModule(url, { directory = false, synthetic = false } = {}) {
     const { absolute } = this.#canonical(url)
     const file = this.#canonicalFile(url)
@@ -619,7 +566,6 @@ export class State {
 
     // findPackageJSON may land on a `{"type":"module"}` marker lacking name/version.
     const { dir: nmRoot, rel: nmRel } = splitNodeModulesPath(file) ?? {}
-    // rootPkg: a dependency's package.json, whose repo is read only where a record lacks one.
     let pkgAbsolute, rootPkg, name, version, vendored, subpackage
     if (nmRoot) {
       pkgAbsolute = resolve(this.root, nmRoot, 'package.json')
@@ -627,11 +573,9 @@ export class State {
       ;({ name, version } = rootPkg)
       assert.ok(name, `Missing name in ${this.relative(pkgAbsolute)}`)
       assert.ok(version, `Missing version in ${this.relative(pkgAbsolute)}`)
-      // A package.json of a package vendored into this one names that package: the file is listed in `vendored`.
       const vendor = vendoredPackageOf(nmRel, name, this.#manifestsBelow(nmRoot))
       vendored = vendor?.vendored
       if (closestPkgAbsolute !== pkgAbsolute && !vendor?.below) {
-        // A subpackage whose own package.json is the closest has its own version.
         subpackage = this.#subpackageOf(nmRoot, nmRel, closestPkg, name)
         const held = subpackage !== undefined && closestPkg.name !== undefined ? undefined : this.#heldManifest(nmRoot, nmRel, closestPkgAbsolute, closestPkg)
         if (held && !isPackagesManifest(held.file, held.pkg, rootPkg)) assert.fail(`Inconsistent data between ${held.file} and ${this.relative(pkgAbsolute)}`)
@@ -664,7 +608,6 @@ export class State {
       assert.fail(`module identity mismatch for '${dir}': artifact records ` +
         `'${module.name}@${module.version ?? '(none)'}', package.json has '${name}@${version ?? '(none)'}'${hint}`)
     }
-    // A dependency's repo is metadata, its package.json's, held to nothing: a record with none gets it.
     const repo = module.repo === undefined && rootPkg ? packageRepo(rootPkg) : undefined
     if (repo !== undefined) this.modules.set(dir, moduleInfo({ ...module, repo }))
 
@@ -678,7 +621,7 @@ export class State {
     }
   }
 
-  // The closest package.json, or past `private` ones (npm publishes none, so they name no package) the nearest named one.
+  // Past `private` ones: npm publishes none, so they name no package.
   #heldManifest(nmRoot, nmRel, closestAbsolute, closest) {
     if (closest.private !== true) return { file: this.relative(closestAbsolute), pkg: closest }
     const below = this.#manifestsBelow(nmRoot)
@@ -689,8 +632,7 @@ export class State {
     return found && { file: this.relative(resolve(this.root, nmRoot, found.dir, 'package.json')), pkg: found.pkg }
   }
 
-  // The nearest named package.json above `nmRel`, walked by the file's own path, not findPackageJSON's real one
-  // through a symlinked install. Only where `closest` is a `{"type":"module"}` marker or names a subpath.
+  // Walked by the file's own path, not findPackageJSON's real one through a symlinked install.
   #subpackageOf(nmRoot, nmRel, closest, name) {
     if (closest.name !== undefined && !inNamespaceOf(closest.name, name)) return undefined
     const found = namedManifestOf(nmRel, this.#manifestsBelow(nmRoot))
@@ -698,12 +640,10 @@ export class State {
     return { dir: found.dir, ...manifestIdentity(found.pkg) }
   }
 
-  // `resource: true` (legacy `isBinary`): format derived from bytes. `inferFormat: false`: the loader decides.
   addFile(url, options = {}) {
     this.#addFile(url, options)
   }
 
-  // The empty module a disabled import (`browser` field `false`) resolves to, never read from disk. -> its URL
   addEmptyModule({ reason = 'run' } = {}) {
     const url = this.#urlOf(EMPTY_MODULE_PATH)
     this.#addFile(url, { source: '', format: 'commonjs', inferFormat: false, reason }, { synthetic: true })
@@ -718,7 +658,6 @@ export class State {
     const located = this.#locateModule(url, { synthetic })
     const { absolute, file, closestType } = located
 
-    // Real content supersedes a payload-free stat record.
     if (isStatFormat(this.formats.get(file))) this.formats.delete(file)
 
     const ext = extname(file)
@@ -728,7 +667,6 @@ export class State {
 
     // A generic format is Metro's, which decides the module type itself.
     if (!asResource && inferFormat && !GENERIC_FORMATS.has(format)) {
-      // A stylesheet's by its name, as a bundler plugin captures one with no format.
       const inferredFormat = nodeExtFormat(file) ?? TYPED_FORMATS[ext]?.[closestType] ?? stylesheetFormat(file)
       if (inferredFormat !== undefined) {
         // A transforming preload (`--import tsx`) loads TypeScript as its post-erasure family: attest the on-disk one.
@@ -740,8 +678,7 @@ export class State {
         const known = this.formats.get(file) ?? this.#parent?.formats.get(file)
         format = variants.includes(known) ? known : variants[0]
       } else if (ext === '.ts' && (format === 'commonjs' || format === 'module')) {
-        // A transforming preload's post-erasure family again. Stacks can still disagree on a no-`type` .ts (tsx
-        // defaults to commonjs, Node syntax-detects): that rightly surfaces as a format flip.
+        // tsx defaults a no-`type` .ts to commonjs, Node syntax-detects: that rightly surfaces as a format flip.
         format = `${format}-typescript`
       }
     }
@@ -770,7 +707,6 @@ export class State {
     if (isEntry) this.entries.add(file)
     this.#record(located, source, { noun: 'File', half: asResource ? 'resources' : 'sources', format, reason, fsRead })
 
-    // Metro's generic format of a file and the format Node loads it in, in either order, keep Node's.
     const known = format ? this.formats.get(file) : undefined
     if (known !== undefined && known !== format && (GENERIC_FORMATS.has(known) || GENERIC_FORMATS.has(format))) this.formats.set(file, reconcileFormat(format, known, file))
     else if (format) noupsert(this.formats, file, format)
@@ -778,13 +714,12 @@ export class State {
     if (!synthetic) this.#recordExecutable(file, absolute)
   }
 
-  // What addFile and addFsDir record of a located file: its `bytes` (a string's UTF-8) hashed and, bundling, kept in
-  // `half`. In this order, as mergeShard carries on past a throw with what landed before it.
+  // In this order, as mergeShard carries on past a throw with what landed before it.
   #record({ file, dir, module, vendored, subpackage }, bytes, { noun, half, format, reason = 'run', fsRead = false }) {
     const integrity = sha512integrity(bytes)
     noupsert(this.hashes, file, integrity)
     this.#filesCapturedThisRun.add(file)
-    if (this.config.childProcess) this.#observed.add(file) // only a child's shardSnapshot reads it
+    if (this.config.childProcess) this.#observed.add(file)
     // A null reason: the caller attributes it (includePackageJson).
     if (this.config.bundle && reason !== null) {
       this.#recordReason(reason, file)
@@ -794,18 +729,15 @@ export class State {
     assert.ok(!relativeEscapes(rel))
 
     if (this.config.full || hasNodeModulesSegment(dir)) {
-      // Closes the attested set of a frozen lockfile and bundle, by the record and half they seeded: a file of this
-      // zone lands in either only past this check. The noupserts check the bytes.
+      // Closes the frozen attested set: a file of this zone lands in the seeded record or half only past this check.
       if (this.config.frozen) assert.ok(Object.hasOwn(module.files, rel), `${noun} not attested by the frozen lockfile: ${file}`)
       if (this.config.frozenBundle) assert.ok(this[half].has(file), `${noun} not attested by the frozen bundle: ${file}`)
       // `type` is usually not hash-attested, so a format flip would recategorize a hash-valid file.
       if (format != null) for (const [source, { formats }] of this.#frozenBy) this.#assertAttestedFormat(formats, file, format, 'observed', source)
-      // Caught here: at write()'s #mergedFormats a format flip would surface only as a bare `Conflict`, as a
-      // listing's still does.
+      // Caught here: at #mergedFormats a flip would surface only as a bare `Conflict`, as a listing's still does.
       if (noun === 'File' && this.config.writeLockfile && this.#lock !== null && format != null) {
         const attested = this.#lock.formats.get(file)
-        // A 'stat:*' baseline is not a flip: real content this run UPGRADES the record (#mergedFormats).
-        // Nor is a generic format against the Node one, either way: the merge keeps the Node one.
+        // No flip: real content UPGRADES a 'stat:*' baseline, and the merge keeps a Node format over a generic one.
         assert.ok(attested === undefined || attestsFormat(attested, format) || attestsFormat(format, attested) || isStatFormat(attested),
           `format flip for ${file}: lockfile attests '${attested}', observed '${format}' (bytes unchanged) -- re-run with --lock=replace to re-attest`)
       }
@@ -813,7 +745,6 @@ export class State {
 
     if (!Object.hasOwn(module.files, rel)) module.files[rel] = integrity
     assert.equal(module.files[rel], integrity)
-    // The first identity recorded for a vendored package's or subpackage's dir stands.
     for (const [field, entry] of [['vendored', vendored], ['subpackages', subpackage]]) {
       if (entry === undefined || Object.hasOwn(this.modules.get(dir)[field] ?? {}, entry.dir)) continue
       const { dir: sub, ...identity } = entry
@@ -840,7 +771,6 @@ export class State {
     return this.#sidecars[mode]
   }
 
-  // An undeclared file THROWS: it would widen the attested set.
   addFsFile(url, source) {
     assert.ok(Buffer.isBuffer(source), 'addFsFile requires a Buffer source')
     const path = fileURLToPath(url)
@@ -851,14 +781,11 @@ export class State {
     this.addFile(url, { source, ...options, fsRead: true })
   }
 
-  // For a file read rather than loaded, its kind (fileKind's) by its name, a null format the loader's to decide.
   #readFileOptions(path, source, resources = this.config.resources) {
     const kind = fileKind(path, source, resources, classifyFormat(path, { content: source }))
     return kind && { ...kind, inferFormat: false }
   }
 
-  // Each file `extra` names is carried as an fs read is, unless the run captured it itself. The whole set is
-  // validated first, naming every offender at once; `outputs` never go in.
   includeExtra({ outputs = this.#outputs().map(([path]) => path), resources = this.config.resources } = {}) {
     if (this.config.extra.length === 0) return
     // Resolved as write() writes them: a relative one from the cwd.
@@ -867,9 +794,7 @@ export class State {
     const captured = []
     const keeps = (rel) => {
       const url = this.#urlOf(rel)
-      // A node_modules scope leaves the project's own files out, as it does the run's.
       if (!inScope(this, url)) return false
-      // The run's record of a file it captured stands, and `extra` is one more consumer of it.
       const file = this.#canonicalFile(url)
       if (this.#filesCapturedThisRun.has(file)) captured.push(file)
       return !this.#filesCapturedThisRun.has(file)
@@ -898,8 +823,7 @@ export class State {
     for (const key of ['bundleFile', 'resourcesBundleFile']) this.#claimWritePath(key, prefix)
   }
 
-  // What write() writes: [path, its text as of the call, compressed]. A sidecar never writes the lockfile. A replace
-  // run is authoritative: a bundle with no content (null) is DELETED.
+  // A replace run is authoritative: a bundle with no content (null) is DELETED.
   #outputs() {
     const outputs = this.config.writeLockfile && !this.#parent ? [[this.#lockPath, () => this.lockData, false]] : []
     if (!this.config.writeBundle) return outputs
@@ -912,8 +836,7 @@ export class State {
     return outputs
   }
 
-  // The listing is SORTED, for reproducibility. At the root it leaves out stasis's own artifacts, so an earlier
-  // run's don't matter.
+  // At the root, stasis's own artifacts are left out, so an earlier run's don't matter.
   addFsDir(url, names) {
     assert.ok(Array.isArray(names) && names.every((n) => typeof n === 'string'), 'addFsDir requires an array of string names')
     const { file, dir, module } = this.#locateModule(url, { directory: true })
@@ -925,7 +848,6 @@ export class State {
     this.executable.delete(file)
   }
 
-  // A PAYLOAD-FREE record (no bytes/hash/module-files entry), so getFsStat answers at load. A real format wins.
   addFsStat(url, kind) {
     assert.ok(kind === 'file' || kind === 'directory', `addFsStat: unsupported kind '${kind}'`)
     const file = this.#canonicalFile(url)
@@ -936,7 +858,6 @@ export class State {
     if (this.config.childProcess && isStatFormat(this.formats.get(file))) this.#observed.add(file)
   }
 
-  // Undefined (the hook falls back to disk) when uncaptured or a directory. Served by presence, not format.
   getFsFile(url) {
     if (!this.hasFsFileContent(url)) return undefined
     const { source } = this.getFile(url)
@@ -962,7 +883,7 @@ export class State {
     return dirs
   })
 
-  // Undefined: uncaptured, the shim falls back to disk. 'file' means "recorded", NOT "bytes serveable".
+  // 'file' means "recorded", NOT "bytes serveable".
   getFsStat(url) {
     const file = this.#canonicalFileMaybe(url)
     if (file === undefined) return undefined
@@ -978,13 +899,11 @@ export class State {
     return file !== undefined && this.formats.get(file) !== 'directory' && this.#bundled(file)
   }
 
-  // Capture skips these, else --fs re-records the bundler's module graph into the main bundle. Not getFsStat:
-  // skipping an implied dir or stat-only record would leave a real read unattested.
+  // Not getFsStat: skipping an implied dir or stat-only record would leave a real read unattested.
   attestedBySidecar(url) {
     return this.#sidecars.writeBundle.values().some((s) => s.hasFsFileContent(url))
   }
 
-  // Write-mode sidecars only capture.
   #fromFamily(method, url) {
     return [this, ...this.#sidecars.loadBundle].values().map((state) => state[method](url)).find((value) => value !== undefined)
   }
@@ -1005,7 +924,7 @@ export class State {
     let file
     try { file = this.#canonicalFile(url) }
     catch (cause) { throw new Error(`stasis: file is outside the project root: ${url}`, { cause }) }
-    const format = this.formats.get(file) // might be undefined e.g. for some bundlers
+    const format = this.formats.get(file)
     // The fail-closed gate.
     let source = (Bundle.isResourceFormat(format) ? this.resources : this.sources).get(file)
     if (source === undefined) {
@@ -1030,7 +949,6 @@ export class State {
     return this.#loaderFormat(this.#canonicalFile(url))
   }
 
-  // Different conditions / import attributes can yield different URLs/formats for the same parent+specifier
   #conditionsKey(conditions, importAttributes) {
     const cond = conditions === '*' ? '*' : conditions.join(', ')
     assert.ok(!cond.includes('(') && !cond.includes(')'), 'conditions must not contain "(" or ")"')
@@ -1046,12 +964,11 @@ export class State {
     const path = specifier.startsWith('file:') ? fileURLToPath(specifier) : specifier
     if (!isAbsolute(path)) return specifier
     const fromRoot = relative(this.root, path)
-    if (fromRoot === '' || relativeEscapes(fromRoot)) return specifier // outside the project root
+    if (fromRoot === '' || relativeEscapes(fromRoot)) return specifier
     const rel = relative(dirname(fileURLToPath(parentURL)), path)
     return rel.startsWith('.') ? rel : `./${rel}`
   }
 
-  // { parent, specifier, key }: an edge as addImport, assertImport and getImport key it.
   #edgeOf(parentURL, specifier, conditions, importAttributes, requiresParent) {
     if (conditions !== '*') assert.ok(Array.isArray(conditions))
     assert.ok(parentURL, requiresParent)
@@ -1072,14 +989,12 @@ export class State {
     for (const [source, { imports }] of this.#frozenBy) this.#assertAttestedResolution(imports, source, edge, file)
 
     noupsert(nestedMap(nestedMap(this.imports, edge.key), edge.parent), edge.specifier, file)
-    // A real format replaces a weak 'stat:*' record.
     if (format) {
       this.#checkUnreadPath(file)
       upsertFormat(this.formats, file, format)
     }
   }
 
-  // A resolution a bundler made itself (Metro's) must be the attested edge, `platform`'s where per-platform.
   assertImport(parentURL, specifier, url, { conditions = '*', importAttributes, platform: targetPlatform } = {}) {
     assert.ok(this.config.loadBundle, 'assertImport checks a resolution against a loaded bundle (bundle=load)')
     const edge = this.#edgeOf(parentURL, specifier, conditions, importAttributes, 'assertImport requires a parent')
@@ -1092,7 +1007,6 @@ export class State {
     let file = this.imports.get(key)?.get(parent)?.get(spec)
     if (file === undefined && key !== '*') file = this.imports.get('*')?.get(parent)?.get(spec)
     if (file === undefined) {
-      // The edge may be under another conditions bucket.
       if (this.config.loadBundle) {
         const abs = this.resolveBundled(parentURL, spec, { conditions })
         if (abs !== undefined) return { url: pathToFileURL(abs).toString(), format: this.#loaderFormat(relative(this.root, abs)) }
@@ -1100,7 +1014,6 @@ export class State {
       // Not a bare assert: dynamic-import callers guard on ERR_MODULE_NOT_FOUND.
       throw Object.assign(new Error(`Cannot find module '${spec}' imported from ${parent}`), { code: 'ERR_MODULE_NOT_FOUND' })
     }
-    // A --metro per-platform edge is a { platform: file } Map; plain bundle=load has no platform to pick by.
     if (typeof file !== 'string') {
       if (!file.has(platform)) {
         const message = platform === undefined
@@ -1113,15 +1026,13 @@ export class State {
     return { url: this.#urlOf(file), format: this.#loaderFormat(file) }
   }
 
-  // A CJS require() target as a bundled path, or undefined to defer to Node. Every conditions bucket matches,
-  // but where conditions decide (readsConditions), the other context's keys are another resolution.
+  // Where conditions decide (readsConditions), the other context's keys are another resolution.
   resolveBundled(parentURL, specifier, { conditions = '*' } = {}) {
     const parent = this.#canonicalFileMaybe(parentURL)
     if (parent === undefined) return undefined
     const spec = this.#canonicalSpecifier(parentURL, specifier)
     const context = resolutionContext(conditions)
-    // Node's own context's set is stable, the rest varying by flag; a relative edge resolves alike under either,
-    // as a capture's replay can ask it (tsx's CJS lane does).
+    // A relative edge resolves alike under either context, as a capture's replay can ask it (tsx's CJS lane does).
     const contextual = context !== null && readsConditions(spec)
     const matches = new Set()
     const ownContext = new Set()
@@ -1133,11 +1044,9 @@ export class State {
       matches.add(file)
       if (context !== null && keyContext === context) ownContext.add(file)
     }
-    // Divergent buckets are settled by the lookup's own context where those agree, else defer.
     const candidates = matches.size === 1 ? matches : ownContext
     if (candidates.size !== 1) return undefined
     const [only] = candidates
-    // A per-platform Map (--metro) has no single path.
     return typeof only === 'string' ? resolve(this.root, only) : undefined
   }
 
@@ -1145,14 +1054,12 @@ export class State {
     return [this, ...this.#sidecars.writeBundle]
   }
 
-  // Append-only like the lockfile's imports, except that a weak 'stat:*' is UPGRADED by real content.
   #mergedFormats() {
     const merged = new Map(this.#lock?.formats ?? [])
     for (const { formats } of this.#contributors) {
       for (const [file, format] of formats) upsertFormat(merged, file, format)
     }
-    // Never on a file carrying a content hash: one re-seeded from the lockfile's is beyond addFile's delete,
-    // and an ambiguous .js/.ts yields no real format to override it.
+    // A stat record re-seeded from the lockfile is beyond addFile's delete; an ambiguous .js/.ts can't override it.
     for (const [file, format] of merged) if (isStatFormat(format) && this.hashes.has(file)) merged.delete(file)
     return merged
   }
@@ -1176,7 +1083,7 @@ export class State {
     return this.lockfile.serialize()
   }
 
-  // Files fs-READ after this point for a plugin are the plugin's, not run's (#reasonClaims). Public, cross-copy.
+  // Public, cross-copy.
   markPluginAttached() {
     this.#pluginAttached = true
   }
@@ -1185,7 +1092,6 @@ export class State {
     upsert(this.#reasonFiles, reason, () => new Set()).add(file)
   }
 
-  // #reasonFiles less what run only fs-READ after a plugin attached that a plugin bundles. `extra` bundles nothing.
   #reasonClaims() {
     const isPlugin = (who) => who !== 'run' && who !== 'extra'
     const pluginFiles = new Set(this.#reasonFiles.entries().filter(([who]) => isPlugin(who)).flatMap(([, recorded]) => recorded))
@@ -1194,15 +1100,14 @@ export class State {
     const claims = new Map(this.#reasonFiles.entries().map(([who, recorded]) => [who, new Set(claimOf(who, recorded))]))
     const run = claims.get('run')
     if (run === undefined || pluginFiles.size === 0 || this.#fsReadPostPlugin.size === 0) return claims
-    // A package.json fs-read post-plugin, of a package a plugin bundles, is one a bundler reads to resolve but
-    // never bundles: that plugin's too, and run's only where run has its own claim on it or another file.
+    // A bundler reads such a package.json to resolve but never bundles it: it is that plugin's too.
     for (const [dir, module] of this.modules) {
       const rels = Object.keys(module.files)
       const read = new Set(rels.filter((rel) => basename(rel) === 'package.json').map((rel) => moduleFileKey(dir, rel)).filter((file) => this.#fsReadPostPlugin.has(file) && !pluginFiles.has(file)))
       if (read.size === 0) continue
       const files = rels.map((rel) => moduleFileKey(dir, rel)).filter((file) => !read.has(file))
       const plugins = [...claims].filter(([who, claimed]) => isPlugin(who) && files.some((file) => claimed.has(file))).map(([, claimed]) => claimed)
-      if (plugins.length === 0) continue // no plugin bundles the package: run's own read
+      if (plugins.length === 0) continue
       const runClaimsPackage = files.some((file) => run.has(file))
       for (const file of read) {
         for (const claimed of plugins) claimed.add(file)
@@ -1271,7 +1176,7 @@ export class State {
     return this.#bundle('code', contents, this.#formatsForBundle())
   }
 
-  // Split-bundle halves. Stat records go in the code half: the resources half's shape check would reject them.
+  // Stat records go in the code half: the resources half's shape check would reject them.
   get codeBundle() {
     const codeFormats = new Map([...this.#formatsForBundle()].filter(([, format]) => !Bundle.isResourceFormat(format)))
     return this.#bundle('code', this.sources, codeFormats)
@@ -1283,7 +1188,6 @@ export class State {
     return this.#bundle('resources', this.resources, resourceFormats, { entries: new Set(), imports: new Map() })
   }
 
-  // Verbatim, last-write-wins: #backfill decides which to add.
   observeResolution(parentURL, specifier, resolvedURL) {
     nestedMap(this.#observedResolutions, parentURL).set(specifier, resolvedURL)
   }
@@ -1298,10 +1202,6 @@ export class State {
     return file !== undefined && this.sources.has(file)
   }
 
-  // Node loads a native addon from disk by its path, past the load hook, as no process loads one from memory. Before
-  // it runs, the one there is held to the bytes a bundle carries of it (this one, or one of a plugin's it reads),
-  // else to the hash the lockfile records. One neither attests is loaded as it is: no run captures one, below.
-  // `loaded`: the hash of one in the process already, in place of the one on disk.
   assertNativeAddon(url, loaded) {
     const file = this.#canonicalFileMaybe(url)
     if (file === undefined) return
@@ -1314,8 +1214,7 @@ export class State {
     throw new Error(`stasis: refusing to load the native addon ${file}: it is not the one the ${carried === undefined ? 'lockfile records' : 'bundle carries'}`)
   }
 
-  // Every bundled module's package.json, reached or not, for a load/prune to read, and a bundled file's nearer
-  // one (an `esm/package.json` marker). Keyed on bundle membership, NOT this.hashes (lockfile-seeded, shared).
+  // Keyed on bundle membership, NOT this.hashes (lockfile-seeded, shared).
   includePackageJson() {
     // Gathered first: addFile mutates this.modules.
     const realRoot = this.#host.realpath(this.root)
@@ -1344,11 +1243,10 @@ export class State {
         if (nearest !== undefined) upsert(scopes, nearest, () => []).push(file)
       }
       for (const [rel, of] of scopes) {
-        if (this.#bundled(rel)) continue // already in this bundle
+        if (this.#bundled(rel)) continue
         const buf = rel === own ? manifest.buf : read(rel)?.buf
         if (buf === undefined) continue
-        // It rides along BECAUSE a consumer bundled its files, so it inherits each. Derived BEFORE the adds
-        // below, so one fold's manifest can't count as another bucket's consumer evidence.
+        // Derived BEFORE the adds below, so one fold's manifest can't count as another bucket's consumer evidence.
         const consumers = [...claims].filter(([, claimed]) => of.some((file) => claimed.has(file))).map(([who]) => who)
         toAdd.push({ rel, buf, consumers })
       }
@@ -1373,12 +1271,10 @@ export class State {
         if (!recorded) this.addImport(parentURL, specifier, resolvedURL, { conditions: this.#requireConditions ?? '*' })
       }
     }
-    // A resolve-only edge stays byte-less by design, but an EXECUTED file the load hook never saw is a hole a
-    // frozen replay would never verify. addFile re-checks bytes in frozen modes, so tampering fails loudly.
+    // An EXECUTED file the load hook never saw is a hole a frozen replay would never verify.
     for (const file of this.#executedFiles) {
       if (this.#filesCapturedThisRun.has(file)) continue
-      // A native addon is deliberately not captured: non-deterministic across installs. One an artifact attests
-      // already is held to it as it loads (assertNativeAddon).
+      // A native addon is deliberately not captured: non-deterministic across installs.
       if (isNativeArtifact(file)) continue
       const url = this.#urlOf(file)
       if (inScope(this, url)) this.addFile(url, { reason: 'run' })
@@ -1386,7 +1282,6 @@ export class State {
 
     // A preload-cached stasis-core module: the resolve hook records the edge but the load hook never fires.
     const isStasisCoreFile = (file) => STASIS_CORE_FILE_RE.test(`/${file}`)
-    // Anything else stays a resolution attested without bytes: the load-time getFile gate enforces trust.
     const imported = new Set(this.imports.values().flatMap((byParent) => byParent.values()).flatMap((specifiers) => specifiers.values()))
     const stasisCoreMissing = [...imported].filter((file) => typeof file === 'string' && isStasisCoreFile(file) &&
       !this.hashes.has(file) && !this.#bundled(file) && inScope(this, this.#urlOf(file)))
@@ -1397,7 +1292,6 @@ export class State {
       `(preloadRoot=${this.#preloadRoot ?? 'unset'}): ${stasisCoreMissing.slice(0, 3).join(', ')}`)
 
     const PRELOAD_CONDITIONS = ['node', 'import', 'module-sync', 'node-addons']
-    // Every stasis-core file already in sources too, to walk their transitive imports.
     const queue = new Set([...stasisCoreMissing, ...[...this.sources.keys()].filter(isStasisCoreFile)])
     for (const file of queue) {
       // 'run', as Node evaluated these before registerHooks could see: a consumer-less record can't be sorted.
@@ -1441,7 +1335,7 @@ export class State {
     }
   }
 
-  // For a forked child to hand back; the root re-reads bytes. Entries are dropped: a child's is its fork target.
+  // The root re-reads bytes. Entries are dropped: a child's is its fork target.
   shardSnapshot() {
     this.#backfill()
     const files = []
@@ -1462,7 +1356,6 @@ export class State {
     return serializeShard({ scope: this.config.scope, files, formats, imports })
   }
 
-  // As if this process read those files itself, re-read from disk. Best-effort: a gone/out-of-scope record is skipped.
   mergeShard(shardText) {
     const shard = parseShard(shardText)
     assert.equal(shard.scope, this.config.scope, `shard scope "${shard.scope}" != root scope "${this.config.scope}"`)
@@ -1472,8 +1365,7 @@ export class State {
       if (!realContained(this.root, absolute)) continue
       // ABOVE the fast path: a child refutes a bit by OMISSION. Re-derived from THIS disk, never forged.
       this.#recordExecutable(file, absolute)
-      // Skip one the root attests (the re-read dominates merge cost), unless carrying a format it LACKS, or one its
-      // generic format (Metro's) yields to.
+      // The re-read dominates merge cost: skip an attested one, unless its format is new or Metro's yields to it.
       const format = shard.formats.get(file)
       const known = this.formats.get(file) ?? this.#lock?.formats.get(file)
       if (this.hashes.has(file) && (format === undefined || (known !== undefined && !(GENERIC_FORMATS.has(known) && format !== known)))) continue

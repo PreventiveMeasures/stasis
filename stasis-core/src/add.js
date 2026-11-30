@@ -33,10 +33,9 @@ function readAddConfig(baseDir) {
   }
   if (cfg.format !== undefined && !BUNDLE_FORMATS.has(cfg.format)) throw new Error(`${CONFIG_FILE}: format must be br or tgz (got ${JSON.stringify(cfg.format)})`)
   assertFormatOf(cfg.bundleFile || undefined, cfg.format, `${CONFIG_FILE}: format=${cfg.format}`)
-  // Named, else the format's, else the stasis.code.br or stasis.tgz there, as a run finds it.
   const bundleFile = cfg.bundleFile || defaultBundleName(cfg.format, (name) => existsSync(join(baseDir, name)))
   const resourcesBundleFile = cfg.resourcesBundleFile
-  // Distinct, else they clobber on write; canonicalized so symlink and relative aliases are caught too.
+  // Canonicalized so symlink and relative aliases are caught too.
   if (resourcesBundleFile &&
     canonicalizePath(resolve(baseDir, bundleFile)) === canonicalizePath(resolve(baseDir, resourcesBundleFile))) {
     throw new Error(`${CONFIG_FILE}: bundleFile and resourcesBundleFile must name distinct paths (both resolve to ${resolve(baseDir, bundleFile)})`)
@@ -69,8 +68,6 @@ export function assembleBundle(baseDir, files, workspaceName, workspaceVersion, 
   return new Bundle({ config: { scope: 'full' }, entries: new Set(), modules, formats, imports: new Map(), executable, repo }).withReason(reason)
 }
 
-// Each artifact's attested packages are held to the others' and to the install. The attest(existing, added, companion)
-// returned has `added` attest as `existing`, else its split half `companion`, the others, the install.
 function heldToInstall(baseDir, artifacts) {
   const known = new Map()
   for (const [path, artifact] of artifacts) {
@@ -116,12 +113,9 @@ function outputMatcher(baseDir, outputs) {
 const globPaths = (host, pattern, cwd, baseDir, exclude) =>
   host.glob(pattern, { cwd, exclude: exclude && ((path) => exclude(relative(baseDir, path).replaceAll(sep, '/'))) })
 
-// A sweep drops what it FINDS auto-excluded: dir rules below the named root (`add src/examples` sweeps it, `add src`
-// skips it), file rules by name and to `outputs`. A path `exclude` takes goes, named or swept, with all under it.
-// `absentOf`: excludedFrom's, of policy.js's moduleExcluder, whose dependencies are absent: named, missing (keyed with
-// why); swept, never found.
+// Dir rules apply below the named root: `add src/examples` sweeps it, `add src` skips it.
 function expandDirectories(baseDir, rels, outputs, { keepNamedOutputs = true, exclude, absentOf, host = diskHost }) {
-  const files = new Map() // rel -> stats, the walk's own, reused by validation
+  const files = new Map()
   const excluded = new Set()
   const isOutput = outputMatcher(baseDir, outputs)
   for (const rel of rels) {
@@ -134,13 +128,12 @@ function expandDirectories(baseDir, rels, outputs, { keepNamedOutputs = true, ex
       continue
     }
     const stats = statStrict(host, dirAbs, rel) ?? undefined
-    // A NAMED path is kept (naming is the override; a missing one keeps undefined stats for validation to report).
+    // Naming is the override; a missing path keeps undefined stats for validation to report.
     if (stats === undefined || !stats.isDirectory()) {
       if (keepNamedOutputs || !isOutput(rel, stats)) files.set(rel, stats)
       continue
     }
-    // Gotcha: `**/*` skips dotfiles (.env, .git/...); they must be named explicitly. Sorted, whatever the readdir
-    // order, so multi-file diagnostics keep a stable order.
+    // `**/*` skips dotfiles (.env, .git/...): they must be named. Sorted, so diagnostics don't follow readdir order.
     for (const match of sortedByPath(globPaths(host, '**/*', dirAbs, baseDir, exclude), (path) => path.replaceAll(sep, '/'))) {
       const fileAbs = join(dirAbs, match)
       const fileRel = relative(baseDir, fileAbs)
@@ -163,7 +156,6 @@ const excludedFrom = (baseDir, excluder) => (excluder === null ? () => undefined
 
 const listPaths = (rels) => sortedByPath(rels).join(', ')
 
-// One error for every file validation rejected, so a sweep names all of them at once; a lone offender keeps its own message.
 function validationError({ missing, undeclared, nonUtf8 }, label) {
   const phrase = (items, one, many) => (items.length === 1 ? [one(items[0])] : items.length > 1 ? [many(items)] : [])
   const withFormat = (format) => (format == null ? '' : ` (format '${format}')`)
@@ -182,14 +174,10 @@ function validationError({ missing, undeclared, nonUtf8 }, label) {
   return new Error(`${label}: ${parts.join('; ')}`)
 }
 
-// As a shell expands `stasis add`'s arguments: Node's glob (its `*` skips dotfiles), a pattern matching nothing kept as
-// itself (no nullglob: a missing path is reported), then each path as `add` takes it, but one of `outputs`.
+// As a shell expands `stasis add`'s arguments, without nullglob: a pattern matching nothing stays, reported missing.
 export function expandExtra(baseDir, patterns, outputs, host = diskHost, excluder = null) {
-  // A `!` entry takes out every match and all under it (never walked), in any entry order.
   const exclusions = patterns.filter((pattern) => pattern.startsWith('!')).map(extraPattern)
-  // Memoized: a walk asks of each path, a sweep again, and a named path of every directory above it.
   const exclude = exclusions.length === 0 ? undefined : memoized((rel) => exclusions.some((pattern) => host.matchesGlob(rel, pattern)))
-  // A glob never matches what an excluded dependency holds, as it matches no missing file.
   const absentOf = excludedFrom(baseDir, excluder)
   const entries = patterns.filter((pattern) => !pattern.startsWith('!')).flatMap((pattern) => {
     const matches = globPaths(host, pattern, baseDir, baseDir, exclude).filter((match) => absentOf(toPosix(match)) === undefined)
@@ -198,16 +186,13 @@ export function expandExtra(baseDir, patterns, outputs, host = diskHost, exclude
   return expandDirectories(baseDir, normalizeEntries(entries, baseDir), outputs, { keepNamedOutputs: false, exclude, absentOf, host })
 }
 
-// A file by its bytes: code of `format` (null: its loader decides), else a resource IFF `resources` declare it, else
-// neither (undefined). A binary plist can't be stored as the UTF-8 string its 'xml' format implies: a resource (base64).
+// A binary plist can't be stored as the UTF-8 string its 'xml' format implies.
 export function fileKind(path, buf, resources, format) {
   if (format !== undefined && !isBinaryPlist(path, buf)) return { format }
   return inResources(path, resources) ? { resource: true } : undefined
 }
 
-// Each of `files` (rel -> stats, undefined where missing) that `keeps` read, `kindOf` (fileKind's) classifying it: the
-// WHOLE set before any target is touched, one error naming every offender; only a symlink escaping the root fails on
-// the spot.
+// One error names every offender, after the WHOLE set; only a symlink escaping the root fails on the spot.
 export function* classifiedFiles({ baseDir, realBase, files, label, host, kindOf, keeps = () => true }) {
   const rejected = { missing: [], undeclared: [], nonUtf8: [] }
   for (const [rel, stats] of files) {
@@ -243,7 +228,6 @@ export function validateFiles({ baseDir, realBase, files, resources, label = 'ad
   return { codeFiles, resourceFiles }
 }
 
-// With `lockfileOnly`, the lockfile alone: the one there, as it is merged, else one of the bundles as the add leaves them.
 export function addCommand({ cwd = process.cwd(), entries, lockfileOnly = false, logLabel = 'stasis-core' } = {}) {
   if (!Array.isArray(entries) || entries.length === 0) throw new Error('add: at least one file is required')
   const baseDir = resolve(cwd)
@@ -258,8 +242,7 @@ export function addCommand({ cwd = process.cwd(), entries, lockfileOnly = false,
   const lockPath = join(baseDir, LOCK_FILE)
   const hasLock = existsSync(lockPath)
 
-  // A sweep must never attest what this run writes, and isAutoExcludedFile's by-name rule can't know a target named
-  // `dist/code.br`. One outside the project yields a '..' path, which no swept path can equal.
+  // A sweep must never attest what this run writes; isAutoExcludedFile's by-name rule can't know `dist/code.br`.
   const outputs = new Set([bundleFile, resourcesBundleFile]
     .filter((file) => file !== undefined)
     .map((file) => toPosix(relative(baseDir, resolve(baseDir, file)))))
@@ -280,11 +263,9 @@ export function addCommand({ cwd = process.cwd(), entries, lockfileOnly = false,
   const lock = hasLock ? existingOf(LOCK_FILE, () => Lockfile.parse(readFileSync(lockPath, 'utf8'))) : undefined
   const attest = heldToInstall(baseDir, [...bundles, [LOCK_FILE, lock]].filter(([, artifact]) => artifact))
 
-  // Every target's merge is computed first, so every conflict surfaces before a byte lands; serializing in its write
-  // keeps peak memory at one target's.
+  // Every merge first, so every conflict surfaces before a byte lands; serializing in each write caps peak memory.
   const summary = []
   const writes = []
-  // Each bundle as the add leaves it.
   const after = new Map(bundles)
   const plan = (target, existing, added, kind, write) => {
     let merged = added
@@ -325,8 +306,7 @@ export function addCommand({ cwd = process.cwd(), entries, lockfileOnly = false,
     planTarget(bundleFile, allFiles, kind)
   }
 
-  // One lockfile attests both split targets, so it takes every packed file's integrity (code + resources). `check`
-  // sees only what it already records: the files added were checked as the bundles'.
+  // `check` sees only what it already records: the files added were checked as the bundles'.
   const writeLock = (merged) => writeFileSync(lockPath, merged.serialize())
   if (hasLock) {
     const added = Lockfile.fromBundle(assemble(allFiles), (file, content) => bundledIntegrity(content, allFiles.get(file).format))

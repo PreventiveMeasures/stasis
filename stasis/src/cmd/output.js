@@ -9,8 +9,6 @@ export function writeFile(abs, data) {
   writeFileSync(abs, data)
 }
 
-// `target` from `cwd`, or `-` for stdout: a .stasis.tgz's name gzip's bytes alone, and gzip's that name alone. -> where
-// it went, for the summary
 export function writeOutput(cwd, target, data) {
   if (target !== '-' && isTgzName(target) !== isGzip(data)) throw new Error(isTgzName(target) ? `${target}: only a .stasis.tgz may have this name` : misnamedTgz(target))
   if (target === '-') {
@@ -21,7 +19,7 @@ export function writeOutput(cwd, target, data) {
   return target
 }
 
-// `N package(s)`: the non-empty buckets of `modules`, the "." workspace bucket one of them.
+// The "." workspace bucket counts as one.
 function packagesLabel(modules) {
   const packages = [...modules.values()].filter((m) => Object.keys(m.files).length > 0).length
   return `${packages} package${packages === 1 ? '' : 's'}`
@@ -32,8 +30,6 @@ export function unpackedSummary({ unpacked, installed, dependencies, files, byte
   return `[stasis] Unpacked ${unpacked} of ${installed ?? dependencies} packages: ${files} files, ${(bytes / 2 ** 20).toFixed(1)} MiB${fetched}`
 }
 
-// What a command did, said of its `count` files in `modules`, `from` where they lie: the lockfile it was `held` to,
-// and the bundle it wrote to `dest` (`added` files to the one there), else the lockfile it wrote to (`locked`).
 export function summarize(count, modules, from, { held, dest, added, locked }) {
   const said = (verb, to) => console.warn(`[stasis] ${verb} ${count} files in ${packagesLabel(modules)} from ${from} to ${to}`)
   if (held !== undefined) said('Held', held)
@@ -42,13 +38,7 @@ export function summarize(count, modules, from, { held, dest, added, locked }) {
   else if (locked !== undefined) said('Locked', locked)
 }
 
-// The format a bundle is written in: `format` (--format, br or tgz), else `configured` (stasis.config.json's format, or
-// whichever `configuredBy` names), else its `output`'s name's (a .stasis.tgz's tgz), else that of the bundle a run at
-// the root reads: `bundleFile`'s (stasis.config.json's), else the one `exists(name)` finds there, where given
-// (defaultBundleName's), else br. Refused, its message `prefix`ed, where
-// any two disagree, a tgz is to be compressed with brotli, or --lockfile-only (`lockfileOnly`) is given with an option
-// of the bundle's or an empty --lockfile (a lockfile left out is named by the command); `brotliQuality` counts as
-// given, parsed or not.
+// Asked for nowhere, it is that of the bundle a run at the root reads. `brotliQuality` counts as given, parsed or not.
 export function bundleFormat(prefix, { lockfileOnly, lockfile, output, add = false, brotliQuality, format, configured, configuredBy = `${CONFIG_FILE}'s format`, bundleFile, exists }) {
   const refusal = lockfileOnly && [
     [lockfile === '', "--lockfile can't be empty: give a path, or leave it out for the default name"],
@@ -73,11 +63,9 @@ export function bundleFormat(prefix, { lockfileOnly, lockfile, output, add = fal
   return resolved
 }
 
-// A .stasis.tgz of `bundle`, parse.js's (and @preventive/archive's) imported for a tgz alone.
+// parse.js (and @preventive/archive) imported for a tgz alone.
 export const stasisTgzOf = async (bundle) => (await import('../parse.js')).writeStasisTgz(bundle)
 
-// The bytes of `bundle`'s file in `format`, as the commands write it: a .stasis.tgz's (`tgz`), else a stasis.code.br's
-// (`br`), brotli'd at `brotliQuality`.
 export async function bundleFileBytes(bundle, format = 'br', { brotliQuality } = {}) {
   if (!BUNDLE_FORMATS.has(format)) throw new RangeError(`bundleFileBytes: format must be br or tgz (got ${JSON.stringify(format)})`)
   if (format === 'tgz' && brotliQuality !== undefined) throw new Error("bundleFileBytes: brotliQuality doesn't apply to a .stasis.tgz")

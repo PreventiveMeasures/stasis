@@ -1,11 +1,8 @@
-// Bash loader: `{ sources, resolutions, missing }` from a set of scripts. A .sh/.bash reference landing
-// inside the bundle root must resolve to an in-set script, else it is `missing`; everything else (PATH
-// commands, `$VAR` paths, absolute or escaping paths) is best-effort and dropped.
+// A .sh/.bash ref inside the bundle root must resolve to an in-set script, else it's `missing`; others are dropped.
 
 import { applyToDir, collectFromDisk, isFileIn, utf8Of } from './paths.js'
 
-// The capture class excludes backtick, `(` and `)` so a ref inside a command substitution
-// (`` `source x.sh` ``, `$(bash x.sh)`) doesn't swallow the closing delimiter.
+// The capture excludes backtick, `(` and `)` so a ref in a command substitution doesn't swallow its closing delimiter.
 const SOURCE_RE = /(?:^|\n|;|&&|\|\||`|\$\()\s*(?:source|\.)\s+["']?([^\s"';&|#`()]+)["']?/gu
 const EXEC_RE = /(?:^|\n|;|&&|\|\||`|\$\()\s*(?:\/usr\/bin\/env\s+|\/bin\/|\/usr\/bin\/)?(?:ba)?sh\s+["']?([^\s"';&|#`()]+)["']?/gu
 const DIRECT_RE = /(?:^|\n|;|&&|\|\||`|\$\()\s*["']?(\.\.?\/[^\s"';&|#`()]+\.(?:sh|bash))["']?/gu
@@ -13,7 +10,6 @@ const COMMENT_RE = /^# Depends on: ([^ ]+\.(?:sh|bash))( |$)/gmu
 // Pins a dynamically sourced (`$VAR`) file; `source=/dev/null` is shellcheck's "don't follow".
 const SHELLCHECK_SOURCE_RE = /#\s*shellcheck\s[^\n]*?\bsource=["']?([^\s"'#]+)["']?/gu
 
-// `$VAR` expansions and `-flags` are never bundle-able.
 export function extractBashCalls(content) {
   const calls = new Set()
   for (const re of [SOURCE_RE, EXEC_RE, DIRECT_RE, COMMENT_RE, SHELLCHECK_SOURCE_RE]) {
@@ -24,14 +20,12 @@ export function extractBashCalls(content) {
   return [...calls]
 }
 
-// A bash reference as a baseDir-relative POSIX path. Existence is checked against `knownFiles`
-// (tree mode) or the filesystem under `baseDir` (walk mode); with neither, nothing exists.
 export function resolveBashCall(ref, fromFile, { knownFiles, baseDir } = {}) {
   const present = (p) => Boolean(p) && isFileIn(p, knownFiles, baseDir)
   // Null when it escapes baseDir or names baseDir itself.
   const resolveRel = (r) => applyToDir(fromFile, r.split('/')) || null
 
-  // An absolute path is accepted only if it exists in the project (so `/etc/...` is dropped).
+  // An absolute path only if the project has it, so `/etc/...` is dropped.
   if (ref.startsWith('/')) {
     const stripped = ref.replace(/^\/+/u, '')
     return present(stripped) ? stripped : null
@@ -45,8 +39,6 @@ export function resolveBashCall(ref, fromFile, { knownFiles, baseDir } = {}) {
   return knownFiles?.values().find((known) => known.slice(known.lastIndexOf('/') + 1) === ref) ?? null
 }
 
-// Null-resolving refs are external and tolerated; self-refs and an extensionless `source ./env`
-// that isn't there are dropped silently.
 export function buildBashTree(sources) {
   const knownFiles = new Set(sources.keys())
   const resolutions = new Map()
