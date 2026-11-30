@@ -884,8 +884,7 @@ export class State {
     return this.config.lockFile || join(this.root, LOCK_FILE)
   }
 
-  // The one named, else at the root: the config's format's, else the stasis.code.br or stasis.tgz there, refused where
-  // both are for a State that reads or writes it (a build's, claiming nothing, asks only whether one is there).
+  // Only a State that reads or writes the bundle refuses both a stasis.code.br and a stasis.tgz at the root.
   get #bundlePath() {
     if (this.config.bundleFile) return this.config.bundleFile
     const exists = (name) => this.#exists(join(this.root, name))
@@ -893,8 +892,6 @@ export class State {
     return join(this.root, uses || !exists(BUNDLE_FILE) ? defaultBundleName(this.config.format, exists) : BUNDLE_FILE)
   }
 
-  // The bundle paths it writes, claimed; a .stasis.tgz among them (one named, its format's, or found) is refused, as one
-  // is read (bundle = load or frozen), never written.
   #claimBundlePaths(prefix = '') {
     const tgz = [this.#bundlePath, this.config.resourcesBundleFile].find((file) => file !== undefined && isTgzName(file))
     assert.ok(tgz === undefined, `stasis: ${tgz}: a .stasis.tgz is read-only (bundle = load or frozen)`)

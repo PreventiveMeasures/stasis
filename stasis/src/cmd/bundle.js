@@ -501,9 +501,7 @@ function typescriptPathsFor(typescript, baseDir, tsconfig, host, env) {
   return packageTsconfigPaths(baseDir, { host, lenient: !typescript, projectCwd: env.PROJECT_CWD })
 }
 
-// `{ typescript, typescriptPaths }` of a JS build: --typescript as given, else as the entries' imports imply it
-// (impliesTypescript) under the scans `contextsOf(typescriptPaths)` gives, of the paths a build without it resolves by
-// (no `contextsOf`, never); and the tsconfig paths the build then resolves by.
+// Without --typescript, the entries' imports may imply it, probed under the scans `contextsOf(hintPaths)` returns.
 function typescriptOf(typescript, entries, contextsOf, { baseDir, tsconfig, host, env }) {
   const pathsOf = (ts) => typescriptPathsFor(ts, baseDir, tsconfig, host, env)
   if (typescript) return { typescript, typescriptPaths: pathsOf(true) }
@@ -1080,8 +1078,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     return Object.assign((file, spec, conds) => resolveFn(file, spelled(file, spec), conds), resolveFn.missTargets && { missTargets: (file, spec, conds) => resolveFn.missTargets(file, spelled(file, spec), conds) })
   }
   const fieldFor = (platform, ts, paths, label) => fieldResolverFor(platform, { mainFields, metro, assetExts, sourceExts, assetResolutions, conditions: scanConditions, typescript: ts, typescriptPaths: paths, host, kept: memo && label ? nestedMap(memo, `${label} ${platform ?? '*'}`) : undefined })
-  // A platform's scan by its `extras` conditions and resolvers. --metro: built through Babel, which erases an import
-  // listing types alone (Scan's `babel`).
+  // --metro: built through Babel, which erases an import listing types alone (Scan's `babel`).
   const scanOptionsOf = (platform, extras, resolver, typescriptResolve) => ({ conditions: extras, resolve: aliasedFor(platform, resolver), typescriptResolve: aliasedFor(platform, typescriptResolve), jsx, flow, define, babel: metro, keepsTypeImports: keepsTypeImportsOf(platform), host })
   // Each platform's resolution without --typescript must tell it (impliesTypescript); not under --metro-resolver,
   // which has no tsc mapping.
