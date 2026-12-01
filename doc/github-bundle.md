@@ -401,7 +401,10 @@ API, with `GITHUB_TOKEN` if set, and stamped `"private": true` in their
 [`repo`](file-formats.md#stasiscodebr) unless GitHub shows them as `public`; a
 404 stamps too. The lockfile written takes the bundle's stamp. A lookup GitHub
 doesn't answer (a rate limit) stamps nothing and warns. `stasis bundle
---deptree` stamps the same way.
+--deptree` stamps the same way. The bundle's own repo is looked up once its
+tree is fetched, while it builds; `--lockfile-only` leaving the
+[local lockfile](#local-lockfile) as it is (`frozen`) writes nothing to stamp,
+and looks up none.
 
 ## Prisma
 

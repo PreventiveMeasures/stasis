@@ -1658,6 +1658,40 @@ test('stasis github-bundle stamps the repo `private: true` in the bundle and the
   t.assert.ok(warn.mock.calls.some(({ arguments: [text] }) => text === `${GITHUB}: GitHub doesn't say whether it is public; not stamped private`))
 })
 
+test('stasis github-bundle asks GitHub whether the repo is public while it builds, and nothing where --lockfile-only leaves the lockfile there as it is', async (t) => {
+  const tmp = await mkdtemp(join(tmpdir(), 'stasis-vfs-bundle-github-asked-'))
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  const said = []
+  t.mock.method(console, 'warn', (text) => said.push(text))
+  const serialized = t.mock.method(Bundle.prototype, 'serializedBytes')
+  // An import the build warns of, so that what is asked before it is told apart from what is asked after.
+  const files = { 'package.json': json({ name: 'p', version: '1.0.0' }), 'pnpm-lock.yaml': lockfile('.'), 'src/a.js': 'require(process.env.X)\n' }
+  const NAME = 'ExodusOSS-example.aaaaaaa.stasis.lock.json'
+  const bundle = async ({ lock, ...options } = {}) => {
+    said.length = 0
+    serialized.mock.resetCalls()
+    const client = fakeClient(files, { visibility: { [GITHUB]: 'private' } })
+    const { getRepo } = client
+    client.getRepo = (args) => {
+      said.push('getRepo')
+      return getRepo(args)
+    }
+    await githubBundleCommand({ cwd: tmp, github: GITHUB, sha: SHA, packageManager: 'pnpm', client, entries: ['src/a.js'], env: lock === undefined ? {} : { EXODUS_STASIS_LOCK: lock }, ...options })
+    return { asked: said.filter((text) => text === 'getRepo').length, serialized: serialized.mock.callCount() }
+  }
+  const stamp = async () => ({ ...Lockfile.parse(await readFile(join(tmp, NAME), 'utf8')).repo }.private)
+  t.assert.deepStrictEqual(await bundle({ lockfileOnly: true }), { asked: 1, serialized: 1 }, 'none there: written, and stamped')
+  t.assert.ok(said.indexOf('getRepo') < said.findIndex((text) => text.startsWith('[stasis] Bundle has 1 unresolved import')), 'asked before the build warns')
+  t.assert.equal(await stamp(), true)
+  // There, frozen: the build held to it, nothing written, so nothing stamped, nor the bundle serialized.
+  t.assert.deepStrictEqual(await bundle({ lockfileOnly: true }), { asked: 0, serialized: 0 })
+  t.assert.equal(said.at(-1), `[stasis] Held 1 files in 1 package from ${GITHUB}@${SHA} to ${NAME}`)
+  // Written over it in add, or a bundle written beside it: each stamped.
+  t.assert.deepStrictEqual(await bundle({ lockfileOnly: true, lock: 'add' }), { asked: 1, serialized: 1 })
+  t.assert.equal(await stamp(), true)
+  t.assert.equal((await bundle()).asked, 1)
+})
+
 test('stampPrivateRepos stamps the bundle\'s own repo and its GitHub repo dependencies\' that GitHub says aren\'t public, each asked once', async (t) => {
   const warn = t.mock.method(console, 'warn', () => {})
   const commit = 'c'.repeat(40)
