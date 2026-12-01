@@ -1,26 +1,22 @@
 import { compareVersions, valid } from '@preventive/upstream/semver.js'
 import pkg from '../package.json' with { type: 'json' }
 
-// An SPDX 2.3 or CycloneDX 1.5 SBOM of parsed artifacts, free of disk and brotli (the CLI's glue is src/cmd/sbom.js).
+// Free of disk and brotli: the CLI's glue is src/cmd/sbom.js.
 
 const DEFAULT_TOOL = { name: '@exodus/stasis', version: pkg.version, vendor: 'Exodus Movement, Inc.' }
 
 const newUuid = () => globalThis.crypto.randomUUID()
 
-// purl types we can mint: `soldeer` has no registered type, and `pkg:cargo` names crates.io's crate, which a
-// crate vendored from git or from a source not known (`cargo-git`, `cargo-unknown`) may not be, as `pkg:npm` names
-// the registry's package, which one installed from a directory (`npm:directory`) is not.
+// `soldeer` has no purl type; `cargo-git`, `cargo-unknown` and `npm:directory` may not be registry packages.
 const PURL_TYPES = new Set(['npm', 'composer', 'cargo', 'github'])
 
-// For a pre-`ecosystem` artifact: a dir is first-party outside a `node_modules` segment (`foo_node_modules/x` is),
-// but in a Composer bundle, whose vendor packages live outside one.
+// For a pre-`ecosystem` artifact; Composer's vendor packages live outside `node_modules`.
 function classifyScope(ecosystem, dir) {
   if (dir === '.') return 'workspace'
   if (ecosystem === 'composer') return 'dependency'
   return dir.split('/').includes('node_modules') ? 'dependency' : 'workspace'
 }
 
-// The purl/CycloneDX namespace (group): an npm scope (a directory's package's too), a Composer vendor or a GitHub owner.
 function splitName(ecosystem, name) {
   const namespaced = ecosystem === 'composer' || ecosystem === 'github' || ((ecosystem === 'npm' || ecosystem === 'npm:directory') && name.startsWith('@'))
   const slash = name.indexOf('/')
@@ -28,8 +24,7 @@ function splitName(ecosystem, name) {
   return { group: name.slice(0, slash), name: name.slice(slash + 1) }
 }
 
-// A Package URL (purl), or null for an ecosystem with no purl type: each segment percent-encoded (npm's `@`
-// scope -> `%40`), Composer and GitHub names lowercased, per the purl spec; with no version, a bare-name purl.
+// Per the purl spec: segments percent-encoded (npm's `@` -> `%40`), Composer and GitHub names lowercased.
 export function buildPurl(ecosystem, rawName, version) {
   if (!PURL_TYPES.has(ecosystem)) return null
   const { group, name } = splitName(ecosystem, ecosystem === 'composer' || ecosystem === 'github' ? rawName.toLowerCase() : rawName)
@@ -49,16 +44,12 @@ function compareComponents(a, b) {
   return a.ecosystem < b.ecosystem ? -1 : a.ecosystem > b.ecosystem ? 1 : 0
 }
 
-// The artifacts' named packages, deduped by ecosystem+name+version and sorted: a dependency only with a version,
-// a first-party one ('workspace' where any artifact has it so) with or without. A dependency's `vendored` copies
-// ride on it, by `dir`, a purl only beside a version (Next.js's React copy, `react-builtin`, names no release).
+// A vendored copy gets a purl only beside a version (Next.js's React copy, `react-builtin`, names no release).
 export function collectComponents(artifacts) {
   const seen = new Map()
   for (const artifact of artifacts) {
     // An artifact where no bucket carries `ecosystem` predates the field: classifyScope tells deps apart.
     const tagged = artifact.modules.values().some((m) => m.ecosystem !== undefined)
-    // Its ecosystem by its formats, PHP's Composer, any other npm: its untagged buckets', and every bucket's in an
-    // artifact predating the per-dependency `ecosystem` field.
     const fileEcosystem = artifact.formats?.values?.().some((format) => format === 'php') ? 'composer' : 'npm'
     for (const [dir, { name, version, ecosystem, vendored }] of artifact.modules) {
       if (!name) continue
@@ -69,7 +60,6 @@ export function collectComponents(artifacts) {
       if (!seen.has(key)) seen.set(key, { name, version: version ?? undefined, scope, ecosystem: eco, purl: buildPurl(eco, name, version) })
       const component = seen.get(key)
       if (scope === 'workspace') component.scope = 'workspace'
-      // Across artifacts, the union by directory; the first to list one names its package.
       for (const [sub, v] of Object.entries(vendored ?? {})) {
         component.vendored ??= new Map()
         if (component.vendored.has(sub)) continue
@@ -83,22 +73,17 @@ export function collectComponents(artifacts) {
   return [...seen.values()].toSorted(compareComponents)
 }
 
-// The component the SBOM is *about*: the lone workspace package, none with zero or several; the workspace packages too.
 function selectPrimary(components) {
   const workspace = components.filter((c) => c.scope === 'workspace')
   const primary = workspace.length === 1 ? workspace[0] : null
   return { primary, rest: primary ? components.filter((c) => c !== primary) : components, workspace }
 }
 
-// RFC 3339 to whole seconds.
 const isoSeconds = (date) => date.toISOString().replace(/\.\d{3}Z$/u, 'Z')
 
 // Unique by construction: the purl, else the dedup key.
 const bomRef = (c) => c.purl ?? `${c.ecosystem}:${c.name}${c.version == null ? '' : `@${c.version}`}`
 
-// An SPDX 2.3 document: it DESCRIBES its primary, which DEPENDS_ON each dependency (flat), else the workspace
-// packages, else every package. A package vendored into a dependency comes after the rest, CONTAINED by that
-// dependency, its directory there its `packageFileName`.
 export function toSpdx(components, { tool = DEFAULT_TOOL, now = new Date(), uuid = newUuid() } = {}) {
   const { primary, rest, workspace } = selectPrimary(components)
   const ordered = primary ? [primary, ...rest] : components
@@ -148,9 +133,6 @@ export function toSpdx(components, { tool = DEFAULT_TOOL, now = new Date(), uuid
   }
 }
 
-// A CycloneDX 1.5 document: the primary (workspace root) its metadata.component, the rest `components`, with a flat
-// `dependencies` edge from it to each dependency. A package vendored into a dependency is nested in its `components`,
-// its directory there the location of its one occurrence.
 export function toCyclonedx(components, { tool = DEFAULT_TOOL, now = new Date(), uuid = newUuid() } = {}) {
   const { primary, rest } = selectPrimary(components)
   const component = (c, type, ref, tail) => {
@@ -167,8 +149,7 @@ export function toCyclonedx(components, { tool = DEFAULT_TOOL, now = new Date(),
   }
   const toComponent = (c) => component(c, c.scope === 'workspace' ? 'application' : 'library', bomRef(c),
     c.vendored && { components: c.vendored.map((v) => toVendoredComponent(c, v)) })
-  // Its bom-ref the host's with the directory as a purl subpath: two copies of one package (Next.js
-  // has loader-utils2 and loader-utils3, both `loader-utils`) stay apart.
+  // The directory as a purl subpath keeps two copies of one package apart (Next.js's loader-utils2 and loader-utils3).
   const toVendoredComponent = (host, v) => component(v, 'library', `${bomRef(host)}#${v.dir}`, { evidence: { occurrences: [{ location: v.dir }] } })
 
   const doc = {
@@ -191,7 +172,6 @@ export function toCyclonedx(components, { tool = DEFAULT_TOOL, now = new Date(),
   return doc
 }
 
-// `options` { tool, now, uuid } for a custom identity or deterministic output.
 export function generateSbom(format, components, options) {
   if (format === 'spdx') return toSpdx(components, options)
   if (format === 'cyclonedx') return toCyclonedx(components, options)

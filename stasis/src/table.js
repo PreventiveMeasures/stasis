@@ -1,20 +1,16 @@
 import { styleText } from 'node:util'
 
-// Line breaks (LF/CR/CRLF, U+2028/U+2029) in a cell (an advisory's title, say) would break the box layout.
 const cell = (v) => String(v ?? '').replace(/[\r\n\u2028\u2029]+/gu, ' ')
 
-// The physical lines a cell occupies: one, but a `multiline` column's (`--why`'s reason) one per `\n`-separated entry.
 const cellLines = (v, multiline) => (multiline ? String(v ?? '').split('\n').map((s) => cell(s)) : [cell(v)])
 
-// A fold, not Math.max(...): a column (a --why cell of 2000 chains, say) may hold more items than a call takes arguments.
+// Not Math.max(...): a column may hold more items than a call takes arguments.
 const longest = (items, lengthOf = (item) => item.length) => items.reduce((max, item) => Math.max(max, lengthOf(item)), 0)
 
-// A wrapping column narrows no further than its header, and its longest word up to this: only a longer word is cut.
 const MAX_WHOLE_WORD = 20
 
 const INDENT = '  '
 
-// `text` cut into lines of at most `width`, at spaces where it has them; each after the first starts with `indent`.
 function wrapLine(text, width, indent = '') {
   const lines = []
   let rest = text
@@ -31,8 +27,6 @@ function wrapLine(text, width, indent = '') {
   return lines
 }
 
-// `rows` as a boxed table of `columns`, `paint(text, column, row)` styling a cell's text (not its padding). Wider than
-// `width`, its `wrap` columns narrow, the widest first, as far as MAX_WHOLE_WORD lets them.
 export function formatTable(rows, columns, { multiline = [], paint, paintHeader, paintFrame, width, wrap = [] } = {}) {
   if (rows.length === 0) return ''
   const ml = new Set(multiline)
@@ -41,7 +35,6 @@ export function formatTable(rows, columns, { multiline = [], paint, paintHeader,
   let body = rows.map(linesOf)
   const measure = () => columns.map((c, i) => Math.max(c.length, longest(body, (cells) => longest(cells[i]))))
   let widths = measure()
-  // Each column's text, a space either side, and a border after it; one more border before the first.
   const total = () => widths.reduce((sum, w) => sum + w + 3, 1)
   const wrapping = columns.flatMap((c, i) => (wrap.includes(c) ? [i] : []))
   if (width !== undefined && wrapping.length > 0 && total() > width) {
@@ -60,7 +53,6 @@ export function formatTable(rows, columns, { multiline = [], paint, paintHeader,
   const frame = (text) => (paintFrame ? paintFrame(text) : text)
   const bar = frame('│')
   const line = (l, m, r, fill) => frame(l + widths.map((w) => fill.repeat(w + 2)).join(m) + r)
-  // A row spans as many physical lines as its tallest cell.
   const render = (cells, style) => {
     const height = longest(cells)
     const out = []
@@ -81,15 +73,14 @@ export function formatTable(rows, columns, { multiline = [], paint, paintHeader,
   ].join('\n')
 }
 
-// As @exodus/test tells it: CI's logs take colours, though no terminal, as does a TTY that has them.
+// As @exodus/test decides it: CI's logs take colours, though no terminal.
 export function takesColors(stream) {
   return Boolean(process.env.CI) || Boolean(stream?.hasColors?.())
 }
 
-// Dimmed text's format: CI's logs show gray, not faint.
+// CI's logs show gray, not faint.
 export const DIM = process.env.CI ? 'gray' : 'dim'
 
-// `paint(format, text)`: `text` in util.styleText's `format` where `paint.colors`, else as it is.
 export function painter(stream, colors = takesColors(stream)) {
   return Object.assign((format, text) => (colors && format && text !== '' ? styleText(format, text, { validateStream: false }) : text), { colors })
 }

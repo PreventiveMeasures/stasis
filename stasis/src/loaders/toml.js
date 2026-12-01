@@ -1,11 +1,9 @@
-// TOML for Cargo.toml, Cargo.lock and foundry.toml, by @preventive/lockfile's strict TOML 1.0 parser:
-// what isn't TOML is a TomlError naming the file and line, never a guessed value.
+// Strict TOML 1.0 (Cargo.toml, Cargo.lock, foundry.toml): what isn't TOML is a TomlError, never a guessed value.
 
 import { TomlError, parseToml } from '@preventive/lockfile/toml.js'
 
 export { TomlError }
 
-// Split on commas outside brackets, braces, parentheses and strings.
 export function splitTopLevel(text) {
   const parts = []
   let depth = 0
@@ -33,7 +31,6 @@ export function splitTopLevel(text) {
 // Tables are null-prototype objects; an integer past 2^53 is a BigInt.
 export const readToml = (text, file = null) => nameErrors(file, () => parseToml(text))
 
-// `read()`, with an error of one of `classes` re-thrown with `file: ` leading its message, its fields kept.
 export function nameErrors(file, read, classes = [TomlError]) {
   try {
     return read()
@@ -43,5 +40,5 @@ export function nameErrors(file, read, classes = [TomlError]) {
   }
 }
 
-// The prototype check: a TomlFloat or TomlDateTime is an object too.
+// A TomlFloat or TomlDateTime is an object too.
 export const isTomlTable = (value) => value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === null

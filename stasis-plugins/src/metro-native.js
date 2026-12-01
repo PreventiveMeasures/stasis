@@ -5,12 +5,9 @@ import { readJson } from '@exodus/stasis-core/bundle-util'
 import { diskHost } from '@exodus/stasis-core/host'
 import { CODE_EXTENSIONS, classifyFormat, isAutoExcludedDir, isBinaryPlist, isDotEnvFile, isExcludedNativeFile, isNativeArtifact, metroFormat, nameFormat, pathExt, toPosix, upsert } from '@exodus/stasis-core/util'
 
-// The native build inputs of a React Native app's packages, shared by the Metro plugin's capture and `stasis bundle
-// --metro` so the two carry the same files. `fs` is a host: readdir(dir) -> Dirent[] (throws where `dir` isn't one),
-// readFile(file) -> Buffer, stat(path) -> Stats, or null where nothing is there.
+// Shared by the Metro plugin's capture and `stasis bundle --metro` so the two carry the same files.
 
-// Files a React Native build requires that neither Metro's graph nor a run's loader carries, resolved from the project
-// root: setup_env.sh, which the React Native CLI runs as every command starts (`react-native config` included).
+// Neither Metro's graph nor a run's loader carries setup_env.sh, which the RN CLI runs as every command starts.
 export const AUTO_INCLUDES = ['@react-native-community/cli/setup_env.sh']
 
 export function listing(dir, fs) {
@@ -21,34 +18,30 @@ export function listing(dir, fs) {
   }
 }
 
-// RN core build scripts the native walk would defer to Metro as `.js`, but Metro never sees them (RN's podspecs
-// invoke them at pod-install). Project-relative, so react-native's `exports` can't hide them.
+// RN's podspecs run these at pod-install, so Metro never sees them; joined to RN's path, as its `exports` hides them.
 export const RN_CORE_INCLUDE_FILES = ['sdks/hermes-engine/utils/replace_hermes_version.js']
 
 // By name: RN scatters podspecs in subdirs `react-native config` misses.
 const isPodspec = (name) => name.endsWith('.podspec') || name.endsWith('.podspec.json')
 
-// The off-platform top-level dir of a native package, which no build on this host compiles.
 export function isExcludedNativeDir(name, { win32 = process.platform === 'win32' } = {}) {
   return !win32 && name === 'windows'
 }
 
-// Nested packages (attested separately) and regenerated build output, on top of the shared set.
+// Nested packages are attested separately; the rest is regenerated build output.
 const NATIVE_BUILD_OUTPUT_DIRS = new Set(['node_modules', 'build', '.gradle', '.cxx', 'Pods', 'DerivedData'])
 const isSkippedNativeWalkDir = (name) => NATIVE_BUILD_OUTPUT_DIRS.has(name) || isAutoExcludedDir(name) || isNativeArtifact(name)
 
-// A native capture's view of a file by name: { action: 'code', format } for a native build input, 'skip' for noise
-// or a JS-family file by extension (Metro owns those), else 'resource'.
 export function classifyNativeCapture(name, { win32 = process.platform === 'win32', content } = {}) {
   // `.env` files carry secrets: an automated capture must never sweep them in.
   if (isExcludedNativeFile(name, { win32 }) || isDotEnvFile(name)) return { action: 'skip' }
-  // Name-matched code is a native build input even where its tag is a Node format the JS graph would own.
+  // Metro owns JS-family files, but name-matched code is a native build input even where its tag is a Node format.
   if (nameFormat(name) === undefined && CODE_EXTENSIONS.has(pathExt(name))) return { action: 'skip' }
   const format = classifyFormat(name, { content })
   return format === undefined ? { action: 'resource' } : { action: 'code', format }
 }
 
-// classifyNativeCapture refined by the bytes, which only ever demote; a 'resource' gets its format from its bytes.
+// The bytes only ever demote classifyNativeCapture's verdict.
 export function refineNativeCapture(classified, name, content, resources = new Set()) {
   // A compiled tool (Hermes' `hermesc`), never source.
   if (pathExt(name) === '' && Buffer.isBuffer(content) && !isUtf8(content)) return { action: 'skip' }
@@ -56,9 +49,7 @@ export function refineNativeCapture(classified, name, content, resources = new S
   return classified
 }
 
-// A file name as Metro's AssetPaths reads it (parsePlatformFilePath, then parseBaseName) for `platform` (a name or
-// null): its asset, `${name}.${type}` less any scale (`a@2x.png` is `a.png`'s), and its platform where it names
-// `platform` (`a.ios.png`; `a.android.png` is an asset of its own). -> null for a name with no type
+// As Metro's AssetPaths: `a@2x.png` is `a.png`'s, as is `a.ios.png` for ios, but `a.android.png` is its own asset.
 const METRO_PLATFORM_FILE = /^(.+?)(?:\.([^.]+))?\.([^.]+)$/u
 const METRO_ASSET_SCALE = /^(.+?)(?:@[\d.]+x)?$/u
 function parseMetroAssetName(name, platform) {
@@ -70,10 +61,8 @@ function parseMetroAssetName(name, platform) {
   return { asset: `${root}.${type}`, platform: ofPlatform ? platform : null }
 }
 
-// A file's stat for metroAssetFiles, where a listing names one the disk lacks.
 export const FILE_STAT = { isFile: () => true }
 
-// The files `state` (a loaded State) carries, as a directory listing of them (metroAssetFiles' host).
 export function bundleDirHost(state) {
   const dirs = Map.groupBy([...state.sources.keys(), ...state.resources.keys()], (rel) => posix.dirname(rel))
   return {
@@ -82,9 +71,7 @@ export function bundleDirHost(state) {
   }
 }
 
-// Metro's record of the asset module `path` (getAbsoluteAssetRecord): the files it reads to build it and copies out
-// with it, each of the asset's name and type at any scale in its directory, those for `platform` where it has any,
-// else those for none. -> absolute paths
+// As Metro's getAbsoluteAssetRecord: the files it reads to build the asset module and copies out with it.
 export function metroAssetFiles(path, platform = null, host = diskHost) {
   const own = parseMetroAssetName(basename(path), platform)
   if (own === null) return []
@@ -98,7 +85,6 @@ export function metroAssetFiles(path, platform = null, host = diskHost) {
   return byPlatform.get(platform) ?? byPlatform.get(null) ?? []
 }
 
-// Whether the package at `root` ships native code: an ios/ or android/ dir, or a podspec under it.
 export function looksNative(root, fs) {
   return fs.stat(join(root, 'ios')) !== null || fs.stat(join(root, 'android')) !== null || hasPodspec(root, fs)
 }
@@ -108,13 +94,10 @@ function hasPodspec(dir, fs) {
     (ent.isFile() ? isPodspec(ent.name) : ent.isDirectory() && !isSkippedNativeWalkDir(ent.name) && hasPodspec(join(dir, ent.name), fs)))
 }
 
-// A spec React Native's codegen parses (its filterJSFile): a JS or TS module named `Native…` or `…NativeComponent`,
-// but a type declaration.
+// As React Native codegen's filterJSFile.
 const isCodegenSpec = (name) => /^(?:Native.+|.+NativeComponent)/u.test(name) && /\.(?:jsx?|tsx?)$/u.test(name) && !name.endsWith('.d.ts')
 
-// Each native build input of the package at `root`, walked whole (a podspec may compile `cpp/` beside `ios/`) but
-// build output, prebuilt binaries, an off-platform top-level dir, symlinks and what the shared classifier skips; and
-// its codegen specs, as code Metro's format names. -> yields { file, source, action: 'code' | 'resource', format }
+// Walked whole: a podspec may compile `cpp/` beside `ios/`.
 export function* nativeInputs(root, fs, { resources = new Set(), skip = () => false } = {}) {
   yield* walk(root, true)
   for (const dir of codegenSources(root, fs)) yield* sources(dir)
@@ -145,16 +128,13 @@ export function* nativeInputs(root, fs, { resources = new Set(), skip = () => fa
   }
 }
 
-// The dirs the package's `codegenConfig` names as its JS sources (`jsSrcsDir`, or each of its `libraries`'), each
-// reached through no symlink, as the walk follows none: codegen parses the specs there for the native code a build
-// compiles, and `react-native config` reads them for the components they declare. -> the absolute dirs
 function codegenSources(root, fs) {
   const config = readJson(join(root, 'package.json'), fs)?.codegenConfig
   const named = [config?.jsSrcsDir, ...(Array.isArray(config?.libraries) ? config.libraries.map((library) => library?.jsSrcsDir) : [])]
   return named.filter((dir) => typeof dir === 'string' && dir !== '').map((dir) => packageDir(root, dir, fs)).filter((dir) => dir !== null)
 }
 
-// The directory `rel` names in the package at `root`, each step a directory entry (not a link, not `..`), else null.
+// Through no link, as the walk follows none.
 function packageDir(root, rel, fs) {
   let dir = root
   for (const name of relative(root, join(root, rel)).split(sep)) {
@@ -165,12 +145,10 @@ function packageDir(root, rel, fs) {
   return dir
 }
 
-// A package name as npm takes one (`name` or `@scope/name`), which a path can't climb out with.
+// `name` or `@scope/name`, which a path can't climb out with.
 const PACKAGE_NAME = /^(?:@[^/\\@.][^/\\]*\/)?[^/\\@.][^/\\]*$/u
 
-// The app's packages `react-native config` reads, as data rather than by running the CLI: each name its package.json
-// lists under dependencies, peerDependencies or devDependencies, in the nearest node_modules up from `projectDir` that
-// holds it. What a react-native.config.js changes, being code, isn't seen. -> the package dirs
+// As `react-native config` reads them, but as data: what a react-native.config.js changes isn't seen.
 export function linkedPackages(projectDir, fs) {
   const manifest = readJson(join(projectDir, 'package.json'), fs)
   const listed = (field) => (manifest?.[field] && typeof manifest[field] === 'object' ? Object.keys(manifest[field]) : [])
@@ -190,7 +168,6 @@ export function linkedPackages(projectDir, fs) {
   return dirs
 }
 
-// Those of linkedPackages a native build links: those that ship native code.
 export function linkedNativePackages(projectDir, fs) {
   return linkedPackages(projectDir, fs).filter((dir) => looksNative(dir, fs))
 }

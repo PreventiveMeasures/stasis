@@ -14,7 +14,6 @@ function buildExpected(lockfile) {
     for (const [rel, hash] of Object.entries(files)) {
       // A root capture's rel === '' would demand a file at `<pkg>/`.
       const file = moduleFileKey(dir, rel)
-      // An attested listing, not a file on disk.
       if (lockfile.formats?.get(file) !== 'directory') expected.set(file, hash)
     }
   }
@@ -69,15 +68,13 @@ function filterTargets(value, present, opts, depth = 0) {
   return undefined
 }
 
-// A file, or an object of them as `keepObject` keeps it (bin's commands, browser's replacements).
 const fileOrObject = (keepObject) => (value, present) => {
   if (typeof value === 'string') return fileRef(value, present)
   return isPlainObject(value) ? keepObject(value, present) : undefined
 }
 const browserField = fileOrObject((value, present) => filterTargets(value, present, { allowBare: true, allowFalse: true, exact: false }))
 
-// Fields copied (sanitised) from a dep's on-disk package.json, in this order; everything else is dropped as attack
-// surface. On-disk `pkg` is untrusted: every copied field has its own guard, answering what it keeps or undefined.
+// On-disk `pkg` is untrusted: any other field is dropped as attack surface, and each copied one has its own guard.
 const FIELDS = {
   // Printable ASCII only, so a copied `license` can't smuggle control or escape characters.
   license: (value) => (typeof value === 'string' && /^[\x20-\x7e]*$/u.test(value) && Buffer.byteLength(value) < 64 ? value : undefined),
@@ -101,11 +98,9 @@ const FIELDS = {
   exports: (value, present) => filterTargets(value, present, { allowBare: false, allowFalse: false, exact: true }),
   imports: (value, present) => filterTargets(value, present, { allowBare: true, allowFalse: false, exact: true }),
 }
-// A nested package.json keeps only what resolution reads.
 const ROOT_ONLY = new Set(['license', 'bin', 'sideEffects'])
 
-// A nested one's refs are relative to its own dir, so the recorded files are re-based first; it survives because
-// it flips its subtree's module system (dropping it would revert those .js files to the root's).
+// A nested package.json survives because it flips its subtree's module system; its refs are relative to its dir.
 function minimalManifest(lockfile, owner, rel, raw) {
   let parsed
   try { parsed = JSON.parse(raw) } catch { parsed = null }
@@ -116,7 +111,6 @@ function minimalManifest(lockfile, owner, rel, raw) {
   const present = new Set(Object.keys(files).filter((f) => f.startsWith(prefix)).map((f) => f.slice(prefix.length)))
   // The package.json itself survives prune, so it's always a legal self-reference target.
   present.add('package.json')
-  // name/version come from the lockfile.
   const out = root ? { name, version } : {}
   for (const [field, keep] of Object.entries(FIELDS)) {
     if (!root && ROOT_ONLY.has(field)) continue
@@ -126,8 +120,6 @@ function minimalManifest(lockfile, owner, rel, raw) {
   return out
 }
 
-// Depth-first in readdir order, each entry but a directory `descend` takes, walked instead (`lenient`: or passed
-// over if it can't be read).
 function* walk(root, descend, lenient = false) {
   const stack = [root]
   while (stack.length > 0) {
@@ -150,8 +142,7 @@ function* walk(root, descend, lenient = false) {
 const nodeModulesDirs = (root) => walk(root, ({ name }) => !name.startsWith('.') && name !== 'node_modules', true)
   .filter(({ entry }) => entry.name === 'node_modules' && entry.isDirectory()).map(({ full }) => full).toArray()
 
-// A symlink survives prune only if its real target stays inside `boundary`. A dangling link can't leak,
-// so ENOENT returns instead of throwing -- deliberately NOT the loaders' assertRealPathWithinBase.
+// A dangling link can't leak, so ENOENT returns -- deliberately NOT the loaders' assertRealPathWithinBase.
 function assertSymlinkInternal({ root, realBoundary, label }, linkPath) {
   let real
   try {
@@ -163,7 +154,7 @@ function assertSymlinkInternal({ root, realBoundary, label }, linkPath) {
   if (!isPathWithin(realBoundary, real)) throw new Error(`stasis prune: symlink escapes ${label}: ${relative(root, linkPath)} -> ${real}`)
 }
 
-// Tagged with its root so deletion and empty-dir pruning stay scoped to it. Symlinks are checked, never followed.
+// Symlinks are checked, never followed.
 function* walkFiles(nmRoots, ctx) {
   for (const nmRoot of nmRoots) {
     if (!existsSync(nmRoot)) continue
@@ -218,7 +209,7 @@ export function prune({ root = process.cwd() } = {}) {
     const rel = relative(root, full)
     const expectedHash = expected.get(rel)
     if (expectedHash !== undefined) {
-      expected.delete(rel) // what is left was never found
+      expected.delete(rel)
       const actual = sha512integrity(readFileSync(full))
       if (actual === expectedHash) {
         validated.push(rel)
@@ -239,7 +230,6 @@ export function prune({ root = process.cwd() } = {}) {
       continue
     }
 
-    // Defense-in-depth: the walk should already guarantee this.
     assert.ok(full.startsWith(`${nmRoot}${sep}`), `refusing to remove path outside node_modules: ${full}`)
     toRemove.push({ full, nmRoot })
   }
@@ -259,7 +249,7 @@ export function prune({ root = process.cwd() } = {}) {
     renameSync(tmp, full)
   }
 
-  const touchedDirs = new Map() // dir -> the node_modules root under it (prune stops there)
+  const touchedDirs = new Map()
   for (const { full, nmRoot } of toRemove) {
     unlinkSync(full)
     touchedDirs.set(dirname(full), nmRoot)

@@ -9,15 +9,12 @@ import { upsert } from '@exodus/stasis-core/util'
 
 const require = createRequire(import.meta.url)
 
-// The package.json "imports" subpaths ('#app/abc.js') babel-plugin-module-resolver rewrote, by (importer, rewritten
-// request) -> the '#'-specifiers (several aliases can collide on one key). Shared by the one patch and every instance.
 const subpathOriginals = new Map()
 const edgeKey = (importerAbsolute, request) => `${importerAbsolute}\u0000${request}`
 
 const PATCHED = Symbol('stasis.modresolver.patched')
 
-// For a bundle-served file under load: webpack's resolver needs only existence and size, the hash attests content.
-// An fs.Stats answers its is*() from the mode, and its dates from the *Ms fields.
+// webpack's resolver needs only existence and size; fs.Stats derives is*() from `mode` and dates from the *Ms fields.
 function bundleStat(size, isDir = false) {
   return Object.assign(Object.create(Stats.prototype), {
     mode: isDir ? 0o040755 : 0o100644,
@@ -45,16 +42,14 @@ export class StasisWebpack {
     else this.#applyCaptureMode(compiler)
   }
 
-  // As `stasis run --bundle=load`: an in-scope path comes from the bundle (getFile re-verifies the hash), never from
-  // disk. The bundle is the FAMILY: this State, then its parent where it is a sidecar (one shared lockfile). KNOWN
-  // LIMITATION: a package.json the resolver reads that no family bundle carries fails closed (tests/webpack.test.js).
+  // KNOWN LIMITATION: a package.json the resolver reads that no family bundle carries fails closed.
   #applyLoadMode(compiler) {
     const { state } = this.#stasis
     const orig = compiler.inputFileSystem
     const served = (p) => typeof p === 'string' && p !== '' && servedByBundle(state, p)
     const family = state.parent ? [state, state.parent] : [state]
     const ownerOf = (url) => family.find((s) => s.getFsStat(url) !== undefined)
-    // `answer(bytes)` to the callback, or getFile's throw on a miss: the fail-closed gate.
+    // getFile's throw on a miss is the fail-closed gate.
     const fromBundle = (p, callback, answer) => {
       const url = fileURL(p)
       try {
@@ -90,7 +85,6 @@ export class StasisWebpack {
     compiler.hooks.normalModuleFactory.tap('Stasis', (nmf) => {
       nmf.hooks.beforeResolve.tap('Stasis', (data) => {
         const issuer = data.contextInfo?.issuer
-        // An entry is absolute already, and an out-of-scope parent webpack's to resolve.
         if (!issuer || !served(issuer)) return
         // SECURITY: never consult getImport for a builtin, so a tampered bundle can't redirect `fs`.
         if (isBuiltin(data.request)) return
@@ -103,8 +97,7 @@ export class StasisWebpack {
   }
 
   // webpack 4's enhanced-resolve has no imports field, so babel-plugin-module-resolver rewrites '#app/abc.js' before
-  // the parser and afterResolve sees only the rewrite. Wrapping its rewrite chokepoint (v5's lib/mapPath default, or
-  // v3/v4's lib/utils.mapPathString) records the original, so the edge is keyed by the portable specifier.
+  // the parser and afterResolve sees only the rewrite; the edge must be keyed by the portable original.
   #patchModuleResolver() {
     const paths = [this.#stasis.state.root, process.cwd()]
     for (const [sub, prop] of [['babel-plugin-module-resolver/lib/mapPath', 'default'], ['babel-plugin-module-resolver/lib/utils', 'mapPathString']]) {
@@ -180,7 +173,6 @@ export class StasisWebpack {
       )
     })
 
-    // A failed build mustn't overwrite a good lockfile.
     if (stasis.ownsWrite) {
       compiler.hooks.done.tap('Stasis', (stats) => {
         if (stats.hasErrors()) return
@@ -191,8 +183,7 @@ export class StasisWebpack {
     }
   }
 
-  // A single flush at beforeExit, with exit as the sync backstop for process.exit(). KNOWN LIMITATION: a signal death
-  // bypasses it, as it does the preload's write.
+  // exit is the sync backstop for process.exit(). KNOWN LIMITATION: a signal death bypasses both, as the preload's.
   #deferWrite() {
     this.#deferredWriteDirty = true
     if (this.#deferredWriteArmed) return

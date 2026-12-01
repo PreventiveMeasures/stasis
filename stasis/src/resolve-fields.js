@@ -25,8 +25,7 @@ import { metroHost, scanResolution, stripTypeDeclaration } from './metro-resolve
 import { createNodeResolver } from './resolve-node.js'
 import { hostMemo } from './vfs-bundle/lazy.js'
 
-// Legacy package fields (`react-native`/`browser`/`main`, their redirect maps) and platform suffixes, as Metro resolves
-// them: -> { url } | { empty } (mapped to `false`) | { builtin } | null. Targets without Node builtins take a bare builtin
+// Legacy package fields and platform suffixes, as Metro resolves them. Targets without Node builtins take a bare builtin
 // name (`buffer`) for the installed package so named, as esbuild, webpack 5 and Metro do, else for the builtin.
 
 // Object-valued fields are redirect maps, never an entry.
@@ -50,8 +49,7 @@ function mergeRedirectMap(pkg, mainFields) {
 const redirect = (map, candidates) => map.get(candidates.find((cand) => map.has(cand)))
 const matchRedirect = (map, relPath) => redirect(map, [relPath, `${relPath}.js`, `${relPath}.json`])
 
-// As esbuild maps the package entry: the extension-stripped bare spelling is no candidate, esbuild taking it as a
-// bare module name (an extensionless main's is `bare` itself, which it matches). False where the map disables it.
+// As esbuild maps the package entry: the extension-stripped bare spelling is no candidate, esbuild taking it as a module.
 function entryThroughMap(map, main) {
   const bare = main.replace(/^\.\//u, '')
   const stripped = bare.replace(/\.(?:js|json)$/u, '')
@@ -72,8 +70,6 @@ export const METRO_ASSET_EXTS = new Set(metroDefaults.assetExts)
 export const METRO_ASSET_RESOLUTIONS = metroDefaults.assetResolutions
 const METRO_OWN_CONDITIONS = new Set(['default', 'import', 'require'])
 
-// --metro --typescript: an absent JS output is its first TS sibling on disk, else an unbuilt output's source. `view`'s
-// files are the sources on disk (metroHost's).
 function typescriptView(view, { outputs, host }) {
   const source = (path) => {
     const pick = typescriptSource(path, host) ?? fromOutputSource(path, (input) => (view.isFile(input) ? input : typescriptSource(input, host)), { outputs, host })
@@ -96,8 +92,7 @@ function resolveSourceFile(base, opts) {
     || probe(ext)
   const bare = tryExt('')
   if (bare) return bare
-  // tsc's substitution comes once the literal file is absent, before the appended extensions, as tsc orders them.
-  // Its pick, the first sibling on disk, maps nothing in node_modules, never to a later sibling.
+  // tsc's order: after the literal file, before appended extensions. Its pick in node_modules maps nothing, not a later one.
   const sibling = opts.typescript ? typescriptSource(base, opts.host) : null
   if (sibling !== null) return outsideNodeModules(sibling, opts.host)
   for (const ext of opts.sourceExts) {
@@ -131,7 +126,6 @@ function resolveFileOrDir(base, opts, tried) {
   return null
 }
 
-// `kept`: a Map kept across a lazy tree's rounds (untouchedMemo's `across`).
 export function createFieldResolver({
   conditions = [],
   mainFields = ['main'],
@@ -151,7 +145,6 @@ export function createFieldResolver({
   const read = (path) => manifests(path, () => readManifest(path, host))
   const outputs = typescript ? typescriptPaths?.outputs ?? tsconfigOutputsOf({ host }) : null
   const opts = { platform, preferNative, sourceExts, mainFields, typescript, outputs, host, read }
-  // An importer in node_modules gets no --typescript mapping, wherever its import lands.
   const fromNodeModules = { ...opts, typescript: false }
   // Node answers a builtin name with the builtin, so a package named like one resolves through this, builtins off.
   const packageResolver = createNodeResolver(host)
@@ -171,7 +164,7 @@ export function createFieldResolver({
     }
     return scanResolution(resolution, resolution === null && isBuiltin(specifier) && !remapped())
   }
-  // `conds`: scan's, by the parent's format. What a miss tried goes in `tried`, the missTargets.
+  // A miss pushes what it tried onto `tried` (the missTargets).
   const resolve = (parentFile, specifier, conds, tried) => {
     const fileOpts = typescript && inNodeModules(parentFile, host) ? fromNodeModules : opts
     const probe = (base) => {
@@ -219,7 +212,6 @@ export function createFieldResolver({
     if (isBuiltin(spec)) return spec.startsWith('node:') ? { builtin: true } : (viaPackage(spec) ?? { builtin: true })
     return viaPackage(spec)
   }
-  // --typescript: a miss of the whole field flow, and only a miss, gets the scanner's fallback too.
   const resolveWithTypescriptFallback = (parentFile, specifier, conds, tried) => {
     const resolved = resolve(parentFile, specifier, conds, tried)
     // Under --metro an asset is Metro's asset rule's to resolve, as tsc never does.
@@ -229,7 +221,7 @@ export function createFieldResolver({
     tried.push(...typescriptAliasTargets(parentFile, specifier, typescriptPaths, host))
     return null
   }
-  // Once per directory (all a file's resolving reads), specifier and conditions, kept as the manifests are and in `kept`.
+  // By directory: all a file's resolving reads.
   const resolutions = hostMemo(host, { across: kept })
   const of = (parentFile, specifier, callConditions) => resolutions(`${dirname(parentFile)}\0${specifier}\0${[...callConditions ?? conditions].join('\0')}`, () => {
     const tried = []

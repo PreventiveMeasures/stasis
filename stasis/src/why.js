@@ -2,8 +2,7 @@ import { entryDirOf, hasNodeModulesSegment, moduleFileKey, nestedMap, upsert } f
 import { isEvidenceFile } from './audit-corrections.js'
 import { parseFile } from './parse.js'
 
-// Every record of a module map, and after a dependency's, each `vendored` copy in it as a record at its directory,
-// with its host's `ecosystem`, `vendoredIn` its host's dir, and the `files` it holds. A host keeps all its files.
+// A host keeps all its files, a vendored copy's too.
 export function* packageRecords(modules) {
   for (const [dir, record] of modules) {
     yield [dir, record]
@@ -22,20 +21,15 @@ export function* packageRecords(modules) {
   }
 }
 
-// `stasis audit --why`: the import chains (`a -> b -> c`) by which each consumer that recorded a flagged package
-// reaches it, on its own file-level subgraph, climbing to a HEAD: a package src imports, or one nothing in
-// node_modules does. An edge into a file that is no evidence of real code (audit-corrections.js) is none.
-
 // Diamond dependencies compound into a combinatorial number of simple paths; a cut is marked, not silently dropped.
 const PATH_CAP = 2000
 
-// Build/runtime hubs everything imports: a chain reaching one stops there, the hub its head.
+// Build/runtime hubs everything imports: a chain stops at one, its head.
 const TERMINAL_PACKAGES = new Set(['@babel/core', 'react-native', 'metro'])
 
 const EMPTY_GRAPH = { adjRev: new Map(), srcImporters: new Map() }
 
-// Each dir's evidence files (`evidence`) as reasonIndex counts them. A copy a dependency ships is a module of its
-// own, so a chain can end at it, its files its host's evidence too.
+// Evidence as reasonIndex counts it. A vendored copy is a module of its own, so a chain can end at it.
 function moduleIndex(artifact) {
   const fileToDir = new Map()
   const dirInfo = new Map()
@@ -51,7 +45,6 @@ function moduleIndex(artifact) {
   return { fileToDir, dirInfo }
 }
 
-// [parentFile, targetFile] edges, repeats and all (bucketGraphs' sets keep one); a `--metro` target may be a { platform: file } map.
 function* fileEdges(imports) {
   for (const [, byParent] of imports) {
     for (const [parent, specifiers] of byParent) {
@@ -62,8 +55,6 @@ function* fileEdges(imports) {
   }
 }
 
-// Per-consumer subgraphs ('' the whole graph where there is no reason map), an edge a consumer's where it recorded
-// the importing file: `adjRev` dep dir -> the dep dirs importing it, `srcImporters` dep dir -> the src files.
 function bucketGraphs(edges, fileToDir, dirInfo, fileReasons) {
   const graphs = new Map()
   for (const [pf, tf] of edges) {
@@ -72,8 +63,7 @@ function bucketGraphs(edges, fileToDir, dirInfo, fileReasons) {
     if (pd === undefined || td === undefined || pd === td) continue
     const tdi = dirInfo.get(td)
     if (!tdi.dep) continue
-    // A manifest read (react-native scans its siblings' for Haste) or a corrected file (ws's noop
-    // browser.js) is no dependency on the module: no chain may end at or pass through one.
+    // A manifest read (react-native scans its siblings' for Haste) or a corrected file is no dependency on the module.
     if (!isEvidenceFile(tdi.name, tdi.version, tf.slice(td.length + 1))) continue
     const buckets = fileReasons === null ? [''] : (fileReasons.get(pf) ?? [])
     const dep = dirInfo.get(pd).dep
@@ -85,7 +75,7 @@ function bucketGraphs(edges, fileToDir, dirInfo, fileReasons) {
   return graphs
 }
 
-// file -> Set(consumer), or null without a reason map (a single-consumer bundle, a lockfile): chains render bare.
+// null without a reason map (a single-consumer bundle, a lockfile): chains render bare.
 export function invertReason(reason, name = (consumer) => consumer) {
   if (!reason) return null
   const byFile = new Map()
@@ -96,8 +86,6 @@ export function invertReason(reason, name = (consumer) => consumer) {
   return byFile
 }
 
-// Every simple path of `adjRev` ending at `targetDir`, head first, where its head is a HEAD or a terminal package,
-// which the walk never climbs past.
 function pathsTo(adjRev, isHead, isTerminal, targetDir) {
   const results = []
   let truncated = false
@@ -111,7 +99,7 @@ function pathsTo(adjRev, isHead, isTerminal, targetDir) {
     if (isHead(node) || terminal) results.push(suffix)
     if (terminal) return
     for (const pred of adjRev.get(node) ?? []) {
-      if (inPath.has(pred)) continue // no repeated module -> break cycles
+      if (inPath.has(pred)) continue
       inPath.add(pred)
       walk(pred, [pred, ...suffix])
       inPath.delete(pred)
@@ -121,17 +109,12 @@ function pathsTo(adjRev, isHead, isTerminal, targetDir) {
   return { results, truncated }
 }
 
-// A chain (node names, head first) from index `i` on, as a lookup key; and as a display line.
 const chainKey = (c, i = 0) => c.slice(i).join('\0')
 const renderChain = (c) => c.join(' -> ')
 
-// One bucket's chains in display order: a full suffix of another first (`B -> C` before `A -> B -> C`), chains
-// sharing a prefix contiguous, sibling groups by their longest chain, shortest first, then name. A suffix only orders
-// head groups (all chains end at one target): a topological pass, a cycle's constraints broken by that preference.
 function orderChains(chains) {
   if (chains.length <= 1) return chains
 
-  // `list` shares its first `depth` nodes: group it by the node at `depth`, recursively.
   const arrange = (list, depth) => {
     if (list.length <= 1) return list
     return [...Map.groupBy(list, (c) => c[depth])]
@@ -142,7 +125,6 @@ function orderChains(chains) {
 
   const byHead = Map.groupBy(chains, (c) => c[0])
 
-  // A chain's full suffix's head group renders before the chain's: the heads each head waits on.
   const keys = new Set(chains.map((c) => chainKey(c)))
   const after = new Map([...byHead.keys()].map((h) => [h, new Set()]))
   for (const c of chains) {
@@ -155,7 +137,6 @@ function orderChains(chains) {
   const out = []
   while (remaining.size > 0) {
     const free = [...remaining].filter((h) => after.get(h).isDisjointFrom(remaining))
-    // No free head means a constraint cycle -- break it by preference.
     const head = (free.length > 0 ? free : [...remaining]).toSorted(prefer)[0]
     remaining.delete(head)
     out.push(...arrange(byHead.get(head), 1))
@@ -163,38 +144,30 @@ function orderChains(chains) {
   return out
 }
 
-// One bucket's chains, in orderChains' order, each collapsed at its earliest node whose sub-path to the
-// target an earlier line shows (a line shows its nodes down to its collapse point), so `D -> C -> B -> A`
-// then gives `P -> E -> D -> ... -> A`, then `Q -> E -> ... -> A`. Lines collapsing alike are emitted once.
 function compressChains(chains) {
   const uniq = [...new Map(chains.map((c) => [renderChain(c), c])).values()]
   if (uniq.length <= 1) return uniq.map(renderChain)
   const sorted = orderChains(uniq)
   const target = sorted[0].at(-1)
 
-  const revealed = new Set() // sub-paths recoverable from lines already emitted
+  const revealed = new Set()
   const out = new Set()
   for (const c of sorted) {
-    // Collapse at the longest proper tail (>= 3 nodes, so one is hidden) an earlier line made recoverable.
+    // >= 3 nodes, so `...` hides at least one.
     const at = c.keys().drop(1).find((i) => c.length - i >= 3 && revealed.has(chainKey(c, i)))
     out.add(at === undefined ? renderChain(c) : `${renderChain(c.slice(0, at + 1))} -> ... -> ${target}`)
-    // Every sub-path headed by a node this line shows is now recoverable.
     for (let i = 0; i <= (at ?? c.length - 1); i++) revealed.add(chainKey(c, i))
   }
   return [...out]
 }
 
-// Without --why-deep, drop a chain when another in its bucket is a full proper suffix of it: the suffix's
-// line already explains the pull-in. Chains that merely share a tail both stay, for compressChains.
+// The suffix's line already explains the pull-in; chains merely sharing a tail both stay, for compressChains.
 function dropSuffixed(chains) {
   const keys = new Set(chains.map((c) => chainKey(c)))
   return chains.filter((c) => !c.keys().drop(1).some((i) => keys.has(chainKey(c, i))))
 }
 
-// Each package of `targetKeys` (`name@version`, else every dependency) -> its --why lines, `consumer: chain`, or a
-// bare chain without a reason map. Pruned (dropSuffixed) unless `deep`, compressed (compressChains) unless `full`.
 export function collectWhy(files, targetKeys, reasonFilter = null, { deep = false, full = false, consumerName } = {}) {
-  // key -> reason bucket ('' unattributed) -> Map(chainKey -> node names)
   const acc = new Map()
   const truncatedKeys = new Set()
   const addChain = (key, bucket, nodes) => nestedMap(nestedMap(acc, key), bucket).set(chainKey(nodes), nodes)
@@ -208,7 +181,6 @@ export function collectWhy(files, targetKeys, reasonFilter = null, { deep = fals
     const graphs = bucketGraphs(fileEdges(artifact.imports), fileToDir, dirInfo, fileReasons)
     const isTerminal = (node) => TERMINAL_PACKAGES.has(dirInfo.get(node)?.name)
 
-    // A package can be at several dirs (nested node_modules): their paths are unioned.
     const dirsByKey = new Map()
     for (const [dir, info] of dirInfo) {
       if (!info.dep || !info.name || !info.version) continue
@@ -219,8 +191,7 @@ export function collectWhy(files, targetKeys, reasonFilter = null, { deep = fals
 
     for (const [key, dirs] of dirsByKey) {
       for (const targetDir of dirs) {
-        // The consumers that recorded any of the package's own evidence files, as reasonIndex's: one importing it
-        // unrecorded is none.
+        // As reasonIndex: a consumer importing it that recorded none of its evidence files is none.
         const own = fileReasons === null ? [''] : new Set(dirInfo.get(targetDir).evidence.values().flatMap((f) => fileReasons.get(f) ?? []))
         for (const bucket of own) {
           if (reasonFilter !== null && bucket !== reasonFilter) continue
@@ -234,7 +205,6 @@ export function collectWhy(files, targetKeys, reasonFilter = null, { deep = fals
     }
   }
 
-  // Buckets sorted, so bare '' first.
   const byPkg = new Map()
   for (const [key, buckets] of acc) {
     const lines = [...buckets].toSorted(([a], [b]) => a.localeCompare(b)).flatMap(([bucket, found]) => {

@@ -20,29 +20,23 @@ import { FLOW_EXTS, hasFlowPragma, stripFlow } from './flow.js'
 
 const RESOLVABLE_EXTS = new Set([...JS_EXTENSIONS, '.json'])
 export const isResolvableExt = (ext) => RESOLVABLE_EXTS.has(ext)
-// Parsed with JSX only under `jsx` (React Native's JSX-in-.js). Not the .ts family: TypeScript's `<T>` generics
-// collide with JSX, so tsc and oxc reserve JSX for .tsx.
+// Not .ts: TypeScript's `<T>` generics collide with JSX, so tsc and oxc reserve JSX for .tsx.
 const JSX_EXTS = new Set(['.js', '.cjs', '.mjs'])
 
 const TS_EXTS = new Set(['.ts', '.cts', '.mts', '.tsx'])
 
 const EXCLUDED_REASON = 'excluded by excludeModules'
-// The conditions a stylesheet's edge is keyed by: those of the css-loader resolver resolving it.
+// Those of the css-loader resolver resolving a stylesheet's edge.
 const CSS_IMPORT_CONDITIONS = new Set(['style'])
 const CSS_URL_CONDITIONS = new Set(['asset'])
 
-// Raw transfer reserves 6 GiB for the parser's buffer, of which a parse writes only what it takes. Linux refuses one
-// mapping past its RAM and swap, so on a smaller machine (a 4 GiB function) that buffer can't be had: a RangeError on
-// the main thread, and in a worker under Node 26 the worker terminated as out of heap, past any catch. The machine's
-// memory, or its process's where that is less, is to hold that buffer and the rest of the process. Never on Vercel
-// (VERCEL_ENV set, in its builds and functions alike), whose functions are that small machine.
+// Raw transfer reserves 6 GiB: Linux refuses a mapping past RAM and swap, so a smaller machine throws, or under Node 26
+// kills a worker past any catch. Vercel's functions (VERCEL_ENV, set in its builds too) are that small machine.
 const RAW_TRANSFER_MEMORY = 8 * 2 ** 30
 export const rawTransferFits = (memory = Math.min(totalmem(), process.constrainedMemory() || Infinity), env = process.env) =>
   env.VERCEL_ENV === undefined && memory >= RAW_TRANSFER_MEMORY
 
-// Required lazily so non-JS bundlers don't load the native oxc parser. Raw transfer, where the platform takes it and
-// its buffer fits, hands each AST over from the parser's own buffer rather than as JSON, which takes longer to parse
-// than the source.
+// Lazy, so non-JS bundlers don't load native oxc. Raw transfer spares parsing an AST's JSON, slower than the source.
 let _parser
 export function getParser() {
   if (_parser === undefined) {
@@ -61,11 +55,10 @@ export function literalSpec(node) {
   return null
 }
 
-// Stands in a path for an expression, which no path spells.
+// No path spells it.
 const HOLE = '\0'
 const NATIVE_EXT = '.node'
 
-// What `node` spells of a string: each literal, and null for an expression among them.
 function spelledParts(node, parts = []) {
   if (node.type === 'ParenthesizedExpression') return spelledParts(node.expression, parts)
   if (node.type === 'Literal' && typeof node.value === 'string') {
@@ -84,8 +77,6 @@ function spelledParts(node, parts = []) {
   return parts
 }
 
-// A relative path to a native addon spelled only in part, by a template literal or a `+` of strings
-// (`./native/lib_${target}_nodejs.node`): the path, a HOLE for each expression. Else null.
 function nativePattern(node) {
   const parts = spelledParts(node)
   if (!parts.includes(null) || parts.some((part) => part?.includes(HOLE))) return null
@@ -93,11 +84,9 @@ function nativePattern(node) {
   return RELATIVE_REQUEST.test(path) && path.endsWith(NATIVE_EXT) ? path : null
 }
 
-// Keys no node is under.
 const NO_CHILD_KEYS = new Set(['type', 'loc', 'range', 'start', 'end'])
 
-// `fn` called on each node of an AST, parent before children; where it returns a list, that is walked in place of the
-// node's children.
+// Where `fn` returns a list, that is walked in place of the node's children.
 export function walkAst(node, fn) {
   if (Array.isArray(node)) {
     for (const child of node) walkAst(child, fn)
@@ -109,8 +98,7 @@ export function walkAst(node, fn) {
   for (const key of Object.keys(node)) if (!NO_CHILD_KEYS.has(key)) walkAst(node[key], fn)
 }
 
-// Statement-level type-ness decides an edge, as type erasure does (`import { type A }` still loads its module). oxc's
-// module records can't tell them apart, so the statements are read off the AST.
+// Off the AST, as type erasure drops a type-only statement (`import { type A }` still loads); oxc's records can't tell.
 function collectSpecifiers(program, defines = new Map(), typesOnly = () => false) {
   const specs = []
   for (const node of program.body) {
@@ -125,11 +113,9 @@ function collectSpecifiers(program, defines = new Map(), typesOnly = () => false
   const pushSpec = (kind, node) => {
     const spec = literalSpec(node)
     if (spec != null) return specs.push({ kind, spec })
-    // A require() alone is followed to a native addon.
     const pattern = kind === 'require' ? nativePattern(node) : null
     specs.push({ kind, dynamic: true, ...(pattern === null ? {} : { pattern }) })
   }
-  // The side of a branch that can't run is never walked.
   const fold = branchFolder(defines, program)
   walkAst(program, (node) => {
     const live = fold?.(node)
@@ -147,9 +133,6 @@ function collectSpecifiers(program, defines = new Map(), typesOnly = () => false
   return specs
 }
 
-// Whether the build can take --typescript as given: every entry is TypeScript outside node_modules, and their imports
-// tell it (Scan#typescriptTell) under each of `contexts`, the options of a scan resolving as the build does without it
-// (one per platform).
 export function impliesTypescript(entries, contexts = [{}]) {
   const host = contexts[0]?.host ?? diskHost
   if (entries.length === 0 || !entries.every((entry) => TS_EXTS.has(extname(entry)) && !inNodeModules(entry, host))) return false
@@ -161,7 +144,7 @@ export function impliesTypescript(entries, contexts = [{}]) {
     try {
       tell = new Scan({ ...options, typescript: false }).typescriptTell(entries)
     } catch {
-      return false // a manifest or config that doesn't read: the scan reports it
+      return false // the scan reports it
     }
     if (tell === false) return false
     told ||= tell === true
@@ -179,7 +162,6 @@ function listsTypesOnly(node, { source, strippedSource }) {
   return strippedSource !== null && source.slice(node.start, node.end) !== strippedSource.slice(node.start, node.end)
 }
 
-// What a build is reported by (EXODUS_STASIS_DEBUG); see #scanFile and #scanKept.
 export const scanCounts = { parsed: 0, resolved: 0, replayed: 0 }
 
 export class Scan {
@@ -189,10 +171,7 @@ export class Scan {
   parseErrors = []
   entries = new Set()
 
-  // `resolve`: a replacement for Node's resolver (resolve-fields.js), owning builtins. Without `typescript`, tsc's
-  // mapping only hints where a miss would land (#typescriptCandidate). `babel`: built by Babel (Metro), whose transforms
-  // erase an import listing types alone, but in a TypeScript file `keepsTypeImports(file)` holds.
-  // `excludes`: policy.js's moduleExcluder.
+  // `resolve` answers builtins too. `babel`: Babel (Metro) erases an import listing types alone, unless keepsTypeImports.
   constructor({ conditions = [], resolve = null, jsx = false, flow = false, typescript = false, typescriptPaths = null, typescriptResolve = null, resources = new Set(), define, babel = false, keepsTypeImports = null, host = diskHost, memo = null, missTargets = false, excludes = null } = {}) {
     this.extraConditions = [...conditions]
     this.customResolve = resolve
@@ -201,22 +180,17 @@ export class Scan {
     this.#types = hostMemo(host)
   }
 
-  // The `type` of each package.json the files scanned are under (parseFile's).
   #types
 
-  // classifyExtension gives 'resource' only for a non-code name.
   #isResource(file) {
     return classifyExtension(file, this.resources) === 'resource'
   }
 
-  // The native addons a require() names by a path spelled in part, resources with no `resources` entry.
   #natives = new Set()
 
-  // css.js's, once a stylesheet is reached.
   #cssResolver
 
-  // The specifiers of the files there that `pattern` (nativePattern's) spells, each expression of it any run of
-  // characters within one name: never a `/`, so the files are those of the directories it spells.
+  // An expression of `pattern` spells any run of characters within one name, never a `/`.
   #spelledBy(parentFile, pattern) {
     const from = dirname(parentFile)
     let found = [[]]
@@ -231,7 +205,7 @@ export class Scan {
     return found.map((names) => names.join('/'))
   }
 
-  // Sorted, as the host lists them. None of what is no directory, or isn't there.
+  // Sorted, as the host lists them.
   #namesIn(dir) {
     try {
       return this.host.readdir(dir).map((entry) => entry.name)
@@ -259,19 +233,17 @@ export class Scan {
     return this
   }
 
-  // A file's scan (#scanFile's), made here or kept: its record, the targets of its edges to scan, and what it missed.
   #takeIn(url, { file, imports, unresolved, parseErrors, queued }, queue) {
     this.files.set(url, file)
     for (const e of file.edges) if (e.native && e.child) this.#natives.add(e.child)
     for (const [key, specMap] of imports) nestedMap(this.imports, key).set(url, specMap)
     this.parseErrors.push(...parseErrors)
-    // One by one: a file's edges are as many as it holds, past what a call takes as arguments.
+    // Not push(...): a file may miss more than a call takes arguments.
     for (const miss of unresolved) this.unresolved.push(miss)
     for (const child of queued) queue.push(child)
   }
 
-  // `memo`: url -> what a scan read of it, kept across a lazy tree's rounds. A file is kept whole where reading it
-  // touched no package not unpacked yet (`host.touches()`); else its parse alone, so the next scan parses it no more.
+  // Kept whole where reading it touched no package not unpacked yet (`host.touches()`), else its parse alone.
   #scanKept(url) {
     const kept = this.memo.get(url)
     if (kept?.file !== undefined) {
@@ -299,8 +271,7 @@ export class Scan {
     return scanned
   }
 
-  // Node's, by an edge's kind: the runtime resolver's conditions in its order (the recorded key must equal the runtime
-  // hooks' string).
+  // In the runtime resolver's order: the recorded key must equal the runtime hooks' string.
   #nodeConditions(kind) {
     return kind === 'require'
       ? new Set(['require', 'node', 'node-addons', ...this.extraConditions, 'module-sync'])
@@ -313,14 +284,12 @@ export class Scan {
     return hit == null ? null : realpathOr(hit, this.host, null)
   }
 
-  // The static specifiers of a parsed code file (parseFile's `result`) that #scanFile follows.
   #specifiersOf(file, result) {
     const typesErased = () => result.strippedSource !== null || !this.keepsTypeImports?.(file)
     return collectSpecifiers(result.parsed.program, this.defines, this.babel ? (node) => listsTypesOnly(node, result) && typesErased() : undefined)
   }
 
-  // What the imports of `entries` tell of --typescript, this scan resolving without it: true where one of theirs tells
-  // it and none refuses it (#importTell), false where one refuses it or an entry doesn't parse, null where none tells.
+  // True: an import tells --typescript and none refuses it; false: one refuses it or an entry doesn't parse; null: none.
   typescriptTell(entries) {
     let told = null
     for (const entry of entries) {
@@ -335,10 +304,7 @@ export class Scan {
     return told
   }
 
-  // True where this scan's resolution misses the import and tsc's lands it on a source: `./a.js` or `./a` on disk as
-  // `./a.ts`, a directory (`./lib`, `.`, `./lib/`) as its `index.ts` or its package.json `main`'s source, a tsconfig
-  // `paths` alias, an unbuilt output. False for a path landing nowhere either way, or on a JS output beside its TS
-  // source (an in-place tsc build, the output or the source meant). Else null, one resolving alike either way.
+  // False for a path landing nowhere either way, or on a JS output beside its TS source (an in-place tsc build).
   #importTell(file, format, { kind, spec }) {
     const conditions = this.customResolve ? new Set(resolveConditions(format, this.extraConditions)) : this.#nodeConditions(kind)
     let path = null
@@ -363,7 +329,7 @@ export class Scan {
     return isPath ? false : null
   }
 
-  // The file: URL a miss would resolve to under --typescript: a hint for the unresolved report only, never an edge.
+  // A hint for the unresolved report only, never an edge.
   #typescriptCandidate(parentFile, spec, conditions) {
     if (this.typescript) return null
     if (this.customResolve) return this.typescriptResolve?.(parentFile, spec, conditions)?.url ?? null
@@ -371,15 +337,13 @@ export class Scan {
     return hit == null ? null : pathToFileURL(hit).toString()
   }
 
-  // Where a miss would have landed, for vfs-bundle/prisma.js to match to generator outputs: a path's file, the
-  // resolver's `target` (a path, or a custom one's missTargets), and under --typescript where a tsconfig alias points.
   #missTargets(parentFile, spec, target) {
     const path = isPathRequest(spec) ? [resolvePath(dirname(parentFile), spec)] : []
     const aliased = this.typescript ? typescriptAliasTargets(parentFile, spec, this.typescriptPaths, this.host) : []
     return [...path, ...[].concat(target ?? []), ...aliased].map((at) => this.#realTarget(at))
   }
 
-  // A missing file by its deepest ancestor that is there, realpathed (a package reached through node_modules is a link).
+  // Realpathed: a package reached through node_modules is a link.
   #realTarget(path) {
     const rest = []
     for (let at = path; ; at = dirname(at)) {
@@ -390,11 +354,9 @@ export class Scan {
     }
   }
 
-  // `${dir}\0${name}` -> whether excludeModules excludes the package Node finds the name in.
   #excludedPackages = new Map()
 
-  // Before Node's resolution reads the package (a lazy tree fetches it), by the directory it is installed in; but for
-  // a package's reference to itself, which resolves through its own exports first.
+  // Before Node reads the package (a lazy tree fetches it); not for a self-reference, which goes through its own exports.
   #excludedPackage(parentFile, spec) {
     if (this.excludes === null || isPathRequest(spec) || spec.startsWith('#')) return undefined
     const name = spec.split('/', spec.startsWith('@') ? 2 : 1).join('/')
@@ -414,7 +376,6 @@ export class Scan {
     const ext = extname(file)
     // Only .ts takes `-typescript`: .jsx/.tsx are bundler-transformed, not Node-strippable.
     const tsSuffix = ext === '.ts' ? '-typescript' : ''
-    // null for a typeless .js/.ts: Node detects its format from its syntax.
     let declared = classifyFormat(file)
     if (declared == null) {
       const type = packageType(file, this.host, this.#types)
@@ -475,21 +436,17 @@ export class Scan {
     return { format, parsed, errors, source, strippedSource }
   }
 
-  // A stylesheet as its loader reads it: its specifiers, or a crash where it is no UTF-8 text.
   #parseStylesheet(file, format) {
     const buf = this.host.readFile(file)
     if (!isUtf8(buf)) return { declared: format, crash: 'not UTF-8 text' }
     return { format, errors: [], specs: cssSpecifiers(buf.toString('utf8')) }
   }
 
-  // What #takeIn takes in of the file; `parse`, what a later scan of it starts from (`reparse`): its parse, or once its
-  // specifiers are found, those.
   #scanFile(url, reparse) {
     scanCounts[reparse === undefined ? 'parsed' : 'resolved']++
     const file = fileURLToPath(url)
     const ext = extname(file)
     const stylesheet = stylesheetFormat(file)
-    // `imports`: condition key -> specifier -> child URL.
     const scanned = { imports: new Map(), unresolved: [], parseErrors: [], queued: [] }
     const { imports, unresolved, parseErrors, queued } = scanned
     // `resource: true` is what both bundle builders key off; they derive its format from its bytes.
@@ -502,7 +459,6 @@ export class Scan {
 
     const result = reparse ?? (stylesheet === undefined ? this.parseFile(file) : this.#parseStylesheet(file, stylesheet))
     scanned.parse = result
-    // `recovered`: false where the parser crashed; true where oxc's partial module records were discarded.
     const failed = (format, message, recovered) => {
       parseErrors.push({ url, format, message, recovered })
       return { ...scanned, file: { format, edges: [], parseError: message } }
@@ -523,13 +479,11 @@ export class Scan {
     if (specs === undefined) {
       const touches = this.memo === null ? 0 : this.host.touches()
       specs = this.#specifiersOf(file, result)
-      // Where finding the specifiers touched no package not unpacked yet, they are kept in place of the parse.
       if (this.memo !== null && this.host.touches() === touches) scanned.parse = { format, errors, specs }
     }
 
     const formatConditions = this.customResolve ? new Set(resolveConditions(format, this.extraConditions)) : null
     const edges = []
-    // A miss, never read; `hints`, what the unresolved report says of it besides.
     const addMiss = (s, reason, hints) => {
       edges.push({ ...s, error: reason })
       unresolved.push({ parentURL: url, kind: s.kind, spec: s.spec, reason, ...hints })
@@ -543,8 +497,7 @@ export class Scan {
       nestedMap(imports, [...conditions].join(', ')).set(s.spec, childURL)
       if (s.native || RESOLVABLE_EXTS.has(extname(childPath)) || stylesheetFormat(childPath) !== undefined || this.#isResource(childPath)) queued.push(childURL)
     }
-    // Each native addon there that a path spelled in part names is an edge of the specifier spelling it, as a run
-    // records the one it loads. Only as Node resolves: a browser or React Native target loads no native addon.
+    // Not under a custom resolver: a browser or React Native target loads no native addon.
     const addNatives = (s) => {
       if (s.pattern === undefined || this.customResolve) return false
       const conditions = this.#nodeConditions('require')
@@ -562,7 +515,6 @@ export class Scan {
       }
       return named
     }
-    // A resolver's miss: `targetOf()`, where it would have landed (#missTargets').
     const addUnresolved = (s, reason, conditions, targetOf) => {
       const typescriptURL = this.#typescriptCandidate(file, s.spec, conditions)
       const targets = this.missTargets ? this.#missTargets(file, s.spec, targetOf()) : []
@@ -570,8 +522,7 @@ export class Scan {
     }
 
     for (const s of specs) {
-      // A stylesheet's edge, as its loader resolves it (css.js), whatever resolves the JS: a static one, so a miss
-      // breaks the build as it breaks the loader's. One naming no file (`data:`, `https:`, `/public.png`) is none.
+      // As its loader resolves it (css.js), whatever resolves the JS: a miss breaks the build as it breaks the loader's.
       if (CSS_KINDS.has(s.kind)) {
         this.#cssResolver ??= createCssResolver({ host: this.host })
         const hit = this.#cssResolver(file, s.kind, s.spec)

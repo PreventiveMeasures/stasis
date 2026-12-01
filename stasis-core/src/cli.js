@@ -31,7 +31,6 @@ export function parseRunOptions(argv, { options = {}, fail }) {
   const resourcesBundleFile = values['resources-bundle-file'] ? resolve(values['resources-bundle-file']) : ''
   if (!BUNDLE_MODES.has(bundle)) fail('Error: invalid --bundle value')
   if (bundleFile && bundle === 'none') fail('Error: --bundle-file requires --bundle=(add|replace|load|frozen|ignore)')
-  // --resources-bundle-file needs an active bundle mode (unlike --bundle-file, inert under ignore).
   if (resourcesBundleFile && (bundle === 'none' || bundle === 'ignore')) fail('Error: --resources-bundle-file requires --bundle=(add|replace|load|frozen)')
   if (bundle === 'load' && (lock === 'add' || lock === 'replace')) fail('Error: --bundle=load is incompatible with --lock=(add|replace)')
   if ((bundle === 'add' || bundle === 'replace') && [bundleFile, resourcesBundleFile].some(isTgzName)) fail('Error: a .stasis.tgz is read-only (--bundle=load or frozen)')
@@ -89,8 +88,7 @@ export function setRunEnv(label, run, extra = {}) {
   if (brotliQuality !== undefined) setEnv('EXODUS_STASIS_BROTLI_QUALITY', String(brotliQuality))
 }
 
-// The run's `imports` evaluate under `loader`'s hooks: their graphs pass uncaptured unless the app's reaches them
-// (hooks.js). Exits as the program does: its code, or 128+signo when a signal killed it (the shell's convention).
+// `imports` evaluate under `loader`'s hooks, their graphs uncaptured unless the app's reaches them (hooks.js).
 export async function runProgram(argv, { nodeArgs = [], loader, imports }) {
   const args = [...nodeArgs, '--import', loader, ...imports.flatMap((specifier) => ['--import', specifier]), ...argv]
   const child = spawn(process.execPath, args, { stdio: 'inherit' })

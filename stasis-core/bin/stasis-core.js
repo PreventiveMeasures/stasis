@@ -25,13 +25,11 @@ const HELP = `Usage:
 Each command's options: https://github.com/PreventiveMeasures/stasis/blob/main/doc/<command>.md
 (run, extract, prune; add is in bundle.md)`
 
-// The help, on stderr. Exits 0 when asked for (--help), 1 when printed for want of a command.
 function usage(asked = false) {
   console.error(HELP)
   process.exit(asked ? 0 : 1)
 }
 
-// A usage error: the message and where the help is, never the help itself.
 function fail(message) {
   console.error(`${message}\nRun 'stasis-core --help' for usage.`)
   process.exit(1)

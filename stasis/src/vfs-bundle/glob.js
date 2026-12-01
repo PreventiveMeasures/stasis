@@ -13,7 +13,6 @@ const MINIMATCH = 'minimatch'
 const MINIMATCH_MAJOR = '10'
 const OPTIONS = { nocase: false, windowsPathsNoEscape: true, nonegate: true, nocomment: true, optimizationLevel: 2, platform: 'linux', nocaseMagicOnly: true }
 
-// Loaded once for every caller: `what` names the one asking where it can't be.
 export const loadMinimatch = memoized((what) => {
   const needs = `${what} needs the optional '${MINIMATCH}' ${MINIMATCH_MAJOR} dependency`
   let version

@@ -1,6 +1,3 @@
-// Cargo manifests for the Rust loader: dependency resolution among in-tree crates (path deps, `cargo
-// vendor`ed ones) and feature resolution as `cargo build` does it: cargo's own resolver where it can run, else a replay.
-
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -21,7 +18,7 @@ import { TomlError, isTomlTable, nameErrors, readToml, splitTopLevel } from './t
 
 export const VENDOR_DIR = 'vendor'
 
-// A crate name as source spells it (`use proc_macro2`): Cargo allows `-`, rustc doesn't.
+// Cargo allows `-` in a crate name, rustc (`use proc_macro2`) doesn't.
 export const normName = (name) => name.replaceAll('-', '_')
 
 const table = (v) => (isTomlTable(v) ? v : null)
@@ -32,7 +29,6 @@ export function normalizeRel(dir, sub) {
   return posixPathEscapes(rel) ? null : rel
 }
 
-// A `[features]` entry asking a feature of a dependency: `key/feat` or `key?/feat`.
 const DEP_FEATURE_RE = /^([^/?]+)(\?)?\/(.+)$/u
 
 export function parseFeatureList(values) {
@@ -49,8 +45,6 @@ const readNamed = (file, read) => nameErrors(file, read, [TomlError, LockfileErr
 
 const requestKey = (d) => (d.target === undefined ? d.kind : `${d.kind}@${d.target}`)
 
-// `cargo` as @preventive/lockfile reads it, plus the lib target and build script. `deps` are keyed by
-// `use` spelling, each table (`normal`, `dev@cfg(windows)`) a request of its own.
 export const parseCargoManifest = (text, file = null, workspace = null) => manifestOf(text, readToml(text, file), file, workspace)
 function manifestOf(text, doc, file, workspace) {
   const root = workspace?.cargo.workspace === undefined ? undefined : workspace.cargo
@@ -67,7 +61,6 @@ function manifestOf(text, doc, file, workspace) {
       version: d.version ?? null,
       path: d.source.type === 'path' ? d.source.path : null,
       source: d.source.type,
-      // A git dependency's repository URL, another registry's name or index than crates.io's.
       origin: d.source.type === 'git' ? d.source.url : (d.source.type === 'registry' ? d.source.registry ?? d.source.index ?? null : null),
       package: d.package,
       renamed: d.package !== d.name,
@@ -93,8 +86,7 @@ const satisfies = (version, req) => {
   return v !== undefined && comparators !== undefined && matches(comparators, v)
 }
 
-// Beside the nearest manifest at or above `baseDir` with a `[workspace]`, else beside its own. A lock
-// further up is another project's: `--locked` for it would make cargo refuse to create the one it needs.
+// A lock further up is another project's: `--locked` for it would make cargo refuse to create the one it needs.
 export function findCargoLock(baseDir, host = diskHost) {
   const root = ancestors(baseDir).find((dir) => {
     const file = join(dir, 'Cargo.toml')
@@ -113,16 +105,14 @@ export const cfgName = (written) => (/^r#(?:true|false)$/u.test(written) ? writt
 
 const CFG_LEAF_RE = /^(?:r#)?([A-Za-z_]\w*)\s*(?:=\s*"([^"]*)")?$/u
 
-// The cfg keys rustc sets from the target alone. Not among them: what the build profile sets, a
-// `target_feature` the build may change (`-C target-cpu=native`), and `target_thread_local` (never on stable).
+// Set by rustc from the target alone: not `target_feature` (`-C target-cpu=native`) nor `target_thread_local`.
 export const TARGET_CFG_KEYS = new Set(['unix', 'windows', 'target_abi', 'target_arch', 'target_endian', 'target_env', 'target_family', 'target_has_atomic', 'target_os', 'target_pointer_width', 'target_vendor'])
 
-// False when the predicate never holds in the build, true when it always does, null when unknown. An
-// unknown leaf met more than once is tried both ways (up to six of them): `all(any(test, kani), not(kani))` never holds.
+// An unknown leaf met more than once is tried both ways: `all(any(test, kani), not(kani))` never holds.
 const MAX_FREE_CFG_LEAVES = 6
 export function evalCfg(pred, env = {}) {
   if (env.units) return unanimous(env.units.map((u) => evalCfg(pred, u)))
-  const counts = new Map() // unknown leaf → how often it occurs
+  const counts = new Map()
   const r = evalCfgWith(pred, env, null, counts)
   if (r !== null || counts.size > MAX_FREE_CFG_LEAVES || counts.values().every((n) => n === 1)) return r
   const leaves = [...counts.keys()]
@@ -137,7 +127,6 @@ function evalCfgWith(pred, env, assume, counts = null) {
     const kv = CFG_LEAF_RE.exec(p)
     const known = kv === null ? null : evalCfgKey(kv[1], kv[2] ?? null, env)
     if (known !== null) return known
-    // The same leaf however it is spaced, its value as written.
     const leaf = kv === null ? p : (kv[2] === undefined ? kv[1] : `${kv[1]}="${kv[2]}"`)
     if (assume?.has(leaf)) return assume.get(leaf)
     counts?.set(leaf, (counts.get(leaf) ?? 0) + 1)
@@ -168,9 +157,7 @@ export function parseRustcCfg(text) {
 
 // Never let rustup install a toolchain on the loader's behalf, whatever a `rust-toolchain` file says.
 const TOOL_ENV = { ...process.env, RUSTUP_AUTO_INSTALL: '0' }
-// A rustup proxy obeys the `rust-toolchain(.toml)` of its cwd and parents, which may name any binary:
-// never run in the (untrusted) project nor a world-writable temp dir, but in the home directory --
-// unless it is or lies inside the bundle root (by real path), then in the filesystem root.
+// A rustup proxy obeys its cwd's `rust-toolchain(.toml)`, which may name any binary: not the project, not a temp dir.
 function toolCwd(baseDir) {
   const home = homedir()
   const root = parse(process.cwd()).root
@@ -211,7 +198,6 @@ function runCargoMetadata(dir, { features, noDefaultFeatures, allFeatures, platf
   return JSON.parse(r.stdout)
 }
 
-// A dependency on a package neither inside the bundle root nor vendored (`locate`) is `lacking`.
 export function resolutionFromMetadata(metadata, baseDir, { locate = null } = {}) {
   const realBase = canonicalizePath(baseDir)
   const relDir = (manifestPath) => {
@@ -252,12 +238,12 @@ export function resolutionFromMetadata(metadata, baseDir, { locate = null } = {}
   return { enabled, deps, lacking }
 }
 
-// Nearest first, up to the filesystem's root ($CARGO_HOME's aside); `dir` is null above the bundle root.
+// Nearest first, $CARGO_HOME's aside; `dir` is null above the bundle root.
 function cargoConfigs(baseDir, from) {
   const baseAbs = resolve(baseDir)
   const out = []
   for (const abs of ancestors(join(baseAbs, from))) {
-    // `.cargo/config`, which cargo prefers, else `.cargo/config.toml`.
+    // Cargo prefers `.cargo/config`.
     const found = ['.cargo/config', '.cargo/config.toml'].map((f) => join(abs, f)).find((file) => isFile(file))
     const text = found === undefined ? null : readText(diskHost, found)
     if (text === null) continue
@@ -268,8 +254,6 @@ function cargoConfigs(baseDir, from) {
 }
 const projectRel = (baseAbs, absDir, path = '.') => normalizeRel('.', toPosix(relative(baseAbs, resolve(absDir, path))))
 
-// The `directory` of the source `[source.crates-io] replace-with` names (through any chain), else of
-// the one source some `replace-with` names, else `vendor`. One outside the bundle root or missing is warned of.
 function vendorDirOf(baseDir, configs, { quiet = false } = {}) {
   // Each key from the nearest config.
   const sources = new Map()
@@ -321,15 +305,13 @@ function rustflagsCfgsOf(configs) {
   for (const v of [env.RUSTFLAGS, env.CARGO_BUILD_RUSTFLAGS]) if (v) add(v)
   return names
 }
-// The cfgs build-script code may print as `cargo:rustc-cfg=<name>`, outside full-line comments; `any`
-// when it may print one the loader can't read (a formatted name, as cfg_aliases does, build-rs, autocfg).
 const RUSTC_CFG_RE = /cargo::?rustc-cfg=((?:r#)?[A-Za-z_]\w*)?(\{)?/gu
 const CFG_MENTION_RE = /rustc[-_]cfg|\bautocfg\b/u
 function cfgsPrinted(texts) {
   const names = new Set()
   let any = false
   for (const raw of texts) {
-    if (!CFG_MENTION_RE.test(raw)) continue // most code says nothing of cfgs: no comments to strip
+    if (!CFG_MENTION_RE.test(raw)) continue
     const text = raw.replaceAll(/^[ \t]*\/\/.*$/gmu, '')
     for (const m of text.matchAll(RUSTC_CFG_RE)) {
       if (m[1] === undefined || m[2] !== undefined) any = true
@@ -346,8 +328,6 @@ const CRATES_IO_INDEXES = new Set(['https://github.com/rust-lang/crates.io-index
 
 const globSegment = (seg) => new RegExp(`^${seg.replaceAll(/[.+^${}()|\\]/gu, '\\$&').replaceAll('[!', '[^').replaceAll('*', '[^/]*').replaceAll('?', '[^/]')}$`, 'u')
 
-// The stand-in platforms cargo's resolver is run against (see resolveGraph): each carries a mark of
-// its own, and the cfgs and a mark of the name of the platform it stands in for, where known.
 const MARK_TARGET = '__stasis_target'
 const MARK_HOST = '__stasis_host'
 const MARK_NAME = '__stasis_target_name'
@@ -359,17 +339,12 @@ function retarget(graph, to) {
 
 const NO_CFGS_SET = { names: new Set(), any: false }
 
-// A compile unit, `<features>|<platform>`: the feature context its code sees (`host` for what is built
-// for the host, which resolver 2 keeps apart) and the platform it is compiled for.
 const unitKey = (featureCtx, platform) => `${featureCtx}|${platform}`
 export const TARGET_UNIT = unitKey('target', 'target')
 export const HOST_UNIT = unitKey('host', 'host')
 const unitFeatureCtx = (unit) => unit.slice(0, unit.indexOf('|'))
 const unitPlatform = (unit) => unit.slice(unit.indexOf('|') + 1)
 
-// Per-bundle Cargo state for the packages owning `entries`, built like `cargo build -p …` with
-// cargo's feature flags (`cargo: true` asks `cargo metadata` instead). `target`: a triple or `host`
-// for rustc to describe, or `{ triple, cfgs }`; without one, target-specific code is kept.
 export function createCargoContext(baseDir, { entries = [], features = [], noDefaultFeatures = false, allFeatures = false, cargo = false, target = null, host = null } = {}) {
   const targetInfo = target === null ? null : (typeof target === 'string' ? rustcTargetCfgs(target, baseDir) : target)
   const hostInfo = target === 'host' ? targetInfo : host
@@ -385,7 +360,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     const text = buf.toString('utf8')
     return { file, text, buf, doc: readToml(text, file) }
   })
-  // Null for a root, a vendored crate (a published one inherits nothing) or none.
+  // Null for a vendored crate too: a published one inherits nothing.
   const rootOf = (dir, doc) => {
     if (isTomlTable(doc.workspace) || isVendoredDir(dir)) return null
     const named = table(doc.package)?.workspace
@@ -406,7 +381,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     const list = (v) => (Array.isArray(v) ? v : [])
     return list(doc.workspace.exclude).some(under) && !list(doc.workspace.members).some(under)
   }
-  // Read for what members inherit, its resolver and `[patch]`, never bundled.
+  // Never bundled: read for what members inherit, its resolver and `[patch]`.
   const outerWorkspace = memoized((abs) => {
     const file = join(abs, 'Cargo.toml')
     const text = readText(diskHost, file)
@@ -437,8 +412,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   const packageFor = (fileRel) => packageIn(posix.dirname(fileRel))
   const rootManifestOf = (m) => (m.isWorkspace ? m : (m.workspaceRoot ?? m))
   const nameVersion = (m) => `${m.package.name} ${m.package.version}`
-  // A vendored package's targets may not leave its directory: a published crate's never do. A build
-  // script out of it is warned of only where there is one.
+  // A vendored package's targets may not leave its directory: a published crate's never do.
   const targetFile = (m, written, fallback, what) => {
     const rel = written === false ? null : normalizeRel(m.dir, written ?? fallback)
     if (rel === null) return null
@@ -455,8 +429,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   const linksDevDeps = (fileRel) => ['tests', 'benches', 'examples'].includes(targetDirOf(packageFor(fileRel)?.dir ?? '.', fileRel))
   const devRootDirs = memoized(() => new Set(entries.filter(linksDevDeps).map((e) => packageFor(e)?.dir)))
 
-  // Cargo is taken to run in the first entry's package, unless the entry is a vendored crate's (whose
-  // config cargo never reads), else the bundle root. Its configs set the vendor dir, `[patch]` and rustflags.
+  // Cargo is taken to run in the first non-vendored entry's package: it never reads a vendored crate's config.
   const rootConfigs = cargoConfigs(baseDir, '.')
   const rootVendorDir = vendorDirOf(baseDir, rootConfigs, { quiet: true })
   const ownEntry = entries.find((e) => !e.startsWith(`${rootVendorDir}/`))
@@ -475,8 +448,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     }
   }
   const subdirs = (dir) => direntsOf(dir).filter((e) => e.isDirectory()).map((e) => (dir === '.' ? e.name : `${dir}/${e.name}`))
-  // `git`: whether the copy is a git checkout's (no package checksum), null without `.cargo-checksum.json`.
-  // A symlinked copy too, unlike in exact().
+  // A symlinked copy counts too, unlike in exact().
   const vendored = memoized(() => {
     const index = { byName: new Map(), byLib: new Map() }
     for (const { name } of direntsOf(vendorDir)) {
@@ -489,7 +461,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     }
     return index
   })
-  // `package` the crate's sha256 in hex (none for a git checkout's copy: `git`), `files` each file's.
+  // A git checkout's copy has no `package` checksum.
   const checksumOf = memoized((dir) => {
     const file = posix.join(dir, '.cargo-checksum.json')
     const text = readText(diskHost, join(baseDir, file))
@@ -506,7 +478,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     const git = checksumOf(dir)?.git
     return git === undefined ? null : (git ? 'git' : 'registry')
   }
-  // cargo refuses to build a file changed since `cargo vendor`; an unlisted file, or a package without the list, passes.
+  // cargo refuses to build a file changed since `cargo vendor`; an unlisted file, or a package with no list, passes.
   const verified = new Set()
   const checkVendored = (dir, fileRel, buf) => {
     if (verified.has(fileRel)) return
@@ -529,8 +501,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
       throw new Error(`${m.dir}/.cargo-checksum.json: the package checksum of ${nameVersion(m)}, ${hex}, isn't the one ${lk.file} locks (${locked.join(', ')}): vendor it again`)
     }
   }
-  // The workspace root of the first entry's own package (one not vendored), else the bundle root's manifest:
-  // its Cargo.lock, resolver and `[patch]` are the build's.
   const buildWorkspaceRoot = memoized(() => {
     const pkg = entries.map(packageFor).find((m) => m && !isVendoredDir(m.dir))
     return pkg === undefined ? readManifest('.') : rootManifestOf(pkg)
@@ -578,15 +548,13 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     return source === r.origin || canonicalUrl(source) === canonicalUrl(r.origin)
   }
   const sourceKind = (source) => (source === undefined ? 'path' : (source.startsWith('git+') ? 'git' : 'registry'))
-  // For a vendored copy, the locked package of its name and version from where the copy came from.
   const lockKeysOf = (lk, m) => {
     const keys = lk.byId.get(`${normName(m.package.name)} ${m.package.version}`) ?? []
     if (!isVendoredDir(m.dir)) return keys.filter((k) => lk.lock.packages[k].source === undefined)
     const kind = copySource(m.dir)
     return keys.filter((k) => lk.lock.packages[k].source !== undefined && (kind === null || sourceKind(lk.lock.packages[k].source) === kind))
   }
-  // A path, a `[patch]` path whose version fits, else the vendored copy Cargo.lock pins for `m` or the one
-  // that fits. Null when it isn't in-tree, and warned when the copies don't settle it: none is guessed.
+  // None is guessed: null, with a warning, when the vendored copies don't settle it.
   const depTargets = new Map() // by request, each its manifest's own: the fixed-point loop asks many times
   const resolveDep = (m, dep, request, { quiet = false } = {}) => {
     const found = upsert(depTargets, request, () => {
@@ -667,7 +635,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   })
   // The host's only when the target is the host: the machine that builds need not be the one that bundles.
   const platformInfo = (platform) => (platform === 'target' ? targetInfo : hostInfo)
-  // Null when the platform's cfgs aren't known or don't decide it.
   const tableOn = (spec, platform) => {
     if (spec === null || spec === undefined) return true
     const info = platformInfo(platform)
@@ -677,8 +644,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   }
   const nodeKey = (c, dir) => `${resolverVersion() === 1 ? 'target' : c}\0${dir}`
 
-  // Both feature resolutions by cargo's resolver, by nodeKey, run against stand-in platforms: a table
-  // the loader can't decide is off for `sure` and on for `all`; `result` is the resolver's own for `all`.
+  // Run against stand-in platforms: a table the loader can't decide is off for `sure` and on for `all`.
   const resolveGraph = (graph, packages, file, dirOf) => {
     const build = { packages, features, allFeatures, noDefaultFeatures, dev: entries.some(linksDevDeps), host: standInPlatform(MARK_HOST, hostInfo), targets: [standInPlatform(MARK_TARGET, targetInfo)] }
     let undecided = false
@@ -706,8 +672,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     return { sure: byNode(sure), all: byNode(all), result: all }
   }
 
-  // A declaration nothing in-tree answers, or under resolver 2 a root's dev-dependency no entry builds
-  // (`unbuilt`), gets a stand-in with any feature it is asked.
+  // What nothing in-tree answers, or a root's dev-dependency no entry builds, gets a stand-in with any feature asked.
   const replayGraph = (roots) => {
     const packages = Object.create(null)
     const edges = []
@@ -742,7 +707,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     return { graph: { resolver: resolverVersion(), root: undefined, members: [...rootDirs], packages }, edges }
   }
 
-  // What resolveDep warned of, it says now of the declarations whose package the build reaches.
   const replay = () => {
     const roots = [...new Set(entries.map(packageFor).filter(Boolean))]
     if (roots.length === 0) return { resolved: { sure: new Map(), all: new Map() }, lacking: [] }
@@ -801,7 +765,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     }
     return [...out]
   }
-  // The build as cargo resolves it, where the loader holds all it takes; else `why` saying what's missing.
   const exact = memoized(() => {
     if (metadata) return { why: null }
     if (targetInfo === null) return { why: 'no --cargo-target' }
@@ -839,7 +802,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     }
     // A copy the lockfile doesn't list needs no checksums: cargo never reads it.
     const vendor = Object.create(null)
-    const held = new Map() // `name version` -> whether its copy has its checksums
+    const held = new Map()
     for (const sub of subdirs(vendorDir)) {
       const name = posix.basename(sub)
       const m = name.startsWith('.') ? null : manifestAt(sub)
@@ -871,7 +834,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     return { graph, dirOf, keyOf, resolved: resolveGraph(graph, entryKeys, root.file, (key) => dirOf.get(key)) }
   })
 
-  // `lacking`: the declarations nothing in-tree answers, as cargo metadata or the replay finds them.
   const resolveBuild = memoized(() => {
     // cargo metadata's is a per-package union over every build: each feature in it is only maybe on.
     if (metadata) {
@@ -889,7 +851,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   // A package in the `all` resolution but not the `sure` one is built only maybe: nothing of its is on for certain.
   const NO_FEATURES = new Set()
 
-  // A crate root's text and that of the modules it declares, a few levels down.
   const crateTexts = (root) => {
     const texts = []
     const queue = [[root, 0]]
@@ -911,7 +872,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     return texts
   }
 
-  // What a build script may print through the crates it calls, as cfg_aliases' `cfg_aliases!` does.
   const helpersPrinted = (m) => {
     const crates = new Map()
     if (linksLacking(m, 'build', crates)) return { names: new Set(), any: true }
@@ -938,8 +898,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
 
   const ROLE_KINDS = { build: ['build'], test: ['normal', 'dev'], normal: ['normal'] }
   const roleOf = (m, root) => (root === buildScript(m) ? 'build' : (linksDevDeps(root) ? 'test' : 'normal'))
-  // For each role, the first table of each platform that may apply that `find` finds a package for.
-  // `any`: a role lacking any takes all.
   const linkedTables = (all, roles, platforms, find, any) => {
     const out = []
     const seen = new Set()
@@ -973,10 +931,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     if (declared.length > 0) return asRoots(linkedTables(declared, roles, platforms, packageOf, true))
     return asRoots(linkedTables(deps.filter((d) => d.name === d.package && d.resolved !== undefined && libName(packageOf(d)) === norm), roles, platforms, packageOf, false))
   }
-  // The in-tree crate roots a name resolves to from package `m`, through each table the code's `roles`
-  // link on its `platforms` (`key` naming which); for no package, the one vendored crate. A declared
-  // name is the manifest's word: one that doesn't resolve in-tree never falls back to some vendored
-  // copy of that name.
+  // A declared name is the manifest's word: one that doesn't resolve in-tree never falls back to a vendored copy.
   const depCrate = (m, norm, roles, platforms) => {
     const x = m ? exact() : null
     const key = x?.keyOf?.get(m.dir)
@@ -984,8 +939,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     if (m) {
       const d = m.deps.get(norm)
       if (d) return asRoots(linkedTables([...d.kinds.values()], roles, platforms, (r) => resolveDep(m, d, r), true))
-      // Only a dependency that may have lib name `norm` is resolved, so a name that is no crate
-      // (`u8::MAX`) resolves -- and warns about -- nothing.
+      // Only a dependency that may have lib name `norm` is resolved: a non-crate name (`u8::MAX`) warns of nothing.
       const mayBe = (r) => {
         if (!r.path) return vendored().byLib.has(norm)
         const t = r.dir === null ? null : readManifest(r.dir)
@@ -1011,7 +965,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     return asRoots([...found].map((dir) => ({ t: readManifest(dir), key: '*' })))
   }
 
-  const crateTargets = new Map() // every file of a package asks for the same few crates
+  const crateTargets = new Map()
   const crateCandidates = (name, fromFile, { roots = null, units = null } = {}) => {
     const norm = normName(name)
     const m = packageFor(fromFile)
@@ -1039,7 +993,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     for (const c of configs) if (c.dir !== null) out.push({ path: c.file, kind: 'config' })
     return out
   })
-  // A method of the package owning `fileRel`, `none` for no package; `ofVendored` of a vendored one.
   const ofPackage = (fn, none) => (fileRel, arg) => {
     const m = packageFor(fileRel)
     return m ? fn(m, fileRel, arg) : none
@@ -1054,7 +1007,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     const names = new Set([...rustflagCfgs(), ...printed.names, ...helpers.names])
     return names.size === 0 && !any ? NO_CFGS_SET : { names, any }
   })
-  // dir -> `value(node)` for each of `nodes` in feature context `context`.
   const byDir = (nodes, context, value) => {
     const prefix = nodeKey(context, '')
     return new Map(nodes.filter((node) => node.startsWith(prefix)).map((node) => [node.slice(prefix.length), value(node)]))
@@ -1064,10 +1016,8 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     vendorDir,
     packageInfo: ofPackage((m) => ({ dir: m.dir, name: m.package.name, version: m.package.version }), null),
     isLibRoot: ofPackage((m, fileRel) => libPath(m) === fileRel, false),
-    // `roots`: the crate roots `fromFile` is compiled in; `units`: the units they are compiled as.
     crateCandidates,
     resolveCrate: (name, fromFile, opts) => crateCandidates(name, fromFile, opts)[0]?.file ?? null,
-    // `cargo` (cargo's resolver over the lockfile), `metadata`, or `replay` with `why` cargo's resolver couldn't run.
     resolution() {
       resolveBuild()
       if (metadata) return { mode: 'metadata', why: null }
@@ -1075,7 +1025,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
       return { mode: graph ? 'cargo' : 'replay', why }
     },
     isTestTarget,
-    // Dev-dependencies only for a dev entry's package, build-dependencies only with `buildScripts` and a build script.
     lackingDependencies(dirs, { buildScripts = false } = {}) {
       const counts = (kind, dir) => (kind === 'dev' ? devRootDirs().has(dir) : (kind !== 'build' || (buildScripts && buildScript(readManifest(dir)) !== null)))
       const out = new Map()
@@ -1087,8 +1036,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
       }
       return [...out.values()]
     },
-    // A declared name is that crate, in-tree or not: rustc refuses a `use` path whose lead a glob import
-    // also provides, as ambiguous (E0659).
+    // In-tree or not: rustc refuses a `use` path whose lead a glob import also provides, as ambiguous (E0659).
     declaresCrate(name, fromFile) {
       return packageFor(fromFile)?.deps.has(normName(name)) === true
     },
@@ -1100,7 +1048,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
       checkLocked(m)
     }, undefined),
     isVendored: ofVendored(() => true, false),
-    // Undefined for a git checkout's copy, one without `.cargo-checksum.json`, or a package not vendored.
     vendoredIntegrity: ofVendored((m) => {
       checkLocked(m)
       return archiveIntegrity('cargo', checksumOf(m.dir)?.package)
@@ -1115,9 +1062,8 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
       const { sure, all } = resolveBuild().resolved
       return sure.get(node) ?? (all.has(node) ? NO_FEATURES : null)
     }, null),
-    // On only in some of the builds the loader can't tell apart (a target-specific table it can't decide).
     maybeFeaturesFor: ofPackage((m, fileRel, unit = TARGET_UNIT) => maybeOf(nodeKey(unitFeatureCtx(unit), m.dir)), null),
-    // dir -> { on, maybe }: a package only an undecided table pulls in has every feature of its maybe.
+    // A package only an undecided table pulls in has every feature in its `maybe`.
     featureResolution(context = 'target') {
       const { sure, all } = resolveBuild().resolved
       return byDir(all.keys(), context, (node) => ({ on: sure.get(node) ?? NO_FEATURES, maybe: maybeOf(node) ?? NO_FEATURES }))

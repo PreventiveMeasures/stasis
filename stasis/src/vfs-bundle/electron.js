@@ -6,8 +6,7 @@ import { getElectronZip } from '@preventive/upstream/electron.js'
 import { createVfs } from '@preventive/vfs'
 import { settled } from './lazy.js'
 
-// What an `electron` package's install.js writes (dist/ and path.txt), laid out with nothing run once the build reads
-// it: the release's zip for the tree's platform, held to the package's checksums.json, so to the lockfile's integrity.
+// install.js's dist/ and path.txt, laid out without running it from a zip held to checksums.json, so to the lockfile.
 
 const OUTPUTS = ['dist', 'path.txt']
 const MAC = 'Electron.app/Contents/MacOS/Electron'
@@ -18,14 +17,13 @@ const MAX_FILES_BYTES = 2 ** 30
 // extract-zip's modes under a umask of 022
 const UMASKED = 0o755
 
-// The releases for one platform, each staged once by its checksum: a Vfs mounted shares its bytes, never copies them.
+// Staged once per checksum: a Vfs mounted shares its bytes, never copies them.
 export function electronReleases({ os, cpu, cache }) {
   // As @electron/get takes Node's `arm`; no sysctl is asked whether an x64 Node runs under Rosetta.
   const arch = cpu === 'arm' ? 'armv7l' : cpu
   const stage = memoized(async ({ version, expected }) => {
     const bytes = await getElectronZip(version, os, arch, expected, { cache })
     const entries = await unzip(bytes, { limit: MAX_FILES_BYTES, symlinkChains: true })
-    // install.js would move it over the package's own, which a lazy tree may have read; no release since checksums.json has one.
     if (entries.some((entry) => entry.name === 'electron.d.ts')) throw new Error("its zip holds an electron.d.ts, which install.js moves over the package's own: stasis lays out none")
     const staged = createVfs()
     staged.mkdir('/dist', { mode: UMASKED })
@@ -44,7 +42,6 @@ export function electronReleases({ os, cpu, cache }) {
   return { os, name: (version) => `electron-v${version}-${os}-${arch}.zip`, stage }
 }
 
-// Mounted whole or not at all.
 async function layOut(vfs, dir, releases) {
   const fail = (message, cause) => new Error(`electron: ${dir.slice(1)}: ${message}`, { cause })
   const json = (file) => {
@@ -69,8 +66,7 @@ async function layOut(vfs, dir, releases) {
   }), dir)
 }
 
-// `asking` names the Electron a read (or a listing of its directory) is of, marking it wanted; `install` lays out those
-// asked for and wanted, then `cleaned` (a .yarnclean, which yarn runs after scripts). Undefined where the tree has none.
+// `cleaned` is a .yarnclean, which yarn runs after scripts.
 export function electronInstalls({ vfs, installed }, { releases, cleaned = () => {} }) {
   const pending = new Map(installed.filter((pkg) => pkg.name === 'electron').map(({ path }) => [`/${path}`, { outputs: OUTPUTS.map((name) => `/${path}/${name}`), wanted: false }]))
   if (pending.size === 0) return undefined

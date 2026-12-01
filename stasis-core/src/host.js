@@ -3,8 +3,7 @@ import { createRequire, findPackageJSON } from 'node:module'
 import { join, matchesGlob, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-// Snapshotted before `stasis run --fs` patches node:fs, whose realpathSync doesn't throw ENOENT and
-// whose statSync answers with synthetic modes.
+// Snapshotted before `stasis run --fs` patches node:fs: its realpathSync won't throw ENOENT, its statSync fakes modes.
 const { globSync, lstatSync, opendirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } = fs
 
 export const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)

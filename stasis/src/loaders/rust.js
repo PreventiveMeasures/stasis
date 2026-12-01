@@ -1,6 +1,3 @@
-// Rust loader. Reachability follows rustc: a `mod` (`#[path]`, `#[cfg_attr(…, path)]` too) pulls a module file in, a
-// reference to an in-tree crate (own lib, path dep, vendored) its root; a `use` resolves against the module tree only.
-
 import { isUtf8 } from 'node:buffer'
 import { realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -16,17 +13,16 @@ const PATH_KEYWORDS = new Set(['crate', 'self', 'super'])
 const NON_CRATE_LEADS = new Set([...PATH_KEYWORDS, 'std', 'core', 'alloc'])
 const OTHER_SYSROOT_CRATES = new Set(['proc_macro', 'test'])
 const ROOT_NAMES = new Set(['main.rs', 'lib.rs'])
-// With the `seen` set, bounds cycles and the O(depth²) growth of module-path strings on absurd input.
+// Bounds the O(depth²) growth of module-path strings on absurd input.
 const MAX_MODULE_DEPTH = 1000
 
 const isWordChar = (ch) => ch !== undefined && /\w/u.test(ch)
 
-// Two views aligned offset for offset with `content`: `code` blanks comments, `masked` string and char literal
-// contents too. Block comments nest and a `//` in a string is no comment, which a pair of regexes gets wrong.
+// Views aligned offset for offset with `content`. Block comments nest, and a `//` in a string is no comment.
 export function lexRust(content) {
   const n = content.length
   const comments = []
-  const blanked = [] // comments and literal contents
+  const blanked = []
   let i = 0
   while (i < n) {
     const start = i
@@ -52,7 +48,6 @@ export function lexRust(content) {
   return { code: blankRanges(content, comments), masked: blankRanges(content, blanked) }
 }
 
-// The index of the bracket closing the one at `open`; the last index when unbalanced.
 function matchClose(text, open) {
   const close = { '[': ']', '(': ')', '{': '}' }[text[open]]
   let depth = 0
@@ -63,14 +58,13 @@ function matchClose(text, open) {
   return text.length - 1
 }
 
-// `text` with `ranges` (in order of start, maybe overlapping) blanked, line breaks kept.
+// `ranges` sorted by start; line breaks are kept.
 function blankRanges(text, ranges) {
   let out = ''
   let at = 0
   for (const [start, end] of ranges) {
     const from = Math.max(start, at)
     if (end <= from) continue
-    // Most ranges lie within a line.
     const gap = text.slice(from, end)
     const blank = gap.includes('\n') ? gap.replaceAll(/[^\n]+/gu, (run) => ' '.repeat(run.length)) : ' '.repeat(gap.length)
     out += text.slice(at, from) + blank
@@ -79,8 +73,7 @@ function blankRanges(text, ranges) {
   return out + text.slice(at)
 }
 
-// The contents of the string literal at `i` and where the scan goes on; a `b`/`c`/`r#…#` prefix must not be the
-// tail of an identifier (`bar"`).
+// A `b`/`c`/`r#…#` prefix must not be the tail of an identifier (`bar"`).
 function stringLiteral(content, i) {
   let j = i
   if (content[i] !== '"') {
@@ -100,7 +93,7 @@ function stringLiteral(content, i) {
   return { start: k + 1, end, next: end + close.length }
 }
 
-// Those of a char literal; null for a lifetime or label (`'a`).
+// Null for a lifetime or label (`'a`).
 function charLiteral(content, i) {
   let end = i + 2
   if (content[i + 1] === '\\') {
@@ -117,7 +110,7 @@ function charLiteral(content, i) {
 
 const WORD_RE = /[A-Za-z_]\w*/uy
 const WS_RE = /\s/u
-// Items run to their `;` or body whatever commas they hold; weak keywords a field may be named (`union`) are left out.
+// Items run to their `;` or body whatever commas they hold; not `union`, a weak keyword a field may be named.
 const ITEM_KEYWORDS = new Set(['fn', 'impl', 'struct', 'enum', 'trait', 'type', 'const', 'static', 'mod', 'use', 'extern', 'macro_rules', 'unsafe', 'async', 'let'])
 const INCLUDE_MACROS = new Set(['include', 'include_str', 'include_bytes'])
 // Macros whose body is code for some other crate (a proc macro's output): nothing in it is this crate's.
@@ -129,7 +122,6 @@ const DEFINING_KEYWORDS = new Set(['struct', 'enum', 'union', 'trait', 'type', '
 // Value-namespace items never lead a path: a `fn log` beside `use log::info` hides no crate.
 const VALUE_KEYWORDS = new Set(['fn', 'const', 'static'])
 
-// Null for an argument the loader can't follow (`concat!(env!("OUT_DIR"), …)` is build output).
 function includeArg(text) {
   const manifest = MANIFEST_DIR_CONCAT_RE.exec(text)
   const lit = STRING_LITERAL_RE.exec(manifest ? manifest[1] : text)
@@ -148,14 +140,13 @@ function unescapeString(body) {
 }
 const EXTERN_CRATE_RE = /extern\s+crate\s+(?:r#)?(\w+)(?:\s+as\s+(?:r#)?(\w+))?\s*;/uy
 const MACRO_EXPORT_RE = /^\s*macro_export\s*(?:\([\s\S]*\))?\s*$/u
-// Run over the masked view, so string contents can't fake a path; `Type::assoc` is skipped.
+// Run over the masked view, so string contents can't fake a path.
 const LEAD_PATH_RE = /\b([a-z_]\w*)(?:::\w+)+/gu
 const ATTR_PATH_RE = /^\s*path\s*=\s*"([^"]*)"\s*$/u
 const CFG_ATTR_RE = /^\s*cfg\s*\(([\s\S]*)\)\s*$/u
 
 const joinCfgs = (preds) => (preds.length === 0 ? null : (preds.length === 1 ? preds[0] : `all(${preds.join(', ')})`))
 
-// `cfg_attr(<pred>, cfg(<inner>))` gates the item on `any(not(pred), inner)`.
 function parseAttr(text, masked) {
   const includes = []
   for (const m of masked.matchAll(INCLUDE_IN_ATTR_RE)) {
@@ -250,7 +241,6 @@ export function parseUseTree(body) {
   return out
 }
 
-// An item whose cfg can never hold is skipped whole: dead modules aren't bundled, nor what only dead code reaches.
 export function scanRustItems(content, { features = null, maybeFeatures = null, test = false, target = null, units = null, templates = TEMPLATE_MACROS } = {}) {
   const env = units === null ? { features, maybeFeatures, test, target } : { units: units.map((u) => ({ ...u, test })) }
   const { code, masked } = lexRust(content)
@@ -264,18 +254,16 @@ export function scanRustItems(content, { features = null, maybeFeatures = null, 
   const defined = []
   const skipped = new Set()
   let unfollowed = 0
-  const blanked = [] // `use` bodies and dead items, hidden from the expression-path scan
+  const blanked = []
   const externCrates = []
   const bindings = new Set()
   const spans = []
   const stack = []
   const refs = new Map()
-  // `fromUse`: the reliable signal that a lead names a crate. `macroCall` (`$crate::span!(…)`) names a macro, not a module.
   const addRef = (spec, segments, absolute, ip, fromUse, macroCall) => {
     const key = `${ip.join('::')}\0${spec}\0${macroCall ? '!' : ''}`
     if (!refs.has(key)) refs.set(key, { spec, segments, absolute, inlinePath: ip, fromUse, macroCall })
   }
-  // `impl`/`trait` bodies and `extern "C" { }` blocks nest or lie apart in source order: stacks popped once left.
   const assocBlocks = []
   const foreignBlocks = []
   const openBlocks = (blocks, at) => {
@@ -288,14 +276,12 @@ export function scanRustItems(content, { features = null, maybeFeatures = null, 
   let pending = []
   let attrStart = 0
   let visNext = null
-  // Open blocks a live `#[cfg]` gates (a `cfg_if!` branch, a `#[cfg(x)] mod m { … }`), contents included; `all`:
-  // the cfgs of the block and those around it.
   const cfgScopes = []
   const openScope = (cfg) => cfgScopes.push({ depth, cfg, all: joinCfgs([...cfgScopes.map((s) => s.cfg), cfg]) })
   const verdict = memoized((pred) => evalCfg(pred, env))
   // A `#[cfg(…)] name! { … }` gates all its body declares (mio's `#[cfg(unix)] cfg_os_poll! { mod unix; }`).
   let macroBodyCfg = null
-  // Block depth → the cfgs of a `cfg_if!` chain's branches so far: `else if #[cfg(b)]` is gated on `all(not(a), b)`.
+  // `cfg_if!`: `else if #[cfg(b)]` is gated on `all(not(a), b)`.
   const chains = new Map()
   const wordBefore = (pos) => {
     let k = skipWsBack(pos - 1)
@@ -315,13 +301,11 @@ export function scanRustItems(content, { features = null, maybeFeatures = null, 
   const endBranch = (end, blockDepth) => {
     if (chains.has(blockDepth) && readWord(skipWs(end)) !== 'else') chains.delete(blockDepth)
   }
-  // The outermost macro invocation body being scanned (null outside one). A `mod x;` there is an item only if the
-  // macro emits it, so it is tolerated when missing, like a `#[cfg]`-gated one.
+  // A `mod x;` in a macro body is an item only if the macro emits it, so it is tolerated when missing.
   let macroUntil = -1
   let macroName = null
-  // The top-level `macro_rules!` the scan is in: what its body declares appears where the macro is invoked.
   let templateMacro = null
-  const defs = [] // the `macro_rules!` bodies the scan is in
+  const defs = []
   const innermostEntry = (at) => openBlocks(defs, at).at(-1)
   const innermostDef = (at) => innermostEntry(at)?.macro ?? templateMacro
   const conditionalAt = (cfg, at) => (cfg !== null && verdict(cfg) !== true) || stack.some((s) => s.conditional) || at < macroUntil
@@ -334,7 +318,7 @@ export function scanRustItems(content, { features = null, maybeFeatures = null, 
     }
   }
   const isAssociated = (at, d) => openBlocks(assocBlocks, at).some((b) => b.start < at && b.depth === d)
-  // The module body, a `#[cfg]`-gated or `extern "C"` block there, or a macro body (libc's `s! { … }`); not a `fn` body.
+  // A macro body counts (libc's `s! { … }`); a `fn` body doesn't.
   const atModuleLevel = (at) => {
     if (at < macroUntil) return true
     const base = stack.length > 0 ? stack.at(-1).depth : 0
@@ -364,7 +348,6 @@ export function scanRustItems(content, { features = null, maybeFeatures = null, 
     while (at >= 0 && WS_RE.test(masked[at])) at--
     return at
   }
-  // A dead `if` (`elseChain`) takes its `else`s along, a bare block doesn't; a `let` runs to its `;`.
   const skipItem = (from, itemLike, { elseChain, toSemicolon }) => {
     let nest = 0
     let angle = 0
@@ -434,7 +417,7 @@ export function scanRustItems(content, { features = null, maybeFeatures = null, 
       i = close + 1
       continue
     }
-    // The attributes are this word's; a `pub` hands them on to the keyword after it.
+    // A `pub` hands its attributes on to the keyword after it.
     const word = readWord(i)
     const attrs = pending
     pending = []
@@ -470,7 +453,6 @@ export function scanRustItems(content, { features = null, maybeFeatures = null, 
     }
     const vis = visNext
     visNext = null
-    // The outermost macro body the word is in (a `macro_rules!`'s: a template).
     const within = macroName
     const templating = within === 'macro_rules'
     const bang = skipWs(i + word.length)
@@ -516,7 +498,7 @@ export function scanRustItems(content, { features = null, maybeFeatures = null, 
           if (INCLUDE_MACROS.has(word)) {
             const text = code.slice(open + 1, close)
             const arg = includeArg(text)
-            // Build output (`OUT_DIR`) is nobody's to follow; any other unreadable argument is counted.
+            // Build output (`OUT_DIR`) is nobody's to follow.
             if (arg === null) unfollowed += /\bOUT_DIR\b/u.test(text) ? 0 : 1
             else if (def !== null) def.includes.push({ kind: word, ...arg })
             else includes.push({ kind: word, ...arg, conditional: conditionalAt(cfg, i) })
@@ -592,8 +574,7 @@ export function scanRustItems(content, { features = null, maybeFeatures = null, 
       const end = masked.indexOf(';', i + 3)
       const stop = end === -1 ? n : end
       const body = code.slice(i + 3, stop)
-      // Not an import of this file: the word in macro input (`Token![use]`), or one interpolating a
-      // metavariable (`use $m::X;`, quote's `#path`; `r#` is none), which the loader can't place.
+      // Macro input (`Token![use]`) or a metavariable (`use $m::X;`, quote's `#path`; not `r#`): can't be placed.
       if (!/^\s*[A-Za-z_{:$]/u.test(body) || /(?<!\br)#|\$(?!crate\b)/u.test(body)) {
         i += 3
         continue
@@ -630,13 +611,12 @@ export function scanRustItems(content, { features = null, maybeFeatures = null, 
   // What a template declares stands where the macro is first invoked here (serde's `crate_root! { … mod de; … }`).
   for (const m of [...mods, ...macros]) if (m.template !== null) m.offset = calls.get(m.template)?.[0] ?? Infinity
 
-  // Spans nest, so the longest path is the innermost.
   const inlineAt = (offset) => {
     let best = []
     for (const s of spans) if (s.start <= offset && offset < s.end && s.path.length > best.length) best = s.path
     return best
   }
-  // Expression paths outside `use`s and dead code (a test's `quickcheck::quickcheck(…)` mustn't pull the dev-dependency in).
+  // Not in dead code: a test's `quickcheck::quickcheck(…)` mustn't pull the dev-dependency in.
   const exprs = blankRanges(masked, blanked.toSorted((a, b) => a[0] - b[0]))
   const keywordPaths = []
   const leadPaths = []
@@ -658,10 +638,8 @@ export function scanRustItems(content, { features = null, maybeFeatures = null, 
   return { mods, refs: [...refs.values()], externCrates, bindings, imports, macros, calls, callSites, includes, unfollowed, defined, inlineModules, inlineModuleVis, skipped }
 }
 
-// Whether a `use` binds a name that is not the crate of that name: `use std::io;` does, `use serde_json;` doesn't.
 const hidesCrate = (im) => im.binding !== null && (im.segments.length > 1 || im.binding !== im.segments[0])
 
-// The directory of a file's submodules: its own for mod.rs, a crate root and (`root`) any file owning it; else `<stem>/`.
 export function getModuleDir(filePath, { root = false } = {}) {
   const lastSlash = filePath.lastIndexOf('/')
   const dir = lastSlash === -1 ? '' : filePath.slice(0, lastSlash)
@@ -686,7 +664,7 @@ export function resolveModPath(modName, fromFile, { knownSources, baseDir, roots
   return null
 }
 
-// Inside inline modules, relative to the file's module dir plus theirs; root-escaping paths resolve to nothing.
+// Inside inline modules, relative to the file's module dir plus theirs.
 export function resolveExplicitModPath(explicitPath, fromFile, { knownSources, baseDir, roots, pathLoaded, inlinePath = [], boundary = '.' } = {}) {
   const dir = inlinePath.length === 0
     ? posix.dirname(fromFile)
@@ -712,7 +690,6 @@ export function boundaryOf(file, ctx) {
   return ctx?.isVendored(file) === true ? ctx.packageInfo(file).dir : '.'
 }
 
-// Null when the include escapes the bundle root, or a vendored crate's package.
 function includeTarget(inc, file, ctx) {
   const dir = inc.base === 'manifest' ? ctx?.packageInfo(file)?.dir ?? null : posix.dirname(file)
   if (dir === null) return null
@@ -724,7 +701,6 @@ function includeTarget(inc, file, ctx) {
   return rel
 }
 
-// An unconditional `#[path]`'s file; else each `#[cfg_attr(<pred>, path)]`'s under its predicate, then the default lookup's.
 export function resolveModDecl(decl, fromFile, opts = {}) {
   const o = { ...opts, inlinePath: decl.inlineDirs ?? decl.inlinePath }
   const unconditional = decl.paths.find((p) => p.cfg === null)
@@ -755,7 +731,6 @@ export function crateRoots(sources, explicit = [], cargo = null) {
   return new Set([...[...sources.keys()].filter(knownRoot), ...explicit.filter((r) => sources.has(r))])
 }
 
-// Files are claimed by the first root to reach them.
 export function buildModuleTrees(sources, resolutions, roots, inlineModules = null, mountCfgs = null, gatesOf = null) {
   const trees = new Map()
   const files = new Map()
@@ -779,7 +754,6 @@ export function buildModuleTrees(sources, resolutions, roots, inlineModules = nu
           queue.push([file, sub, depth + 1, [...leaves, ...mountLeaves(mountCfgs?.get(path)?.get(spec)?.get(file), path), ...variant], path])
         }
       }
-      // Each prefix of `segments` (`a`, `a::b`, …): an inline module whose body lives in this file.
       const claimInline = (segments) => {
         for (let k = 1; k <= segments.length; k++) {
           const key = `${modulePath}::${segments.slice(0, k).join('::')}`
@@ -811,8 +785,6 @@ const crateLead = ({ segments, absolute }, bindings) => {
   return NON_CRATE_LEADS.has(head) || (!absolute && bindings.has(head)) ? null : head
 }
 
-// What a module's imports provide is computed once per (module, name) for every path: resolution is linear in paths.
-
 // A `pub(in …)` naming no ancestor (rustc rejects it) reads as `crate`.
 function visibilityScope(vis, modulePath) {
   if (vis === null) return modulePath
@@ -828,11 +800,6 @@ function visibilityScope(vis, modulePath) {
   return modulePath === scope || modulePath.startsWith(`${scope}::`) ? scope : 'crate'
 }
 
-// cfg compatibility: each file carries the cfg leaves it was mounted under, each import and item its own on
-// top; a candidate whose leaves can't hold with the asker's is skipped (libc's per-platform `pub use fuchsia::*`).
-
-// The conjunctive leaves `{ key, value, neg }` of a predicate. An `any(…)` (or a negated `all(…)`) is one leaf
-// `{ key: 'any', alts }`, unless an alternative decides nothing (`any(unix, libc_core_cvoid)`): then nothing.
 function cfgLeaves(pred) {
   if (pred == null) return []
   const p = pred.trim()
@@ -847,8 +814,6 @@ function cfgLeaves(pred) {
   if (m[1] === 'any') return anyOf(parts)
   return parts.length === 1 ? negated(parts[0]) : []
 }
-// The leaves holding when any of `alts` does, once duplicates and implied ones go (`a ∨ (a ∧ b)` is `a`); past
-// MAX_ALTERNATIVES or over an undecided one, the undecided leaf.
 const MAX_ALTERNATIVES = 16
 const anyOf = (alts) => {
   const uniq = new Map()
@@ -865,8 +830,7 @@ const anyOf = (alts) => {
   if (list.length <= 1) return list[0] ?? []
   return [{ key: 'any', value: null, neg: false, alts: list }]
 }
-// An `any` the loader doesn't follow (`many`: its alternatives): no build decides it, no asker holds it, it is
-// never custom nor exclusive, so a candidate under it is only maybe the answer, never certain.
+// An `any` the loader doesn't follow: never decided, held, custom nor exclusive, so never a certain answer.
 const UNDECIDED_KEY = 'any(…)!'
 const negated = (leaves) => {
   if (leaves.length === 0) return []
@@ -877,7 +841,6 @@ const negated = (leaves) => {
 
 // A gate macro (tokio's `cfg_io_uring!`) wraps each item of its body in the cfg its definition writes.
 const GATE_MACRO_RE = /^cfg_(?!if$)\w+$/u
-// The conjunction of the transcribers' `#[cfg(…)]`s when every arm writes the same; else null.
 function gatePredicate(code, masked, open, close) {
   let seen = null
   for (let i = masked.indexOf('=>', open); i !== -1 && i < close; i = masked.indexOf('=>', i + 2)) {
@@ -919,7 +882,7 @@ function cfgExclusive(a, b) {
   for (const y of pb.anys) if (y.alts.every((alt) => cfgExclusive(a, alt))) return true
   return false
 }
-// What cfgExclusive asks of a leaf list, kept on it; a key with several values (`MANY`) holds with nothing.
+// Cached on the leaf list; a key with several values (`MANY`) holds with nothing.
 const MANY = Symbol('many')
 function prepared(leaves) {
   if (leaves.prep !== undefined) return leaves.prep
@@ -929,7 +892,7 @@ function prepared(leaves) {
       prep.anys.push(l)
       continue
     }
-    if (l.many !== undefined) continue // undecided: exclusive with nothing
+    if (l.many !== undefined) continue
     const k = leafKey(l)
     prep.keys.add(k)
     prep.negKeys.push(l.neg ? k.slice(1) : `!${k}`)
@@ -947,11 +910,9 @@ function prepared(leaves) {
   return prep
 }
 
-// Kept per leaf: an `any` leaf's is asked for again and again as sets of them are interned and compared.
 const leafKeys = new WeakMap()
 const leafKey = (l) => upsert(leafKeys, l, () => (l.alts === undefined ? `${l.neg ? '!' : ''}${l.key}${l.site === undefined ? '' : `@${l.site}`}${l.value === null ? '' : `=${l.value}`}` : `any(${l.alts.map((alt) => alt.map(leafKey).toSorted().join('&')).toSorted().join(',')})`))
 
-// Interned per tree: a chain of globs' union stays small, and the verdict for a pair of sets is looked up by key.
 const NO_LEAVES = { leaves: [], key: '' }
 function leafSet(leaves, sets) {
   if (leaves.length === 0) return NO_LEAVES
@@ -959,7 +920,6 @@ function leafSet(leaves, sets) {
   const key = [...uniq.keys()].toSorted().join('|')
   return upsert(sets, key, () => ({ leaves: [...uniq.values()], key }))
 }
-// Asked for again and again along a closure: kept on the first set, by the second's key.
 const unionLeaves = (a, b, sets) => {
   if (a.key === '') return b
   if (b.key === '' || b.key === a.key) return a
@@ -972,10 +932,8 @@ const eitherLeaves = (a, b, sets) => {
   return leafSet(anyOf([...altsOf(a), ...altsOf(b)]), sets)
 }
 
-// No asker (an internal query) skips nothing; verdicts are kept per pair of sets, shared by one set's askers.
 const compatible = (asker, set) => asker === undefined || set.key === '' || asker.contradictory || upsert(asker.compat, set.key, () => !cfgExclusive(asker.set.leaves, set.leaves))
-// A candidate the asker's build can't compile is taken last, only when nothing the build compiles answers; an
-// asker whose own leaves can't hold (`deadHere`) gets no verdict.
+// What the asker's build can't compile is taken last; an asker whose own can't hold (`deadHere`) gets no verdict.
 const leafFalse = (l, build) => {
   if (l.alts !== undefined) return l.alts.every((alt) => alt.some((m) => leafFalse(m, build)))
   if (l.key === 'false' && l.value === null) return !l.neg
@@ -984,12 +942,10 @@ const leafFalse = (l, build) => {
 }
 const deadUnder = (leaves, build) => build !== undefined && leaves.some((l) => leafFalse(l, build))
 const deadFor = (asker, set) => asker !== undefined && !asker.deadHere && set.key !== '' && upsert(asker.dead, set.key, () => deadUnder(set.leaves, asker.build))
-// Whether a candidate's leaves are all the asker's own: certainly compiled together (libc's aix/mod.rs asking
-// `crate::fsid_t` takes the aix glob's). A custom cfg's negation (`not(loom)`) is presumed to hold.
+// A custom cfg's negation (`not(loom)`) is presumed to hold.
 const holds = (l, keys, custom) => l.many === undefined && (keys.has(leafKey(l)) || (l.alts === undefined ? l.neg && custom(l.key) : l.alts.some((alt) => alt.every((m) => holds(m, keys, custom)))))
 const entailed = (asker, set) => asker === undefined || set.key === '' || (!asker.contradictory && upsert(asker.sure, set.key, () => set.leaves.every((l) => holds(l, asker.keys, asker.custom))))
-// The cfgs rustc and cargo set; any other positive leaf is a custom `--cfg` (`loom`, `docsrs`), off by default,
-// so a candidate under one is `doubtful`, unless the asker's package may set it (cargo.js cfgsSetFor).
+// Any other positive leaf is a custom `--cfg` (`loom`, `docsrs`), off unless the package may set it (cfgsSetFor).
 const KNOWN_CFG_KEYS = new Set([...TARGET_CFG_KEYS, 'false', 'feature', 'test', 'doctest', 'doc', 'debug_assertions', 'overflow_checks', 'panic', 'proc_macro', 'miri', 'sanitize', 'target_feature', 'target_thread_local', 'ub_checks', 'relocation_model', 'fmt_debug', 'clippy', 'rustfmt', 'variant'])
 const customKey = (key) => !KNOWN_CFG_KEYS.has(key) && !key.endsWith('!')
 const customMemo = new WeakMap()
@@ -1001,7 +957,6 @@ const customFor = (settable) => {
   return upsert(customMemo, settable, () => (key) => customKey(key) && !settable.names.has(key))
 }
 const doubtfulLeaf = (l, askerLeaves, custom) => (l.alts === undefined ? !l.neg && custom(l.key) : l.alts.every((alt) => cfgExclusive(alt, askerLeaves) || alt.some((m) => doubtfulLeaf(m, askerLeaves, custom))))
-// A set with no custom cfg at all is doubtful to no asker.
 const hasCustom = (leaves, custom) => leaves.some((l) => (l.alts === undefined ? !l.neg && custom(l.key) : l.alts.some((alt) => hasCustom(alt, custom))))
 const doubtful = (asker, set) => {
   if (asker === undefined || set.key === '') return false
@@ -1009,8 +964,6 @@ const doubtful = (asker, set) => {
   return set.custom && upsert(asker.doubt, set.key, () => set.leaves.some((l) => !holds(l, asker.keys, asker.custom) && doubtfulLeaf(l, asker.set.leaves, asker.custom)))
 }
 
-// Recompute the glob closures computed short of an import cycle against each other until none grows, dropping
-// first the lookups that may rest on the short ones. True when the paths resolved so far must be resolved again.
 function stabilizeClosures(ctx) {
   const cyclic = [...ctx.closures.values()].flatMap((memo) => [...memo.values()].filter((entry) => entry.cyclic === true))
   if (cyclic.length === 0) return false
@@ -1044,7 +997,6 @@ const MAX_STABILIZE_ROUNDS = 8
 
 const importsIn = (of) => [...of.globs, ...[...of.named.values()].flat()]
 
-// The shallowest computation under way that was cycled back to, Infinity for none.
 const minHit = (ctx) => Math.min(...ctx.hits)
 
 function commonDepth(a, b) {
@@ -1054,8 +1006,6 @@ function commonDepth(a, b) {
   return depth
 }
 
-// The first of `candidates` (in written order) the asker's cfgs entail, else the compatible ones under no doubt
-// (withAlternatives), else the first doubtful, else the first dead; VALUE_ONLY for a value where a type is wanted.
 function pick(candidates, root, ctx, asker, ns = null) {
   const maybes = []
   let doubted = null
@@ -1096,8 +1046,7 @@ function pick(candidates, root, ctx, asker, ns = null) {
       }
       // `pub use util::helper;` of a `fn helper` binds no macro.
       if (ns === 'macro' && r?.kind === 'item' && !definesMacro(ctx, r.file, r.macroName)) continue
-      // An import leading out of the bundle binds the name all the same, as an item of its own file; one naming
-      // a crate outright (`use serde;`) answers nothing: the lead is the crate's to report.
+      // One leading out of the bundle binds the name as an item of its file; `use serde;` is the lead's to report.
       if (r === null) {
         if (im.segments.length === 1) continue
         r = { kind: 'item', file: im.file }
@@ -1125,13 +1074,11 @@ const leafText = (l) => {
   const plain = l.many !== undefined ? manyText(l) : (l.value === null ? l.key : `${l.key} = "${l.value}"`)
   return l.neg ? `not(${plain})` : plain
 }
-// Kept per leaf, and cut short when it runs long (undecided leaves within undecided leaves).
 const manyTexts = new WeakMap()
 const manyText = (l) => upsert(manyTexts, l, () => {
   const text = `any(${l.many.map((alt) => cfgTextOf(alt) ?? '*').join(', ')})`
   return text.length > 4096 ? `any(${l.many.length} alternatives)` : text
 })
-// A leaf list as cfg text, for a key; a `mod` variant's leaf only when nothing else tells candidates apart.
 function cfgTextOf(leaves) {
   const own = leaves.filter((l) => l.key !== 'variant')
   // What a variant is rather than all it isn't: a `cfg_if!` branch's own cfg, not the earlier branches' negations.
@@ -1141,8 +1088,6 @@ function cfgTextOf(leaves) {
   return joinCfgs([...new Set(shown.map((l) => (l.key === 'variant' ? l.value : leafText(l))))].toSorted())
 }
 
-// Several candidates none of which the asker's cfgs entail (libc's per-platform `crate::sockaddr`): the first,
-// with `alternatives` (cfg key → each distinct file), or for a module, `branches` (cfg key → each answer).
 function withAlternatives(found, asker) {
   const [first] = found
   const idOf = (answer) => (answer.kind === 'module' ? `mod ${answer.modulePath}` : answer.file)
@@ -1176,7 +1121,6 @@ function providedAll(root, at, name, seeing, ctx) {
     // Own items rank with named imports, ahead of what globs bring in, which never shadows them.
     const defs = ctx.defined.get(root)?.get(at)?.get(name)
     if (defs !== undefined) yield* defCandidates(root, at, defs, ctx)
-    // Of the closure's modules (hundreds, in libc), only the ones with something of the name.
     const having = ctx.having.get(root)?.get(name)
     if (having === undefined) return
     const positions = [...having].flatMap((module) => closureIndex(closure).get(module) ?? NONE)
@@ -1189,11 +1133,9 @@ function providedAll(root, at, name, seeing, ctx) {
   return list
 }
 
-// A closure's entry positions by module (one may be reached at several depths).
 const closureIndex = (closure) => (closure.index ??= Map.groupBy(closure.keys(), (i) => closure[i].module))
 
-// A list materialized from a generator as far as it is read. Read again while producing an element, it ends
-// there for that reader and marks the computation under way hit, so nothing built on that short view is kept.
+// Read again mid-element, it ends there and marks the computation under way hit: nothing built on that is kept.
 class Lazy {
   constructor(gen, ctx) {
     this.gen = gen
@@ -1230,14 +1172,12 @@ class Lazy {
   }
 }
 
-// What a glob into `at` brings in under `name`, for one seeing `seeing` levels into it, in written order.
 function hasAll(root, at, name, seeing, ctx) {
   const tree = ctx.trees.get(root)
   const sub = `${at}::${name}`
   const defs = ctx.defined.get(root)?.get(at)?.get(name)
   const macros = at === 'crate' ? ctx.exportedMacros.get(root)?.get(name) : undefined
   const imports = importsOf(root, at, name, seeing, ctx)
-  // Asked for every module a closure reaches, most of which have nothing of the name.
   if (!tree.has(sub) && defs === undefined && macros === undefined && imports.length === 0) return NONE
   const out = []
   if (tree.has(sub) && (ctx.modScope.get(root)?.get(sub) ?? 1) <= seeing) out.push({ answer: { kind: 'module', modulePath: sub, file: tree.get(sub) }, leaves: NO_LEAVES })
@@ -1253,7 +1193,6 @@ function defCandidates(root, at, defs, ctx) {
   return [...defs.filter((d) => d.file === own), ...defs.filter((d) => d.file !== own)].map((d) => ({ answer: { kind: 'item', file: d.file }, leaves: d.leaves, ns: d.ns }))
 }
 
-// An item of the module, ranked as pick ranks candidates, own tree file first; asked for a macro, any item of the name.
 function definedIn(root, at, name, ctx, asker, ns = null) {
   const defs = ctx.defined.get(root)?.get(at)?.get(name)
   const r = defs === undefined ? null : pick(defCandidates(root, at, defs, ctx), root, ctx, asker, ns === 'macro' ? null : ns)
@@ -1294,20 +1233,17 @@ function providedFrom(root, at, name, ctx, file, asker, ns = null) {
   return pick(list, root, ctx, asker, ns)
 }
 
-// `onlyFile`: for a module spread over cfg variant files, each binding the name its own way.
 function importsOf(root, at, name, seeing, ctx, onlyFile) {
   const named = ctx.imports.get(root)?.get(at)?.named.get(name)
   if (named === undefined) return NONE
   return named.filter((im) => im.scopeDepth <= seeing && (onlyFile === undefined || im.file === onlyFile)).map((im) => ({ import: im, through: im.file, leaves: im.leaves }))
 }
 
-// Depth-first in written order; `through` is the file holding `at`'s glob. A settled closure stands in for walking on.
 function globClosure(root, at, seeing, ctx) {
   const memo = nestedMap(ctx.closures, root)
   const key = `${at}\0${seeing}`
   const hit = memo.get(key)
-  // Asked again while being computed (a cycle): empty for now, and the entry in progress is marked hit (by its
-  // depth in `ctx.walking`); the same bookkeeping serves globSource, pick and Lazy.
+  // A cycle: empty for now, and the entry in progress is marked hit, as in globSource, pick and Lazy.
   if (hit?.depth !== undefined) {
     ctx.hits.add(hit.depth)
     return []
@@ -1371,7 +1307,7 @@ function globSource(im, root, ctx) {
   return source
 }
 
-// Else the crate its lead names: a sysroot one is an item, living here as far as the bundle knows.
+// A sysroot crate is an item, living here as far as the bundle knows.
 function followImport(im, root, ctx, asker, ns = null) {
   if (!im.absolute) {
     const r = walkPath(im.segments, root, im.module, ctx, { file: im.file, asker, ns })
@@ -1386,7 +1322,6 @@ function followImport(im, root, ctx, asker, ns = null) {
   return macro ?? { kind: 'crate', name: head, file: target }
 }
 
-// Looked up from the crate's root under its own build, by the name the macro is defined under.
 function macroOfCrate(target, rest, ctx) {
   if (!ctx.trees.has(target)) return null
   const r = walkPath(['crate', ...rest], target, 'crate', ctx, { ns: 'macro', file: target, asker: ctx.files.get(target)?.asker })
@@ -1410,8 +1345,7 @@ const onlyValues = (root, at, name, ctx) => {
   return defs !== undefined && defs.every((d) => d.ns === 'value')
 }
 
-// Null when the lead doesn't anchor the path in `root`'s crate; a segment nothing provides is an item of the module
-// reached. The files the path leads to through each other module a segment may name become `alternatives`.
+// Null when the lead doesn't anchor the path in `root`'s crate; a segment nothing provides is the module's item.
 function walkPath(segments, root, from, ctx, options = {}) {
   const branches = []
   const r = walkOnce(segments, root, from, ctx, options, branches)
@@ -1445,7 +1379,7 @@ function walkOnce(segments, root, from, ctx, { ns = null, file, asker } = {}, br
   let cur = head === 'crate' ? ['crate'] : from.split('::')
   let i = head === 'crate' || head === 'self' ? 1 : 0
   let via
-  // Where segment `i`, bound to `p` in module `at`, leads: an answer, or on (undefined) into the module `p` names.
+  // An answer, or undefined to go on into the module `p` names.
   const step = (p, at) => {
     via ??= { modulePath: at, consumed: i, through: p.through }
     if (p.kind === 'crate') return { ...p, via, rest: segments.slice(i + 1) }
@@ -1482,14 +1416,12 @@ function walkOnce(segments, root, from, ctx, { ns = null, file, asker } = {}, br
     const want = nsOf(last)
     let p
     if (isModule(child, last)) {
-      // A child module the asker's build doesn't (or presumably doesn't: serde's docsrs-only `mod de` beside
-      // `pub use serde_core::de`) compile gives way to what else the module has of the name.
+      // A child module the asker's build (presumably) doesn't compile, as serde's docsrs-only `mod de`, gives way.
       const sets = (ctx.moduleFiles.get(root)?.get(child) ?? [tree.get(child)]).map((f) => ctx.files.get(f)?.leaves).filter((set) => set !== undefined)
       const away = sets.length > 0 && sets.every((set) => deadFor(asker, set) || doubtful(asker, set))
       p = away ? lookup(at, name, want) : null
       if (p === null || p === VALUE_ONLY) {
-        // One file there only under cfgs the asker doesn't hold (`#[cfg(not(unix))] mod sys;` beside
-        // `#[cfg(unix)] use fallback as sys;`): what else the module binds the name to is a branch too.
+        // Under cfgs the asker doesn't hold (`#[cfg(not(unix))] mod sys;`), what else binds the name is a branch too.
         if (!away && sets.length === 1 && !entailed(asker, sets[0]) && !hasCustom(sets[0].leaves, customKey)) {
           const other = lookup(at, name, want)
           if (other !== null && other !== VALUE_ONLY && !(other.kind === 'module' && other.modulePath === child)) branches.push({ keyed: new Map([[cfgKey(cfgTextOf(sets[0].leaves)), { kind: 'module', modulePath: child, file: tree.get(child) }], ['*', other]]), rest: segments.slice(i + 1) })
@@ -1513,7 +1445,6 @@ function walkOnce(segments, root, from, ctx, { ns = null, file, asker } = {}, br
   return { kind: 'module', modulePath, file: tree.get(modulePath), via }
 }
 
-// The few of a closure's hundreds of modules globMayProvide has to look at.
 function opaqueGlobsOf(root, ctx) {
   return upsert(ctx.opaqueGlobs, root, () => {
     const index = new Map()
@@ -1528,8 +1459,7 @@ function opaqueGlobsOf(root, ctx) {
   })
 }
 
-// Whether a glob `at` sees may bring `lead` in unseen (`use syn::*;`) or does from another in-tree crate: then a
-// lead nothing explains is no missing crate. Asked again while being answered, it reads as no.
+// A glob that may bring `lead` in (`use syn::*;`) makes it no missing crate. Re-entered, it reads as no.
 function globMayProvide(root, at, lead, ctx) {
   const memo = nestedMap(ctx.opaque, root)
   const key = `${at}\0${lead}`
@@ -1552,12 +1482,10 @@ function globMayProvide(root, at, lead, ctx) {
     }
     return out
   })
-  // Whether another crate's module (root `file`) may make `lead` visible: anything, for a crate not in-tree.
   const inCrate = (file, module) => !ctx.trees.has(file) || hasAll(file, module, lead, 1, ctx).length > 0 || providedAll(file, module, lead, 1, ctx).get(0) !== undefined || globMayProvide(file, module, lead, ctx)
   let answer = reach.unseen.size > (reach.unseen.has(lead) ? 1 : 0)
   for (const { im, source } of reach.crates) {
     if (answer || im.segments[0] === lead) break
-    // `sync` of `use tokio::sync::*;`, when the lead itself named the crate (no `via`).
     const rest = source.via === undefined ? im.segments.slice(1) : []
     const there = rest.length === 0 || !ctx.trees.has(source.file) ? { kind: 'module', modulePath: 'crate' } : walkPath(['crate', ...rest], source.file, 'crate', ctx)
     if ((there?.kind === 'module' && inCrate(source.file, there.modulePath)) || (there?.kind === 'crate' && inCrate(there.file, 'crate'))) answer = true
@@ -1566,7 +1494,6 @@ function globMayProvide(root, at, lead, ctx) {
   return answer
 }
 
-// `{ kind: 'unresolved' }` for a lead that could name a crate but nothing in-tree did.
 const NO_BINDINGS = new Set()
 function resolvePathRef(ref, file, bindings, ctx) {
   const { segments, absolute, inlinePath } = ref
@@ -1592,8 +1519,7 @@ function resolvePathRef(ref, file, bindings, ctx) {
   // At the crate root an exported macro is an item (anyhow's `pub use anyhow as format_err;`).
   const macro = segments.length === 1 && from === 'crate' ? ctx.exportedMacro(here.root, lead) : undefined
   if (macro !== undefined) return { kind: 'item', file: macro }
-  // A glob into a crate that isn't in-tree (`use serde::*;`) may bring the lead in, unless the package declares a
-  // dependency of that name: one missing from the bundle is reported whatever the globs beside it.
+  // A glob into a crate not in-tree (`use serde::*;`) may bring the lead in, unless the package declares that crate.
   return here && !ctx.declaresCrate(name, file) && globMayProvide(here.root, from, lead, ctx) ? null : { kind: 'unresolved', name }
 }
 
@@ -1607,7 +1533,6 @@ const freshKey = (map, base) => {
   return key
 }
 
-// A call in a template is made where that macro is invoked: `name`, then depth-first each macro whose template calls it.
 function* callersOf(name, templateCalls, seen = new Set()) {
   if (seen.has(name)) return
   seen.add(name)
@@ -1615,18 +1540,16 @@ function* callersOf(name, templateCalls, seen = new Set()) {
   for (const [caller, called] of templateCalls) if (called.has(name)) yield* callersOf(caller, templateCalls, seen)
 }
 
-// The template rules both passes follow, over the scans noted so far. A package defining its own `quote!` invokes
-// that one everywhere in it. A `mod` a `macro_rules!` template declares is declared in each module invoking the macro
-// (serde_core's `crate_root! { … pub mod de; … }`), of its own package unless `#[macro_export]`ed: a macro of the
-// same name elsewhere is likely another.
+// A package's own `quote!` is invoked everywhere in it. A template's `mod` is declared in each module invoking the
+// macro, of its own package unless `#[macro_export]`ed: a macro of the same name elsewhere is likely another.
 function templateRules(ctx) {
   const packageOf = memoized((path) => (ctx ? ctx.packageInfo(path)?.dir ?? '.' : path.startsWith(`${VENDOR_DIR}/`) ? path.split('/', 2).join('/') : '.'))
-  const own = new Map() // package → the template macros it defines
-  const skippedIn = new Map() // package → its files that skipped a template macro
-  const invokers = new Map() // macro → the files calling it
-  const calls = new Map() // macro → the macros its template calls
+  const own = new Map()
+  const skippedIn = new Map()
+  const invokers = new Map()
+  const calls = new Map()
   const scans = new Map()
-  const mods = new Map() // `${file}\0${at}` → a template `mod` (`decl`), its file (`from`) and whether its macro is exported
+  const mods = new Map()
   // The outermost call sites, as rustc resolves a call in a template.
   const invokersOf = (name) => new Set(callersOf(name, calls).flatMap((n) => invokers.get(n) ?? []))
   return {
@@ -1634,8 +1557,6 @@ function templateRules(ctx) {
     mods,
     invokersOf,
     ownIn: (path) => own.get(packageOf(path)),
-    // After each template macro `items` newly tells `path`'s package defines, `rescan(file)` for each other file of
-    // the package that skipped one.
     noteOwn(path, items, rescan = () => {}) {
       const pkg = packageOf(path)
       if (items.skipped.size > 0) upsert(skippedIn, pkg, () => new Set()).add(path)
@@ -1657,8 +1578,6 @@ function templateRules(ctx) {
       }
     },
     hostsOf: ({ decl, from, exported }) => [...invokersOf(decl.template)].filter((f) => exported || packageOf(f) === packageOf(from)),
-    // The copies of template `mod` `decl` file `f` declares: one per inline module invoking the macro (or one whose
-    // template calls it), at the first such invocation (`offset`, for textual scope).
     copiesIn(decl, f) {
       const sites = [...callersOf(decl.template, calls)].flatMap((n) => scans.get(f).callSites.get(n) ?? []).toSorted((a, b) => a.offset - b.offset)
       const byModule = new Map()
@@ -1673,21 +1592,20 @@ const templatesLess = memoized((own) => new Set([...TEMPLATE_MACROS].filter((nam
 
 const DEFAULT_UNITS = new Set([TARGET_UNIT])
 const unitsOf = (units, rel) => units?.get(rel) ?? DEFAULT_UNITS
-// Whether adding `more` to `map`'s set for `file` is news.
 function addTo(map, file, more) {
   const grew = !map.has(file) || !more.isSubsetOf(map.get(file))
   const have = upsert(map, file, () => new Set())
   for (const u of more) have.add(u)
   return grew
 }
-// Each entry `units` doesn't name is compiled as its package is: a proc-macro crate for the host, as cargo builds it.
+// A proc-macro crate is compiled for the host, as cargo builds it.
 function withEntryUnits(units, entries, ctx) {
   const out = units ?? new Map()
   for (const e of entries) if (!out.has(e)) out.set(e, new Set([ctx?.unitOfCrate(e, TARGET_UNIT) ?? TARGET_UNIT]))
   return out
 }
 
-// scanRustItems' options for `rel`, interned per (package, test, units) so a scan of the same build is reused.
+// Interned per (package, test, units), so a scan of the same build is reused.
 const buildMemo = new WeakMap()
 const NO_CTX = {}
 function buildOf(rel, ctx, units = null) {
@@ -1702,8 +1620,7 @@ function buildOf(rel, ctx, units = null) {
   })
 }
 
-// The tree pass reuses the walk's scan under the same build and content (a caller may edit a map it reuses).
-// `own`: the template macros the file's package defines itself, whose bodies are its code.
+// The tree pass reuses the walk's scan; content is compared too, as a caller may edit a map it reuses.
 const scanCache = new WeakMap()
 function cachedScan(sources, path, content, build, own = undefined) {
   const cache = nestedMap(scanCache, sources)
@@ -1716,8 +1633,6 @@ function cachedScan(sources, path, content, build, own = undefined) {
   return items
 }
 
-// `mod` edges (each crate root's module tree), then paths against it. `resolutions`: file → spec (`mod a::b`, a
-// path as written, `use <crate>`) → file, or a cfg key → file Map; `wantedRoots`: in-tree roots `sources` lacks.
 export function buildRustTree(sources, { roots = [], baseDir = null, cargo = null, formats = null, units: given = null } = {}) {
   const ctx = cargo ?? (baseDir ? createCargoContext(baseDir, { entries: roots }) : null)
   const units = withEntryUnits(given, roots, ctx)
@@ -1728,7 +1643,6 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
   for (const [path, content] of sources) {
     if (!formats?.has(path)) scanned.set(path, cachedScan(sources, path, content, buildOf(path, ctx, units)))
   }
-  // Files that skipped a `quote!` their package turns out to define are rescanned.
   const templates = templateRules(ctx)
   const { packageOf } = templates
   for (const [path, items] of scanned) templates.noteOwn(path, items)
@@ -1738,7 +1652,6 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
     scanned.set(path, cachedScan(sources, path, sources.get(path), buildOf(path, ctx, units), own))
   }
   for (const [path, items] of scanned) templates.note(path, items)
-  // A hosted template `mod` keeps its defining file and mounting cfgs.
   const hosted = new Map()
   const hostedAway = new Set()
   for (const t of templates.mods.values()) {
@@ -1756,8 +1669,7 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
       if (file !== null && file !== path && sources.has(file)) pathLoaded.add(file)
     }
   }
-  // Files a `#[path]` names own their directory too, so find those before any default `mod` lookup; a path-loaded
-  // file may itself hold inline modules with `#[path]`s, hence the loop to a fixed point.
+  // `#[path]`-named files own their directory: found before any default lookup, to a fixed point as they nest.
   const modOpts = { knownSources: sources, roots: rootSet, pathLoaded }
   const declsOf = (path, decl) => resolveModDecl(decl, path, { ...modOpts, boundary: boundaryOf(path, ctx) })
   for (let size = -1; size !== pathLoaded.size;) {
@@ -1778,15 +1690,10 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
       for (const f of templates.invokersOf(m.name)) upsert(includeEdges, f, () => []).push(...incs)
     }
   }
-  // file → spec → target file → the declarations mounting it: each its cfg, the macro body it sits in and, for a
-  // hosted template `mod`, the declarations here mounting its defining file (`via`).
   const mountCfgs = new Map()
   for (const [path, items] of scanned) {
-    // spec → cfg key → file ('*' ungated, `<macro>!` for one a macro emits under a cfg the loader can't see), so
-    // same-name `mod`s under different cfgs keep each file; another file under a taken key gets it numbered.
     const byCfg = new Map()
     const cfgsHere = nestedMap(mountCfgs, path)
-    // A single file is a flat string, also when every cfg names the same file (libc's `mod primitives`).
     const specMap = new Map()
     for (const decl of modsOf(path)) {
       const spec = `mod ${[...decl.inlinePath, decl.name].join('::')}`
@@ -1821,7 +1728,6 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
     resolutions.set(path, specMap)
   }
 
-  // Each package's gate macros: null when unreadable, or when the package defines the name twice, differently.
   const gatesByPackage = new Map()
   for (const [path, items] of scanned) {
     for (const m of items.macros) {
@@ -1833,7 +1739,7 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
   const gatesOf = (path) => gatesByPackage.get(packageOf(path)) ?? null
   const { trees, files } = buildModuleTrees(sources, resolutions, rootSet, new Map([...scanned].map(([p, items]) => [p, items.inlineModules])), mountCfgs, gatesOf)
   const leafSets = new Map()
-  const askerSets = new Map() // set key → build → settable cfgs → what askers under them share
+  const askerSets = new Map()
   // Known platform cfgs hold for a file; one compiled for both target and host knows them only when they are one.
   const leavesOfCfgs = memoized((cfgs) => leafSet([...cfgs].flatMap(cfgLeaves).filter((l) => TARGET_CFG_KEYS.has(l.key)), leafSets))
   const platformCfgsOf = (path) => {
@@ -1852,10 +1758,8 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
     const shared = upsert(nestedMap(nestedMap(askerSets, set.key), build), settable, () => ({ keys: new Set(set.leaves.map(leafKey)), compat: new Map(), sure: new Map(), doubt: new Map(), dead: new Map(), texts: new Map(), build, deadHere: deadUnder(set.leaves, build), contradictory: cfgExclusive(set.leaves, set.leaves), custom: customFor(settable) }))
     f.asker = { file: path, set, ...shared }
   }
-  // A `mod` with cfg variants has several files, any of which a build may compile.
   const moduleFiles = new Map()
   for (const [path, f] of files) upsert(nestedMap(moduleFiles, f.root), f.modulePath, () => []).push(path)
-  // What a path may continue along where a segment names no module; `scopeDepth`: how far visibility reaches.
   const imports = new Map()
   const defined = new Map()
   const modScope = new Map()
@@ -1874,8 +1778,7 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
     const items = scanned.get(path)
     if (items === undefined) continue
     for (const im of items.imports) {
-      // A `use $crate::…` in a template is the invoking module's. (One without `$crate` is kept: serde wraps its
-      // whole root in a macro, whose `mod lib { pub use core::fmt; … }` every file's `use crate::lib::*` names.)
+      // A template's `use $crate::…` is the invoking module's; others stay (serde's whole root is in a macro).
       if (im.template === true) continue
       const modulePath = [here.modulePath, ...im.inlinePath].join('::')
       const of = upsert(nestedMap(imports, here.root), modulePath, () => ({ named: new Map(), globs: [] }))
@@ -1922,8 +1825,6 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
       }
     }
   }
-  // The macros a file mounted with `#[macro_use]` hands the file mounting it, its own `#[macro_use] mod`s' too; none
-  // for one asked again while its own are being gathered (a cycle).
   const exporting = new Set()
   const macroExports = memoized((file) => {
     const out = new Map()
@@ -1933,8 +1834,7 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
     for (const name of fileMacros.get(file) ?? []) out.set(name, file)
     return out
   })
-  // A file's macro events in source order. `offset` is where an item stands, `at` where it is written: they
-  // differ for what a template emits (serde's `tri`, standing at `crate_root!`).
+  // `offset` is where an item stands, `at` where it is written: they differ for what a template emits (serde's `tri`).
   const fileEvents = memoized((file) => [
     ...(scanned.get(file)?.macros ?? []).map((m) => ({ offset: m.offset, at: m.at, macros: new Map([[m.name, file]]) })),
     ...(macroUseMods.get(file) ?? []).map((u) => ({ offset: u.offset, at: u.at, macros: new Map(u.files.flatMap((f) => [...macroExports(f)])) })),
@@ -1950,7 +1850,6 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
     return out
   }
   const macroAt = (file, name, offset, scope) => fileEvents(file).findLast((e) => before(e, offset, offset) && e.macros.has(name))?.macros.get(name) ?? scope.get(name)
-  // What a file sees from above: the parent's textual scope at the `mod` mounting it (none in a cycle).
   const inheriting = new Set()
   const inherited = memoized((file) => {
     const mount = mounts.get(file)
@@ -1965,7 +1864,6 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
     const file = found[0]?.file ?? resolveVendoredCrate(name, { knownSources: sources })
     return { file, alternatives: found.length > 1 ? new Map(found.map((c) => [cfgKey(c.key), c.file])) : undefined }
   })
-  // The crates whose exported macros a root's `#[macro_use] extern crate`s bring into every module's scope.
   const macroUseCrates = memoized((root) => (scanned.get(root)?.externCrates ?? []).filter((e) => e.macroUse && !NON_CRATE_LEADS.has(e.name)).map((e) => crateOf(e.name, root).file).filter(Boolean))
   // Per crate root, name → the modules with anything of the name: what hasAll may answer for.
   const having = new Map()
@@ -1981,7 +1879,6 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
   const declaresCrate = (name, from) => ctx?.declaresCrate?.(name, from) === true
   const exportedMacro = (root, name) => exportedMacros.get(root)?.get(name)?.[0].file
   const pathCtx = { trees, moduleFiles, files, crateOf, declaresCrate, imports, defined, modScope, exportedMacro, exportedMacros, fileMacros, externPrelude, leafSets, having, provided: new Map(), closures: new Map(), opaque: new Map(), opaqueGlobs: new Map(), walking: 0, hits: new Set() }
-  // Resolved once more when the first pass left glob closures short of an import cycle.
   const resolveAll = () => {
     const out = new Map()
     const unresolved = new Set()
@@ -1989,7 +1886,6 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
     for (const [path, items] of scanned) {
       const specMap = new Map(resolutions.get(path))
       out.set(path, specMap)
-      // Only edges to bundled files, never to self, first spelling wins; alternatives as a cfg-keyed map.
       const add = (spec, target, alternatives) => {
         if (specMap.has(spec)) return
         if (alternatives !== undefined) {
@@ -2019,7 +1915,7 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
         if (!OTHER_SYSROOT_CRATES.has(name) && /^[a-z_]/u.test(name)) unresolved.add(name)
       }
       const here = files.get(path)
-      const via = new Map() // file → the prefix of a path that went through an import of a module there
+      const via = new Map()
       for (const ref of items.refs) {
         const r = resolvePathRef(ref, path, items.bindings, pathCtx)
         if (r === null) continue
@@ -2044,7 +1940,7 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
         if (target) addCrate(name, target, alternatives)
         else noteUnresolved(name)
       }
-      // A bare `name!`: one in textual scope, else one the imports bring in (a sibling's `macro_rules! vec` isn't `vec!`).
+      // A bare `name!`: in textual scope, else what the imports bring in (a sibling's `macro_rules! vec` isn't `vec!`).
       if (here !== undefined) {
         const above = inherited(path)
         const macroFileAt = (name, offset) => {
@@ -2077,8 +1973,7 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
           for (const [spec, file, alternatives] of found.values()) add(spec, file, alternatives)
         }
       }
-      // A module whose import a path went through is a dependency of the file too (bitflags'
-      // `$crate::__private::serde::Serialize` needs the root's `__private`), recorded when nothing else points at it.
+      // A module whose import a path went through is a dependency too (bitflags' `$crate::__private::serde`).
       const targets = new Set([...specMap.values()].flatMap(filesOf))
       for (const [owner, spec] of via) if (!targets.has(owner)) add(spec, owner)
     }
@@ -2097,15 +1992,14 @@ export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null,
   const realBase = realpathSync(baseDir)
   const roots = new Set(entries)
   const pathLoaded = new Set()
-  const assets = new Map() // carried as they are, not scanned
-  const rustFiles = new Set(entries) // never an asset
+  const assets = new Map()
+  const rustFiles = new Set(entries)
   const ctx = cargo ?? createCargoContext(baseDir, { entries })
   const modOpts = { baseDir, roots, pathLoaded }
-  // file → the directory it must really lie in: a vendored crate's files stay in its package, symlinks included.
+  // A vendored crate's files must really lie in its package, symlinks included.
   const boundaries = new Map(entries.map((e) => [e, boundaryOf(e, ctx)]))
   const realDirs = new Map()
-  // Template definitions and invocations arrive in any order, so each side is kept and paired; a template's includes
-  // by its macro's name, each once.
+  // Template definitions and invocations arrive in any order, so each side is kept and paired.
   const templates = templateRules(ctx)
   const templateIncludes = new Map()
   withEntryUnits(units, entries, ctx)
@@ -2113,7 +2007,6 @@ export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null,
   // Files walked before and now compiled as more units, or in more crates: what they name may change.
   const revisit = new Set(entries.filter((e) => sources.has(e) && !formats?.has(e)))
 
-  // Compiled as the naming file is (its units, its crates) unless `as`/`crate` say otherwise.
   let next = []
   const queue = (from, file, { rust, within = boundaryOf(from, ctx), as = unitsOf(units, from), crate = null }) => {
     if (rust) {
@@ -2130,7 +2023,6 @@ export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null,
     if (!sources.has(file)) next.push(file)
     else if (grew && rust && !formats?.has(file)) revisit.add(file)
   }
-  // `from`: the file an include or `mod` is written in, or one invoking the macro whose body it is in.
   const includeFrom = (inc, from) => {
     const file = includeTarget(inc, from, ctx)
     if (file === null || file === from) return
@@ -2176,8 +2068,7 @@ export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null,
         unloaded.add(relPath)
         return null
       }
-      // Rust source and an `include_str!` asset are UTF-8 or rustc rejects them: one that isn't is refused,
-      // never carried with its bytes replaced. An `include_bytes!` asset is any bytes, base64 if need be.
+      // rustc rejects non-UTF-8 source and `include_str!` files: refused here, never carried with their bytes replaced.
       const kind = assets.get(relPath)
       const buf = await readFile(join(baseDir, relPath))
       ctx.checkVendoredFile?.(relPath, buf)
@@ -2242,9 +2133,8 @@ export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null,
   }
 }
 
-// Walks again the roots the tree pass wants until none is new; one refused or gone isn't asked for again.
+// A root the tree pass wants that was refused or is gone isn't asked for again.
 export async function collectRustBundle(baseDir, entries, { cargo, buildScripts = false }) {
-  // What the walks share.
   const walked = { cargo, formats: new Map(), sources: new Map(), units: new Map(), crateRoots: new Map(), unloaded: new Set() }
   const { formats, sources, units, unloaded } = walked
   const roots = new Set(entries)

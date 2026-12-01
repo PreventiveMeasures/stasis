@@ -1,33 +1,27 @@
-// Sixel logos `stasis audit` may draw beside an advisory's source: square pixels (P1 9, raster 1:1), the background
-// left as is (P2 1), 8 colours at most, edges inside blended, and, as nothing tells what it's drawn over, an outline
-// pixel where half is covered.
+// Square pixels (P1 9, raster 1:1), the background left as is (P2 1), 8 colours at most; as nothing tells what a logo
+// is drawn over, an outline pixel where half is covered.
 
-// npm's registry (upstream's `registry` source): simple-icons' npm (16.36.0, CC0-1.0), #CB3837, its
-// knocked-out n filled white.
+// simple-icons' npm (16.36.0, CC0-1.0), #CB3837, its knocked-out n filled white.
 export const NPM = '\x1bP9;1q"1;1;16;16#1;2;80;22;22#2;2;100;100;100#3;2;91;66;66#4;2;94;78;77#5;2;89;56;56#6;2;92;71;71#7;2;97;88;88#8;2;85;42;42' +
   '#1~~~!10F~~~$#2!4?!4oOOoo$#3???o$#5!4?!8G$#6!12?o$#7!8?__$#8???G!8?G-' +
   '#1~~~!5?~~???~~~$#2!4?!4~???~$#3???~$#4!10?~$#6!12?~-' +
   '#1NNN!5MNNMMMNNN$#3!10?@?@$#4!4?!4@$#5???@$#7!11?@' +
   '\x1b\\'
 
-// A GitHub repository's advisories (`repository`): simple-icons' GitHub (16.36.0, CC0-1.0), #181717, its
-// knocked-out Octocat filled white, so that the mark shows on a dark terminal too.
+// simple-icons' GitHub (16.36.0, CC0-1.0), #181717, its knocked-out Octocat filled white to show on a dark terminal.
 export const GITHUB = '\x1bP9;1q"1;1;16;16#1;2;9;9;9#2;2;100;100;100#3;2;15;15;15#4;2;90;90;90#5;2;45;45;45#6;2;26;26;26#7;2;80;80;80#8;2;57;57;57' +
   '#1_o{CEE!4NEEC{o_$#2!4?o!6_o$#3!5?G!4?G$#4!5?O?OO?O$#5???oG!6?Go$#6???G!8?G$#7!6?O??O-' +
   '#1^~X!9?_x~^$#2???E^^^~~^^^E$#3??E!10?E$#4???H??_??_$#5??_$#6???o_!6?_O$#7!12?H$#8!5?_!4?_-' +
   '#1?@AC!6?FFFB@$#2!4?AAMNNG$#3??@?CL!4?G$#4!6?@??F$#5???A$#6!4?@$#7???@' +
   '\x1b\\'
 
-// OSV (`osv`): OSV's logo as @preventive/triage draws an advisory's source (viewBox 0 75 405 400), its
-// ring, `currentColor` there, triage's muted grey (#8b949e).
+// OSV's logo as @preventive/triage draws it (viewBox 0 75 405 400), its `currentColor` ring triage's grey (#8b949e).
 export const OSV = '\x1bP9;1q"1;1;16;16#1;2;55;58;62#2;2;88;13;16#3;2;98;86;86#4;2;92;43;45#5;2;94;62;63#6;2;88;17;20#7;2;96;74;75#8;2;99;95;95' +
   '#1?o{{MM!4FEM[{o$#2!5?__OO__$#6!7?__-' +
   '#1N~~O!8?o~~N$#2!5?^PooP^E$#3!7?IK$#4!6?I??I$#5!6?C@@C$#7!8?A$#8!7?C-' +
   '#1???CEF!4MFFB@' +
   '\x1b\\'
 
-// The three at each size, made as those above are: 16 pixels for most terminals' cells, more for larger ones, as a
-// Retina screen's are in iTerm2, two pixels a point.
 const LOGOS = {
   12: {
     npm: '\x1bP9;1q"1;1;12;12#1;2;80;22;22#2;2;100;100;100#3;2;84;40;40#4;2;93;71;71#5;2;90;61;61#6;2;89;56;56#7;' +
@@ -163,8 +157,7 @@ const LOGOS = {
 
 const SIZES = Object.keys(LOGOS).map(Number)
 
-// Each pixel's register (0 for none), `top` blank rows above the image: sixel data draws in bands of six rows, a
-// character's bits a column, top first.
+// Sixel data draws in bands of six rows, a character's bits a column, top first.
 function decode(image, top) {
   const header = image.slice(0, image.indexOf('#'))
   const [width, height] = header.split(';').slice(-2).map(Number)
@@ -190,7 +183,6 @@ function decode(image, top) {
   return { width, height: height + top, colours, pixels }
 }
 
-// As the logos above are written: a band's registers each a line, runs of three or more counted.
 function encode({ width, height, colours, pixels }) {
   const bands = []
   for (let y = 0; y < height; y += 6) {
@@ -211,13 +203,10 @@ function encode({ width, height, colours, pixels }) {
   return `\x1bP9;1q"1;1;${width};${height}${defined}${bands.join('-')}\x1b\\`
 }
 
-// A register above the logos' own (8 at most), for the terminal's background: iTerm2 draws what a sixel image
-// leaves undrawn in the highest register drawn with (libsixel's index for none, 255, cut to the highest),
-// where other terminals leave it as it is; so it is drawn with, a blank character, which draws nothing.
+// Above the logos' 8: iTerm2 fills what a sixel image leaves undrawn with the highest register drawn with (libsixel's
+// 255 for none, cut to the highest), where other terminals leave it; so this one is drawn with a blank character.
 const BACKGROUND = 9
 
-// The logos for two cells of `cell`'s size (capabilities()'s): the largest leaving an eighth of a row (two pixels at
-// least), lowered to sit mid-row, else the smallest. `background` (`r;g;b` in percent) fills what they leave, for iTerm2.
 export function logos(cell, background) {
   let size = 16
   let top = 0
@@ -227,33 +216,29 @@ export function logos(cell, background) {
     top = Math.floor((cell.height - size) / 2)
   }
   const fitted = (image) => {
-    // Lowered by `top` pixels, the rows above it left as the terminal has them.
     const placed = top > 0 ? encode(decode(image, top)) : image
     return background ? `${placed.slice(0, -2)}$#${BACKGROUND};2;${background}?\x1b\\` : placed
   }
   return Object.fromEntries(Object.entries(LOGOS[size]).map(([name, image]) => [name, fitted(image)]))
 }
 
-// Primary Device Attributes, answered `CSI ? 62 ; 4 ; 22 c`, say: its class, then what it has, 4 sixel graphics. Every
-// terminal answers it, so it is asked last, its answer telling the others have come, or won't.
+// Answered `CSI ? 62 ; 4 ; 22 c`, say, 4 being sixel. Every terminal answers it, so it's asked last: its answer tells
+// the others have come, or won't.
 const DA1 = '\x1b[c'
 const SIXEL = '4'
 
-// iTerm2's report of its cells' size, answered `OSC 1337 ; ReportCellSize=height;width;scale ST`: in points,
-// `scale` the screen's pixels to a point, which it draws a sixel image's pixels as (two on a Retina screen).
+// Answered `OSC 1337 ; ReportCellSize=height;width;scale ST` in points; iTerm2 draws a sixel pixel as `scale` pixels.
 const REPORT_CELL_SIZE = '\x1b]1337;ReportCellSize\x1b\\'
-// A cell's size in pixels (XTWINOPS 16), answered `CSI 6 ; height ; width t`: as xterm.js draws sixel images,
-// in CSS pixels; but iTerm2's in points, which it doesn't draw them in.
+// Answered `CSI 6 ; height ; width t`, in the CSS pixels xterm.js draws sixels in, but iTerm2's in points.
 const CELL_SIZE = '\x1b[16t'
-// OSC 11, answered `OSC 11 ; rgb:RRRR/GGGG/BBBB ST`, each of 1 to 4 hex digits.
+// Answered `OSC 11 ; rgb:RRRR/GGGG/BBBB ST`, each of 1 to 4 hex digits.
 const BACKGROUND_COLOUR = '\x1b]11;?\x1b\\'
 
-// The first reply in `read` that `pattern` matches after an ESC: text like a reply, without its ESC, is not one.
+// Text like a reply, without its ESC, is not one.
 const reply = (read, pattern) => [...read.matchAll(pattern)].find(({ index }) => read[index - 1] === '\x1b')
 
 const sixelIn = (read) => reply(read, /\[\?([\d;]*)c/gu)?.[1].split(';').slice(1).includes(SIXEL) ?? false
 
-// In the pixels the terminal draws sixel images in: iTerm2's points by its scale, else XTWINOPS 16's.
 function cellIn(read) {
   const iterm2 = reply(read, /\]1337;ReportCellSize=([\d.]+);([\d.]+)(?:;([\d.]+))?/gu)
   if (iterm2) return { height: iterm2[1] * (iterm2[3] ?? 1), width: iterm2[2] * (iterm2[3] ?? 1) }
@@ -261,8 +246,7 @@ function cellIn(read) {
   return xtwinops ? { height: Number(xtwinops[1]), width: Number(xtwinops[2]) } : null
 }
 
-// The terminal's answer to `question` (DA1 last), up to DA1's; null, asking nothing, where a stream is no terminal or
-// a dumb one (Emacs' shell), or after `timeout` ms. A key pressed meanwhile is read with the answer and dropped.
+// `question` ends with DA1. A dumb terminal (Emacs' shell) isn't asked; a key pressed meanwhile is dropped.
 function ask(question, { input = process.stdin, output = process.stdout, env = process.env, timeout = 1000 } = {}) {
   if (!input?.isTTY || !output?.isTTY || env.TERM === 'dumb') return Promise.resolve(null)
   const { promise, resolve } = Promise.withResolvers()
@@ -297,7 +281,6 @@ function backgroundIn(read) {
   return colour ? colour.slice(1).map((hex) => Math.round((Number.parseInt(hex, 16) / (16 ** hex.length - 1)) * 100)).join(';') : null
 }
 
-// In one round trip: `sixel` (as supported()), `cell` (`{ width, height }`) and `background`, each null where untold.
 export async function capabilities(options) {
   const read = (await ask(REPORT_CELL_SIZE + CELL_SIZE + BACKGROUND_COLOUR + DA1, options)) ?? ''
   return { sixel: sixelIn(read), cell: cellIn(read), background: backgroundIn(read) }

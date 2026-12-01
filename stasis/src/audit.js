@@ -8,25 +8,22 @@ import { parseFile, parseFileWithKind } from './parse.js'
 import { logos } from './sixel.js'
 import { collectWhy, invertReason, packageRecords } from './why.js'
 
-// Where advisories() asks for each ecosystem's advisories (OSV has a GitHub repo's as a GitHub Action's).
+// OSV has a GitHub repo's advisories as a GitHub Action's.
 const SOURCES = { npm: ['npm'], cargo: ['OSV'], composer: ['OSV', 'Packagist'], soldeer: ['Soldeer', 'GitHub'], github: ['OSV', 'GitHub'] }
 
-// Asked nowhere: by its name, a registry's advisories would be another package's, and the name of a private git
-// dependency, or of the project's own package installed from its directory, must not reach a public database at all.
+// Asked nowhere: a registry's would be another package's, and a private name must not reach a public database.
 const UNREGISTERED = {
   'cargo-git': 'a crate vendored from a git repository, not crates.io',
   'cargo-unknown': 'a vendored crate with no .cargo-checksum.json, which may be a git checkout, not crates.io\'s',
   [NPM_DIRECTORY]: 'an npm package installed from a directory, not the registry',
 }
 
-// A GitHub repo's `.gitmodules` branch `.` (git's for the superproject's own, which the bundle doesn't
-// know) is audited as 0.0.0, the version stasis gives a repo with none; every advisory range covers both.
+// `.gitmodules` branch `.` (the superproject's own) as 0.0.0, stasis's for a repo with none: ranges cover both.
 const versionOf = (ecosystem, version) => (ecosystem === 'github' && version === '.' ? '0.0.0' : version)
 
-// `name@version` for npm, as collectWhy keys its chains; the others' prefixed, as their names may be npm's too.
+// Unprefixed for npm, as collectWhy keys its chains; the others prefixed, as their names may be npm's too.
 const keyOf = ({ ecosystem, name }, version) => `${ecosystem === 'npm' ? '' : `${ecosystem}:`}${name}@${version}`
 
-// A versionless copy a dependency ships is one package per host.
 const packageKey = (pkg, host) => (pkg.version === undefined ? `${pkg.ecosystem}:${pkg.name} in ${host}` : keyOf(pkg, pkg.version))
 
 // A usage error: its message alone, never a stack.
@@ -34,10 +31,8 @@ export class AuditError extends Error {
   name = 'AuditError'
 }
 
-// `dev-main`, `1.x-dev` (a `#ref` dropped), which no advisory database lists.
 const isComposerDev = (version) => /^dev-|-dev$/iu.test(version.replace(/#.*$/su, ''))
 
-// Why `pkg` cannot be audited, or undefined.
 function unaudited({ ecosystem, version, vendoredIn }) {
   if (version === undefined) return `a copy vendored in ${vendoredIn.join(', ')} whose package.json gives no version, so no advisory can be matched to it`
   if (Object.hasOwn(UNREGISTERED, ecosystem)) return UNREGISTERED[ecosystem]
@@ -46,8 +41,7 @@ function unaudited({ ecosystem, version, vendoredIn }) {
   return undefined
 }
 
-// The GitHub repositories `artifact` stamps private, in lowercase, as GitHub takes a name in any case: its own `repo`'s
-// and every dependency record's, whether or not the record carries code or a version, a GitHub repo record's name too.
+// Lowercase, as GitHub takes a name in any case. Every record counts, whether or not it carries code or a version.
 function stampedRepos(artifact) {
   const stamped = new Set()
   if (artifact.repo?.private === true && artifact.repo.github !== undefined) stamped.add(artifact.repo.github.toLowerCase())
@@ -59,7 +53,6 @@ function stampedRepos(artifact) {
   return stamped
 }
 
-// `file`'s packages (collectPackagesFromFile) and the repositories it stamps private (stampedRepos), from one parse.
 function packagesOf(file) {
   const { kind, artifact } = parseFileWithKind(file)
   const stamped = stampedRepos(artifact)
@@ -73,14 +66,9 @@ function packagesOf(file) {
   return { packages, stamped }
 }
 
-// The dependencies whose real code `file` carries, `{ ecosystem, name, version, github }` (the repository recorded,
-// else a bundled package.json's), or for a copy a dependency ships `{ ecosystem, name, version, vendoredIn }`. A GitHub
-// repo `file` stamps private anywhere (stampedRepos) is `private: true`: its name, which OSV would be asked about as a
-// GitHub Action's, goes to its repository alone. Another ecosystem's repository reaches no database but GitHub.
 export const collectPackagesFromFile = (file) => packagesOf(file).packages
 
-// Each dependency of `modules` the audit may count, with its `evidence` files: first-party code never reaches a public
-// registry, and one with no evidence of its real code is not audited.
+// First-party code never reaches a public registry.
 function* auditedRecords(modules) {
   for (const [dir, { name, version, ecosystem: tagged, repo, files, vendoredIn }] of packageRecords(modules)) {
     const ecosystem = dependencyEcosystem(dir, tagged)
@@ -96,7 +84,7 @@ function* auditedRecords(modules) {
   }
 }
 
-// Past a byte order mark, as Node reads one, which a bundle keeps in the text.
+// Node reads package.json past a byte order mark, which a bundle keeps in the text.
 function manifestRepo(text) {
   if (typeof text !== 'string') return undefined
   try {
@@ -109,13 +97,10 @@ function manifestRepo(text) {
 const byNumbers = new Intl.Collator('en', { numeric: true }).compare
 const byVersion = (a, b) => (valid(a) && valid(b) ? compareVersions(a, b) : byNumbers(a, b))
 
-// Each package once, with the GitHub repository recorded for its name (none where two are), which advisories() asks
-// rather than look one up; a vendored one with `vendoredIn`, its hosts, and `vendoredOnly`, whether that's all of it.
-// A GitHub repo any of the files stamps private (stampedRepos) is `private: true` everywhere.
 export function collectPackages(files) {
-  const byKey = new Map() // packageKey -> { pkg, hosts, only }
-  const repos = new Map() // `ecosystem:name` -> the one repository recorded for it, or null
-  const stamped = new Set() // stampedRepos of every file
+  const byKey = new Map()
+  const repos = new Map()
+  const stamped = new Set()
   for (const file of files) {
     const { packages, stamped: ofFile } = packagesOf(file)
     for (const repo of ofFile) stamped.add(repo)
@@ -140,10 +125,7 @@ export function collectPackages(files) {
     .toSorted((a, b) => a.ecosystem.localeCompare(b.ecosystem) || a.name.localeCompare(b.name) || byVersion(a.version, b.version))
 }
 
-// `byPkg`, each audited package (packageKey) -> the bundle consumers that recorded an evidence file of it: webpack
-// shipping only ws's noop browser.js stub is no reason for ws. `consumers`, what --reason may name, holds one that
-// recorded first-party code alone too. Each is by its `name`: `bundle:metro` is `metro` where none records `metro`,
-// so it can't be taken for one.
+// By evidence files alone: webpack shipping only ws's noop browser.js stub is no reason for ws.
 export function reasonIndex(files) {
   const artifacts = files.map((file) => parseFile(file))
   const recorders = new Set(artifacts.flatMap(({ reason }) => Object.keys(reason ?? {}).filter((consumer) => Array.isArray(reason[consumer]))))
@@ -167,16 +149,14 @@ export function reasonIndex(files) {
   return { byPkg, consumers: new Set([...recorders].map(name)), name }
 }
 
-// A package that is malware is worse than any vulnerability in one.
 const SEVERITY_ORDER = { malware: 0, critical: 1, high: 2, moderate: 3, low: 4, info: 5, none: 6 }
 
-// Bundler plugins first, ties alphabetically.
+// Bundler plugins (unlisted) first.
 const CONSUMER_RANK = { run: 1, add: 2, extra: 3 }
 const consumerRank = (c) => CONSUMER_RANK[c] ?? 0
 const byConsumerOrder = (a, b) => consumerRank(a) - consumerRank(b) || a.localeCompare(b)
 
-// The `, `-joined consumers, or under --why the `consumer: a -> b -> c` lines by consumer. collectWhy follows npm's
-// import graph alone (filtering by `reasonFilter` itself), so another ecosystem's advisory keeps its consumers.
+// collectWhy follows npm's import graph alone (filtering by `reasonFilter` itself): other ecosystems keep consumers.
 function reasonCell(adv, reasonsByPkg, whyByPkg, reasonFilter) {
   const chains = whyByPkg !== null && adv.ecosystem === 'npm'
   const source = chains ? whyByPkg : reasonsByPkg
@@ -198,12 +178,10 @@ function installedCell(adv, version, vendoredByKey) {
 const severityRank = (row) => SEVERITY_ORDER[row.severity] ?? 99
 const byText = (a, b) => (a === b ? 0 : a < b ? -1 : 1)
 
-// `found` is advisories()' answer: one row per advisory range, its `versions` the audited ones it covers.
 export function flattenAdvisories(found, reasonsByPkg = new Map(), whyByPkg = null, reasonFilter = null, vendoredByKey = new Map()) {
   const rows = []
   for (const adv of found) {
     const reason = reasonCell(adv, reasonsByPkg, whyByPkg, reasonFilter)
-    // Under --reason, an empty cell is an advisory unrelated to that consumer.
     if (reasonFilter && reason === '') continue
     rows.push({
       ecosystem: adv.ecosystem,
@@ -220,12 +198,8 @@ export function flattenAdvisories(found, reasonsByPkg = new Map(), whyByPkg = nu
   return rows.toSorted((a, b) => severityRank(a) - severityRank(b) || byText(a.package, b.package) || byText(a.ecosystem, b.ecosystem) || (a.title < b.title ? -1 : 1))
 }
 
-// The advisories of `files`' packages (paths, or artifacts in memory); `reason` audits only what that consumer
-// recorded. `npmMalware`: npm's malware advisories of every npm dependency, whatever `reason`, and `lockfile`'s too.
 export async function audit(files, { why = false, whyDeep = false, whyFull = false, reason = null, repoAdvisories = false, github, osv = false, lockfile = null } = {}) {
-  // Each parsed once, for collectPackages, the reasons and why to read.
   files = files.map((file) => parseFile(file))
-  // --why-deep (keep every chain, see dropSuffixed) and --why-full (no `...` collapse) imply --why.
   why = why || whyDeep || whyFull
   const { byPkg: reasons, consumers, name: consumerName } = reasonIndex(files)
   if (reason) {
@@ -241,12 +215,12 @@ export async function audit(files, { why = false, whyDeep = false, whyFull = fal
   const packages = reason ? all.filter((pkg) => reasons.get(packageKey(pkg, pkg.vendoredIn?.[0]))?.has(reason)) : all
   const skipped = packages.map((pkg) => ({ ...pkg, because: unaudited(pkg) })).filter((pkg) => pkg.because !== undefined)
   const asked = packages.filter((pkg) => unaudited(pkg) === undefined)
-  // The npm packages --reason's consumer didn't record, and those `lockfile` locks alone, each once.
+  // Malware is looked for in every npm dependency, whatever `reason`, and in `lockfile`'s too.
   const keyOfPkg = (pkg) => keyOf(pkg, pkg.version)
   const own = new Set(packages)
   const byKey = new Map(all.filter((pkg) => !own.has(pkg) && pkg.ecosystem === 'npm' && unaudited(pkg) === undefined).map((pkg) => [keyOfPkg(pkg), pkg]))
   const askedKeys = new Set(asked.map(keyOfPkg))
-  const lockedOnly = new Map() // keyOf -> the names of the lockfiles alone locking it
+  const lockedOnly = new Map()
   for (const one of lockfile === null ? [] : [lockfile].flat()) {
     const named = one.name ?? one.path.split(/[/\\]/u).at(-1)
     for (const { name, version } of one.packages) {
@@ -261,7 +235,7 @@ export async function audit(files, { why = false, whyDeep = false, whyFull = fal
   if (asked.length === 0 && others.length === 0) {
     return { packages, skipped, advisories: [], rows: [], npmMalware: [], why, whyDeep, whyFull, reason }
   }
-  // A private GitHub repo is `internal` to advisories(): asked of its repository alone, its name sent to OSV never.
+  // `internal` to advisories(): asked of its repository alone, its name never sent to OSV.
   const query = (list) => list.map(({ version, vendoredIn: _in, vendoredOnly: _only, private: isPrivate, ...pkg }) => ({ ...pkg, versions: [version], ...(isPrivate && { internal: true }) }))
   let result, elsewhere
   try {
@@ -277,7 +251,7 @@ export async function audit(files, { why = false, whyDeep = false, whyFull = fal
     throw new Error(`${[...sources].join('/')} advisories request failed: ${cause.message}`, { cause })
   }
   const vendoredOf = (list) => new Map(list.filter((pkg) => pkg.vendoredIn !== undefined).map((pkg) => [keyOfPkg(pkg), pkg]))
-  // The registry's, not OSV's records, by their consumers, or the names of the lockfiles alone locking them.
+  // The registry's records, not OSV's.
   const malware = [...result, ...elsewhere].filter((adv) => adv.malware && adv.source === 'registry')
   const npmMalware = malware.length === 0 ? [] : flattenAdvisories(malware, new Map([...reasons, ...lockedOnly]), null, null, vendoredOf([...asked, ...others]))
   // --why's chains REPLACE the consumers of npm's advisories.
@@ -296,7 +270,6 @@ const severityOf = (row) => row.severity || 'unrated'
 
 const WRAPPED = ['title', 'reason', 'vulnerable', 'installed']
 
-// `5 alerts (1 critical, 2 high, 1 low, 1 unrated)`, in the rows' own order, so the parts add up.
 function alertStats(rows, paint) {
   const count = `${rows.length} alert${rows.length === 1 ? '' : 's'}`
   if (rows.length === 0) return paint(['bold', 'green'], count)
@@ -304,25 +277,20 @@ function alertStats(rows, paint) {
   return `${paint('bold', count)} (${[...bySeverity].map(([severity, list]) => paint(SEVERITY_TONES[severity], badge(paint, severity, `${list.length} ${severity}`))).join(', ')})`
 }
 
-// Malware's colour a space wider on either side, where `paint` colours.
 const badge = (paint, severity, text = severity) => (severity === 'malware' && paint.colors ? ` ${text} ` : text)
 
-// Packagist's, standing for an advisory only where OSV has no record of it, has no icon.
+// Packagist's, standing for an advisory only where OSV has none, has no icon.
 const SOURCE_LOGOS = { registry: 'npm', repository: 'github', osv: 'osv' }
-// Where the terminal draws no images, each source's emoji instead (keyed as sixel.js logos()'s are): npm's
-// registry its packages, a GitHub repository's the Octocat its logo is, OSV a database of every ecosystem's.
+// Keyed as sixel.js logos()'s are.
 export const EMOJI = { npm: '📦', github: '🐙', osv: '🌐' }
-// As sixel.js logos() picks icons no wider than two of the terminal's cells, and as wide as an emoji is.
+// As wide as sixel.js logos() picks icons, and as an emoji is.
 const ICON_CELLS = 2
-// A sixel icon, drawn with the cursor saved and put back, as a terminal may leave it below the image, then
-// moved past the cells it covers, as text written over them would erase it. An emoji is text, covering them.
+// The cursor saved and put back, as a terminal may leave it below the image, then moved past the icon's cells, as text
+// written over them would erase it.
 const drawIcon = (icon) => (icon.startsWith('\x1bP') ? `\x1b7${icon}\x1b8\x1b[${ICON_CELLS}C` : icon)
-// Written before a line with an icon: two lines below it, then back up. A terminal moving the cursor
-// below the image then never scrolls, which would put the cursor back a line off.
+// So a terminal moving the cursor below an image never scrolls, which would put the cursor back a line off.
 const ROOM_BELOW = '\n\n\x1b[2A'
 
-// The advisories as a table on `out`, fitted to `width`; on `err`, `notes` before it, then the packages not audited
-// and the summary. With `icons` (sixel.js logos()'s, true for its 16-pixel ones, or EMOJI), each id has its source's.
 export function printAuditReport({ packages, skipped = [], rows, npmMalware = [], why = false, reason = null }, { out = process.stdout, err = process.stderr, colors, width = out.isTTY ? out.columns : undefined, icons: given = false, notes = [] } = {}) {
   const icons = given === true ? logos() : given || null
   const paintOut = painter(out, colors)
@@ -335,11 +303,9 @@ export function printAuditReport({ packages, skipped = [], rows, npmMalware = []
     return
   }
   if (rows.length > 0) {
-    // The ecosystem column only where one is not npm's.
     const columns = ['severity', ...(rows.some((r) => r.ecosystem !== 'npm') ? ['ecosystem'] : []), 'package', 'installed', 'vulnerable', 'title', 'id']
-    // Not under --reason without --why, where every cell is that consumer.
+    // Under --reason without --why, every cell would be that consumer.
     if (rows.some((r) => r.reason) && !(reason && !why)) columns.splice(columns.indexOf('installed') + 1, 0, 'reason')
-    // A chain's arrows and `...` dimmed, so the packages in it stand out. An id's blank cells its icon.
     const iconOf = (row) => icons?.[SOURCE_LOGOS[row.source]]
     const paint = (text, column, row) => {
       if (column === 'id' && iconOf(row)) return drawIcon(iconOf(row)) + text.slice(ICON_CELLS)
@@ -374,7 +340,6 @@ function printMalware(rows, err, paint) {
   err.write(`\n${paint(SEVERITY_TONES.malware, badge(paint, 'malware'))} in ${packages} dependenc${packages === 1 ? 'y' : 'ies'}:\n${lines}\n`)
 }
 
-// Rows of cells two spaces apart, indented two, all but a row's last padded to the widest of its column.
 function aligned(rows) {
   const widths = []
   for (const cells of rows) for (const [i, cell] of cells.entries()) widths[i] = Math.max(widths[i] ?? 0, cell.length)

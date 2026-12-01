@@ -13,9 +13,7 @@ import { bundleFileBytes, bundleFormat, summarize, unpackedSummary, writeFile, w
 const NAME_MAX = 255
 const portable = (s) => s.replaceAll(/[^\w.-]/gu, '_')
 
-// `owner-name[.<directory, its / made ->].<commit's first 7>.stasis.code.br`, or `.stasis.tgz` or `.stasis.lock.json` for
-// `suffix` TGZ_FILE or LOCK_FILE. A directory too long for NAME_MAX keeps what fits of its start, then `_` and its sha256's
-// first 8 (a valid `github` leaves it 91 at least, 89 of a lockfile).
+// A valid `github` leaves a directory `room` for 91 at least, 89 for a lockfile.
 export function githubBundleFile({ github, directory, commit }, suffix = BUNDLE_FILE) {
   const repo = portable(github.replace('/', '-'))
   const tail = `.${portable(commit.slice(0, 7))}.${suffix}`
@@ -26,11 +24,7 @@ export function githubBundleFile({ github, directory, commit }, suffix = BUNDLE_
   return `${repo}.${dir}${tail}`
 }
 
-// Run `stasis github-bundle`. Of `env`, only GITHUB_TOKEN and EXODUS_STASIS_LOCK are read.
-// The local lockfile is `lockfile`, else the one named as the bundle would be, `.stasis.lock.json` for
-// `.stasis.code.br`. One there holds the build, by EXODUS_STASIS_LOCK's mode, frozen without it: it must attest the
-// build, and the repo it records the build's, and is left as it is. One not there is written, where `lockfile` or
-// `lockfileOnly` asks for it, recording the repo as the bundle does.
+// Run `stasis github-bundle` (doc/github-bundle.md). Of `env`, only GITHUB_TOKEN and EXODUS_STASIS_LOCK are read.
 export async function githubBundleCommand({ cwd = process.cwd(), env = process.env, home, output, format: asked, lockfile, lockfileOnly = false, brotliQuality, client, ...options } = {}) {
   // The flags', before the build; then the repo's stasis.config.json's too, as `stasis bundle` takes its root's.
   bundleFormat('githubBundleCommand: ', { lockfileOnly, lockfile, output, brotliQuality, format: asked })
@@ -50,8 +44,7 @@ export async function githubBundleCommand({ cwd = process.cwd(), env = process.e
   const lockTarget = lockfile ?? named(LOCK_FILE)
   const lockAbs = resolve(cwd, lockTarget)
   const label = relative(resolve(cwd), lockAbs)
-  // Before anything is written: the build, and the lockfile it writes, take what the one there alone attests. Of
-  // a build of none (a Solidity one), it holds nothing.
+  // Before anything is written: the build, and the lockfile it writes, take what the one there alone attests.
   const present = existsSync(lockAbs)
   const held = present && heldToLockfile(() => built.lockfile, lockAbs, label, mode, { bundle, accounts: built.accounts, repo: bundle.repo }) !== undefined
   const writes = locks && !(present && mode === 'frozen')

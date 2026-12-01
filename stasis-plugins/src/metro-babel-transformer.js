@@ -4,15 +4,11 @@ import { createRequire } from 'node:module'
 
 import { upsert } from '@exodus/stasis-core/util'
 
-// Stands in for the project's Babel transformer under ./metro-transformer.js, to keep each import as WRITTEN: Metro
-// names a dependency by the specifier Babel leaves, so a rewrite (babel-plugin-module-resolver's) would leave it only
-// that. An added plugin records each specifier in its `pre` (Babel runs every `pre` before any visitor) and reads it
-// again once Babel is done; one a plugin consumed, with nothing left naming its module, is kept apart.
+// Wraps the project's Babel transformer to keep each import as WRITTEN: Metro names a dependency by the specifier
+// Babel leaves, so a rewrite (babel-plugin-module-resolver's) would lose it. Babel runs every `pre` before any visitor.
 
 const require = createRequire(import.meta.url)
 
-// Per worker transform: `babelTransformerPath` the project's, `asWritten` each specifier Babel left -> the ones
-// written, and `consumed` each one a plugin consumed, as Babel last left it.
 export const transformContext = new AsyncLocalStorage()
 
 // The nodes Metro's collectDependencies takes a specifier from.
@@ -29,7 +25,7 @@ function isDependency(node) {
     callee.property.type === 'Identifier' && REQUIRE_MEMBERS.has(callee.property.name)
 }
 
-// A literal, a template with no substitutions, or a `+` of such, which collectDependencies evaluates as a literal.
+// collectDependencies evaluates a `+` of literals as a literal.
 function constantString(node) {
   if (node?.type === 'StringLiteral') return node.value
   if (node?.type === 'TemplateLiteral' && node.expressions.length === 0) return node.quasis[0].value.cooked ?? undefined
@@ -44,8 +40,7 @@ const specifierOf = (node) => constantString(node.type === 'CallExpression' ? no
 
 const TYPE_KINDS = new Set(['type', 'typeof'])
 
-// A declaration of types alone, which Babel may erase: Flow's or TypeScript's `import type`, `export type ... from`,
-// or one whose every specifier is a type (which TypeScript's `onlyRemoveTypeImports` keeps as `import {} from`).
+// Babel may erase it, but TypeScript's `onlyRemoveTypeImports` keeps one of type specifiers as `import {} from`.
 function typesOnly(node) {
   if (TYPE_KINDS.has(node.importKind ?? node.exportKind)) return true
   const specifiers = node.specifiers ?? []
@@ -78,8 +73,7 @@ function asWrittenPlugin({ types: t }) {
         if (written !== undefined) slots.push({ node, written, types: node.type !== 'CallExpression' && typesOnly(node) })
         else if (node.type === 'CallExpression' && node.arguments.length > 0) evaluate = true
       })
-      // Metro also takes an argument Babel evaluates to a string with confidence (`const name = './x'; require(name)`),
-      // which only a path, with its scope, can evaluate.
+      // Metro also takes an argument Babel confidently evaluates to a string (`const name = './x'; require(name)`).
       if (!evaluate) return
       file.path.traverse({
         CallExpression(path) {
@@ -107,9 +101,8 @@ export function transform(args) {
   const slots = []
   const kept = new Set()
   Object.assign(context, { slots, kept })
-  // Each specifier as Babel left it in the node that held it as written, but an erased types-only declaration's. A
-  // node a plugin replaced (lowered to a require, or split in two) names the same module, its specifier as rewritten
-  // before; one gone from the output with no node there naming its module was consumed.
+  // A node a plugin replaced (lowered to a require, or split in two) names the same module; one gone from the output
+  // with no node there naming its module was consumed.
   const collect = (result) => {
     const left = result?.ast && context.types ? dependenciesLeft(context.types, result.ast) : null
     for (const { node, written, types } of slots) {
@@ -124,7 +117,6 @@ export function transform(args) {
     }
     return result
   }
-  // Sync or async, as the project's transformer is.
   const result = require(context.babelTransformerPath).transform({ ...args, plugins: [...(args.plugins ?? []), asWrittenPlugin] })
   return typeof result?.then === 'function' ? result.then(collect) : collect(result)
 }

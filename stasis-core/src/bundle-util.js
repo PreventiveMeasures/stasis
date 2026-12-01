@@ -10,7 +10,6 @@ import { assertRealPathWithinBase, hasNodeModulesSegment, memoized, relativeEsca
 const utf8 = new TextDecoder()
 export const packageJSONText = (bytes) => utf8.decode(bytes)
 
-// `kept(path, read)` caches by the package.json's path (a scan reads the same one for each file under it).
 export function packageType(file, host = diskHost, kept = (path, read) => read()) {
   const pkg = host.findPackageJSON(file)
   if (!pkg) return null
@@ -28,7 +27,6 @@ const VENDOR_DIRS = {
 
 export const manifestIdentity = (pkg) => ({ name: pkg.name, ...(isPackageString(pkg.version) ? { version: pkg.version } : {}) })
 
-// Undefined outside `hostName`'s vendor dirs; `below`: whether any package.json under the one `rel` is in covers it.
 export function vendoredPackageOf(rel, hostName, read) {
   const vendorDir = VENDOR_DIRS[hostName]?.find((dir) => rel.startsWith(`${dir}/`))
   if (vendorDir === undefined) return undefined
@@ -51,8 +49,6 @@ const INCONSISTENT_PACKAGE_JSON_EXCEPTIONS = [
 
 export const inNamespaceOf = (name, hostName) => typeof name === 'string' && name.startsWith(`${hostName}/`)
 
-// Whether `pkg`, the package.json at `file` nested in `host`'s package, is the package's: one naming no other package
-// or version. Any other may be a copy of one npm has.
 export function isPackagesManifest(file, pkg, host) {
   if (INCONSISTENT_PACKAGE_JSON_EXCEPTIONS.some((suffix) => file === suffix || file.endsWith(`/${suffix}`))) return true
   if (pkg.name !== undefined && pkg.name !== host.name && !inNamespaceOf(pkg.name, host.name)) return false
@@ -83,11 +79,9 @@ function packageMetadata(pkgDir, pkg, inNodeModules, more) {
 }
 
 // In node_modules a bucket's package.json needs name and version; outside, a name alone, as State#locateModule.
-// A malformed one is walked past, or with `strict` throws (its files would otherwise land in the parent's).
 function findPackageMetadata(fileRelPath, read) {
   const file = toPosix(fileRelPath)
   const nm = splitNodeModulesPath(file)
-  // The package a file in node_modules is in, which holds what is below it only with a name and version.
   const hostPkg = nm === null ? undefined : read(`${nm.dir}/package.json`)
   const holds = hostPkg?.name && hostPkg.version
   // A file in a vendored package is its host's, as State#locateModule has it.
@@ -96,10 +90,8 @@ function findPackageMetadata(fileRelPath, read) {
     const { dir: sub, ...identity } = vendor.vendored ?? {}
     return packageMetadata(nm.dir, hostPkg, true, vendor.vendored && { vendored: { [sub]: identity } })
   }
-  // Only below a package with a name and version, where the walk past it stops.
   const isHostsNested = (sub, pkg) => sub !== undefined && holds && (pkg.private === true || isPackagesManifest(`${nm.dir}/${sub}/package.json`, pkg, hostPkg))
-  // A file in a subpackage is its host's too: the nearest package.json with a name is walked past, as is a nested one
-  // that is the package's, or `private` (npm publishes none), as State#locateModule has it.
+  // As State#locateModule: past a subpackage, a nested one of the package's, or a `private` one (npm publishes none).
   let subpackages
   let nearest = true
   for (let dir = posix.dirname(file); ; dir = posix.dirname(dir)) {
@@ -109,7 +101,7 @@ function findPackageMetadata(fileRelPath, read) {
     if (isSubpackage(pkg?.name, hostPkg?.name, sub)) {
       if (nearest) subpackages = { [sub]: manifestIdentity(pkg) }
     } else if (pkg?.name && (pkg.version || !inNodeModules) && !isHostsNested(sub, pkg)) {
-      const own = dir === nm?.dir ? subpackages : undefined // the subpackage's package, not one above it
+      const own = dir === nm?.dir ? subpackages : undefined
       return packageMetadata(dir, pkg, inNodeModules, own && { subpackages: own })
     }
     if (pkg?.name) nearest = false
@@ -117,7 +109,7 @@ function findPackageMetadata(fileRelPath, read) {
   }
 }
 
-// Once per directory, the only thing findPackageMetadata's answer depends on; each package.json read once for all.
+// Keyed by directory, the only thing findPackageMetadata's answer depends on.
 export function packageLookup(baseDir, options) {
   const read = memoized((rel) => readPackageJson(baseDir, rel, options))
   return memoized((path) => findPackageMetadata(path, read), (path) => posix.dirname(path))
@@ -125,7 +117,6 @@ export function packageLookup(baseDir, options) {
 
 export const NO_ENTRY = new Set(['ENOENT', 'ENOTDIR'])
 
-// A link is not followed, a broken one counted too (`host.readlink` throws when nothing is there).
 export function lexists(p, host) {
   try {
     host.readlink(p)
@@ -136,8 +127,7 @@ export function lexists(p, host) {
   }
 }
 
-// host.stat answers null for any failure, as Node's module lookup does; this, only when nothing is there. Something
-// there that can't be read (a link loop, an unsearchable directory, a too-long name) throws `fail(cause)`.
+// host.stat answers null for any failure, as Node's module lookup does; this, only when nothing is there.
 function statOrFail(host, file, fail) {
   const stat = host.stat(file)
   if (stat !== null) return stat
@@ -167,8 +157,7 @@ export function readRegularFileOrNull(file, label, host = diskHost) {
   return host.readFile(file)
 }
 
-// Parsed past a BOM, as npm and Node; null when there's none or it can't be read, isn't a regular file or doesn't
-// parse -- unless `strict`: then only nothing there is null. `check(rel)` sees the path before it is read.
+// Past a BOM, as npm and Node. null on any failure, unless `strict`: then only when nothing is there.
 export function readPackageJson(baseDir, rel, { strict = false, check, host = diskHost } = {}) {
   const file = join(baseDir, rel)
   const stat = strict ? statStrict(host, file, rel) : host.stat(file)
@@ -198,7 +187,6 @@ export function normalizeEntries(entries, cwd) {
   })
 }
 
-// One that can't be read or isn't UTF-8 aborts, never silently skipped.
 export function readModuleManifest({ baseDir, realBase, rel, host = diskHost } = {}) {
   const absolute = join(baseDir, rel)
   if (statStrict(host, absolute, rel) === null) return null
@@ -217,8 +205,7 @@ export function readJson(file, host = diskHost) {
   }
 }
 
-// Userinfo holds only what RFC 3986 allows: a `?` or `\` ending the authority early isn't GitHub's
-// (`https://evil.example?@github.com/a/b`). scp-like `git@github.com:o/n` is taken behind `ssh://` too.
+// Userinfo holds only what RFC 3986 allows: `https://evil.example?@github.com/a/b` isn't GitHub's.
 export function parseGithubRepository(url) {
   if (typeof url !== 'string') return null
   const match = /^(?:github:|(?:git\+)?(?:(?:https?|ssh|git):\/\/(?:[\w.~%!$&'()*+,;=:-]*@)?(?:www\.)?github\.com(?::\d+)?\/|ssh:\/\/(?:[\w.~%!$&'()*+,;=-]*@)?(?:www\.)?github\.com:|(?:[^@/:]+@)?(?:www\.)?github\.com:))?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/iu.exec(url.trim().replace(/#.*$/su, ''))
@@ -226,7 +213,6 @@ export function parseGithubRepository(url) {
   return github && isValidRepoField('github', github) ? github : null
 }
 
-// A literal match of git's own `.git/config` layout, no parsing.
 const GIT_ORIGIN_URL = '[remote "origin"]\n\turl = '
 export function gitOriginUrl(text) {
   const at = text?.indexOf(GIT_ORIGIN_URL) ?? -1
@@ -293,8 +279,7 @@ function declaredRepo(json, rel) {
   const github = parseGithubRepository(repositoryUrl(json))
   if (!github) return undefined
   const declared = typeof json.repository.directory === 'string'
-  // Often unset; a GitHub tree `homepage` places a package below the root, never at it (`/tree/main/.` declares nothing).
-  // Its `\` is a separator: Windows users write it so, and it is metadata, not a name on disk.
+  // A GitHub tree `homepage` places a package below the root, never at it; Windows users write `\` as a separator.
   const path = (declared ? json.repository.directory : githubHomepageDirectory(json.homepage, github))?.replaceAll('\\', '/')
   const parts = path?.split('/')
   // No directory where none is declared (unknown, not the root) or it has a `..` part (`a/..` is no claim on the root).

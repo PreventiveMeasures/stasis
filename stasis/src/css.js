@@ -1,11 +1,9 @@
 import { withoutBom } from '@exodus/stasis-core/util'
 import { createFieldResolver } from './resolve-fields.js'
 
-// A stylesheet's imports, as webpack's css-loader (Next.js's) takes them: its `@import`s, each `url()` and string of
-// an `image-set()`, and a CSS module's `composes: … from` and `@value … from`, read off CSS's own tokens (CSS
-// Syntax Level 3), so a comment, a string or an escape hides or spells one as it does for the loader.
+// A stylesheet's imports as css-loader (Next.js's) takes them, read off CSS Syntax Level 3 tokens, so a comment, a
+// string or an escape hides or spells one as it does for the loader.
 
-// By char code, as a tokenizer reads a whole node_modules stylesheet: a letter, `_` or any non-ASCII; a digit or `-`.
 const code = (c) => c?.charCodeAt(0) ?? -1
 const isLetter = (n) => (n >= 0x41 && n <= 0x5A) || (n >= 0x61 && n <= 0x7A)
 const isDigit = (n) => n >= 0x30 && n <= 0x39
@@ -28,7 +26,6 @@ const startsName = (src, i) => isNameStart(src[i]) || startsEscape(src, i) ||
 const KINDS = { import: 'css-import', url: 'css-url', from: 'css-composes' }
 export const CSS_KINDS = new Set(Object.values(KINDS))
 
-// The text an escape at `src[i]` (its backslash) spells, and the index past it.
 function escapeAt(src, i) {
   let j = i + 1
   if (!isHex(src[j])) return [src[j] ?? '�', j + 1]
@@ -40,7 +37,6 @@ function escapeAt(src, i) {
   return [point === 0 || point > 0x10FFFF || (point >= 0xD800 && point <= 0xDFFF) ? '�' : String.fromCodePoint(point), j]
 }
 
-// Past the whitespace and comments at `i`.
 function skipSpace(src, i) {
   while (i < src.length) {
     if (isSpace(src[i])) i++
@@ -65,7 +61,7 @@ function readName(src, i) {
   return [name, i]
 }
 
-// A string's text and the index past it; a newline ends a bad one, as the tokenizer ends it.
+// A newline ends a bad string, as the tokenizer ends it.
 function readString(src, i) {
   const quote = src[i++]
   let text = ''
@@ -85,14 +81,12 @@ function readString(src, i) {
   return [text, i + 1]
 }
 
-// Past the `)` closing what is at `i`.
 const pastClose = (src, i) => {
   const close = src.indexOf(')', i)
   return close === -1 ? src.length : close + 1
 }
 
-// A `url(`'s URL, up to its `)`: a string's, what follows it skipped; else the unquoted token, which past whitespace
-// anything but the `)`, and a quote or `(` in it, make a bad url, which spells none (null).
+// Unquoted, anything but the `)` past whitespace, or a quote or `(` in it, makes a bad url, which spells none (null).
 function readUrl(src, i) {
   let url = ''
   i = skipSpace(src, i)
@@ -117,8 +111,6 @@ function readUrl(src, i) {
   return [url, i + 1]
 }
 
-// The token at `i`, [type, value, end]: a `string`, an `at`-keyword, an `ident`, a `function` or a `url` (a name's
-// value lowercased), else a `delim`, one character.
 function tokenAt(src, i) {
   const c = src[i]
   if (c === '"' || c === "'") {
@@ -141,19 +133,15 @@ function tokenAt(src, i) {
 
 const IMAGE_SETS = new Set(['image-set', '-webkit-image-set'])
 
-// The specifiers `source` imports, in its order: [{ kind, spec }], `kind` one of CSS_KINDS.
 export function cssSpecifiers(source) {
   const src = withoutBom(source)
   const specs = []
-  // The open functions' names (`image-set`, whose strings are URLs too), innermost last.
   const functions = []
   // An `@import`'s first token is its specifier; a `composes:` declaration's or an `@value` rule's `from` names one.
   let importing = false
   let fromRule = false
-  // In an at-rule's prelude, up to its block or `;`: a url() there (`@supports (background: url(x.png))`) loads
-  // nothing, as css-loader takes an asset's URL from a declaration alone.
+  // A url() in an at-rule's prelude loads nothing: css-loader takes an asset's URL from a declaration alone.
   let prelude = false
-  // Whether the last token is a `{` or a `;`, which a declaration's name follows; the last name read.
   let declares = false
   let lastName = null
   let i = skipSpace(src, 0)
@@ -191,13 +179,11 @@ export function cssSpecifiers(source) {
   return specs
 }
 
-// Not a file the stylesheet's loader resolves (Next's cssFileResolve, css-loader's isURLRequestable): none, a
-// fragment (`#id`), a URL with a scheme (`data:`, `https:`) or none of its own (`//cdn`), and a path from the site's
-// root (`/images/x.png`), which Next serves from `public`.
+// As Next's cssFileResolve and css-loader's isURLRequestable: not a fragment, a URL with a scheme or none of its own
+// (`//cdn`), nor a path from the site's root, which Next serves from `public`.
 const isRequestable = (spec) => spec !== '' && !spec.startsWith('#') && !spec.startsWith('/') && !/^[A-Za-z][\d+.A-Za-z-]*:/u.test(spec)
 
-// A URL's file: its query and fragment off (`font.woff2?v=1#iefix`), then its path decoded, a reserved character
-// too (`hash%23mark.svg` names `hash#mark.svg`); as it is where it doesn't decode.
+// Query and fragment off, then decoded, a reserved character too (`hash%23mark.svg` names `hash#mark.svg`).
 function requestOf(spec) {
   const bare = spec.replace(/[?#].*$/su, '')
   try {
@@ -207,9 +193,7 @@ function requestOf(spec) {
   }
 }
 
-// The requests a specifier stands for, in the order css-loader tries them: a `~` one a package's, a path as it is,
-// any other relative to the stylesheet first, then a package's (`@import 'tailwindcss'`). None for one it doesn't
-// resolve.
+// In css-loader's order: `~` a package, a path as is, any other relative to the stylesheet first, then a package.
 export function cssRequests(spec) {
   // Decoded, it is held to the same rule: `%2Fetc%2Fpasswd` is a path from the root too.
   const request = isRequestable(spec) ? requestOf(spec) : ''
@@ -219,9 +203,8 @@ export function cssRequests(spec) {
   return [`./${request}`, request]
 }
 
-// What css-loader's two resolvers resolve: an import (`@import`, `composes`, `@value`) by the `style` condition, the
+// As css-loader's two resolvers resolve: an import (`@import`, `composes`, `@value`) by the `style` condition, the
 // `css`, `style` and `main` fields and a `.css` extension; a url() by the `asset` condition and field, as written.
-// -> (parentFile, kind, spec) -> { url } of the first of cssRequests' that resolves, or null
 export function createCssResolver({ host }) {
   const imports = createFieldResolver({ conditions: ['style'], mainFields: ['css', 'style', 'main'], sourceExts: ['css'], host })
   const urls = createFieldResolver({ conditions: ['asset'], mainFields: ['asset'], sourceExts: [], host })

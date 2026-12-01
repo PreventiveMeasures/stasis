@@ -6,12 +6,10 @@ import { fileURLToPath } from 'node:url'
 
 import { Bundle } from '@exodus/stasis-core/bundle'
 import { PluginState, assertPersistableAttributes, fileURL, ownOrResolvedState } from './plugins.js'
-// Pre-patch snapshot, not `import { readFile }`: under --fs=async that builtin is patched, and
-// this plugin loads after, so a direct import would route rollup's reads through the capture hook.
+// Not `import { readFile }`: --fs=async patches that builtin before this plugin loads.
 import { inScope, realReadFile, servedByBundle } from '@exodus/stasis-core/state-util'
 import { isPathWithin } from '@exodus/stasis-core/util'
 
-// An on-disk file by its absolute path, not a sibling plugin's virtual module (\0-prefixed or relative) or no importer.
 const isDiskId = (id) => Boolean(id) && isAbsolute(id) && !id.startsWith('\0')
 
 // Rollup chains resolveId/load hooks first-non-null-wins, so this plugin goes FIRST in `plugins`: listed later, a
@@ -27,7 +25,7 @@ export class StasisRollup {
       'StasisRollup takes a single options argument')
     this.#stasis = new PluginState('StasisRollup', 'rollup', ownOrResolvedState('StasisRollup', options))
     const { state } = this.#stasis
-    if (!state) return // inert: rollup sees only `name`
+    if (!state) return
 
     // Rollup binds `this` to its PluginContext, so a hook gets it as `ctx` and the instance via the closure.
     const plugin = this
@@ -37,8 +35,7 @@ export class StasisRollup {
     this.resolveId = hook(this.#resolveId)
     this.load = hook(this.#load)
 
-    // A warm `cache:` object reuses modules and resolutions WITHOUT calling resolveId/load, so they'd go unattested
-    // at capture and unverified at load. Rollup still builds a fresh cache for this run.
+    // A warm `cache:` skips resolveId/load, leaving modules unattested at capture and unverified at load.
     this.options = (inputOptions) => {
       if (typeof inputOptions.cache !== 'object' || inputOptions.cache === null) return null
       console.warn(
@@ -64,8 +61,7 @@ export class StasisRollup {
     )
   }
 
-  // A '?'/'#'-suffixed variant of an on-disk path ('./icon.svg?url') feeds the file's bytes to the build under a key
-  // that can't be persisted, so skipping it would leave a build input unattested. A wholly virtual id is skippable.
+  // './icon.svg?url' feeds the file's bytes in under a key that can't be persisted, so skipping it isn't safe.
   #refuseSuffixedOnDisk(id) {
     const stripped = id.split(/[?#]/u, 1)[0]
     if (stripped !== id && existsSync(stripped)) {
@@ -75,19 +71,16 @@ export class StasisRollup {
     }
   }
 
-  // An on-disk id under the project root.
   #inRoot(id) {
     return isDiskId(id) && isPathWithin(this.#stasis.state.root, id)
   }
 
   async #resolveId(ctx, source, importer, opts) {
-    // Left to the user's external config. SECURITY: never consult getImport for a builtin, so a tampered bundle
-    // can't redirect `fs`.
+    // SECURITY: never consult getImport for a builtin, so a tampered bundle can't redirect `fs`.
     if (isBuiltin(source)) return null
     const { isEntry, attributes: attrs = {} } = opts
     const stasis = this.#stasis
 
-    // Load mode resolves through the bundle's import map: the file may not be on disk.
     if (stasis.state.config.loadBundle) {
       if (isEntry) {
         // Rollup defaults isEntry to !importer, so this covers bare sibling probes too: the load hook asserts entries
@@ -109,7 +102,6 @@ export class StasisRollup {
       return { id: path }
     }
 
-    // Capture: the remaining resolveId hooks and rollup's own algorithm, passed through with the edge recorded.
     const resolution = await ctx.resolve(source, importer, { ...opts, skipSelf: true })
     if (!resolution || resolution.external) return resolution
     const { id } = resolution
@@ -120,8 +112,7 @@ export class StasisRollup {
     }
     stasis.classify(id)
 
-    // Code and resource targets alike, but never for an entry, flagged from the graph in buildEnd (opts.isEntry is
-    // a sibling's probe too), nor an out-of-root importer, which load mode defers too.
+    // Entries are flagged from the graph in buildEnd: opts.isEntry is a sibling's probe too.
     if (!isEntry && this.#inRoot(importer)) {
       assertPersistableAttributes(attrs)
       if (!this.#inRoot(id)) {
@@ -137,12 +128,10 @@ export class StasisRollup {
   async #load(ctx, id) {
     const stasis = this.#stasis
     const { state } = stasis
-    // getFile verifies the hash and throws on a file the bundle doesn't carry: no disk fallback. Ids other plugins
-    // resolved land here too.
+    // getFile verifies the hash and throws on a file the bundle doesn't carry: no disk fallback.
     if (state.config.loadBundle) {
       if (!isDiskId(id) || !servedByBundle(state, id)) return null
       const url = fileURL(id)
-      // The graph's isEntry: a sibling's resolve() probe carries isEntry too but never loads.
       if (state.config.full && ctx.getModuleInfo(id)?.isEntry) state.assertEntry(url)
       const { source, format } = state.getFile(url)
       if (Bundle.isResourceFormat(format)) this.#refuseResourceLoad(id)
@@ -163,14 +152,12 @@ export class StasisRollup {
     if (!this.#inRoot(id)) {
       throw new Error(`StasisRollup: module is outside the project root and can't be attested: ${id}`)
     }
-    // Rollup loads an id once per build.
     if (stasis.claim(id)) stasis.addFile(id, source, kind)
     // A resource is the user's asset plugin's to load; code is served as recorded (transform hooks still run after).
     return kind === 'resource' ? null : source.toString('utf8')
   }
 
-  // Flags the graph's real entries (resolveId's opts.isEntry would take a sibling's bare probe for one), then writes
-  // a standalone or sidecar State on a clean build. buildEnd, not closeBundle, which only bundle.close() fires.
+  // buildEnd, not closeBundle, which only bundle.close() fires.
   async #buildEnd(ctx, error) {
     if (error) return
     const stasis = this.#stasis
@@ -179,7 +166,6 @@ export class StasisRollup {
       const info = ctx.getModuleInfo(id)
       return Boolean(info?.isEntry) && !info.isExternal
     })
-    // addFile re-verifies the bytes, and refuses a RESOURCE entry, as StasisEsbuild does.
     const sources = await Promise.all(entryIds.map((id) => realReadFile(id)))
     for (const [i, id] of entryIds.entries()) stasis.addFile(id, sources[i], stasis.classify(id), true)
     if (stasis.ownsWrite) stasis.state.write()

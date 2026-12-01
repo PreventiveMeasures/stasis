@@ -1,19 +1,16 @@
-// Incremental JSON parser over UTF-8 bytes, holding only the value being built and one token in flight: exactly
-// JSON.parse(Buffer.concat(chunks).toString('utf8')) for any chunking (json-stream.test.js checks it), no Node builtins.
-// Not mirrored: Node 24+'s JSON.parse can return a stale escaped key cached by an earlier call (a V8 bug).
+// Exactly JSON.parse(Buffer.concat(chunks).toString('utf8')) for any chunking (json-stream.test.js checks it), but for
+// Node 24+'s V8 bug of returning a stale escaped key cached by an earlier call. No Node builtins.
 
 const QUOTE = 0x22
 const BACKSLASH = 0x5c
 
-// What the next significant byte may be.
-const VALUE = 0 // any value: the top level, after ':' or after an array's ','
-const ARRAY_FIRST = 1 // after '[': a value or ']'
-const OBJECT_FIRST = 2 // after '{': a key or '}'
-const KEY = 3 // after an object's ',': a key
+const VALUE = 0
+const ARRAY_FIRST = 1
+const OBJECT_FIRST = 2
+const KEY = 3
 const COLON = 4
-const AFTER = 5 // after a member or element: ',' or the container's closer
-const DONE = 6 // the top-level value is complete: whitespace only
-// Inside a token that can straddle chunks.
+const AFTER = 5
+const DONE = 6
 const STRING = 7
 const NUMBER = 8
 const LITERAL = 9
@@ -22,11 +19,10 @@ const NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/u
 const LITERALS = new Map([['true', true], ['false', false], ['null', null]])
 
 const isWhitespace = (b) => b === 0x20 || b === 0x0a || b === 0x0d || b === 0x09
-// The bytes a number can span; NUMBER_RE checks its grammar once it ends.
+// Loose: NUMBER_RE checks a number's grammar once it ends.
 const isNumberByte = (b) => (b >= 0x30 && b <= 0x39) || b === 0x2d || b === 0x2b || b === 0x2e || b === 0x65 || b === 0x45
 const isLetter = (b) => b >= 0x61 && b <= 0x7a
-// A raw control byte, which JSON refuses: one below 0x20 is never part of a multi-byte UTF-8 sequence, so decodes as
-// itself.
+// A byte below 0x20 is never part of a multi-byte UTF-8 sequence, so decodes as itself.
 // eslint-disable-next-line no-control-regex -- those are what it finds
 const CONTROL_RE = /[\u0000-\u001f]/u
 
@@ -36,27 +32,26 @@ const indexOrEnd = (bytes, byte, from) => {
 }
 
 export class JsonStreamParser {
-  // ignoreBOM keeps a leading U+FEFF, as Buffer#toString does; no UTF-8 sequence spans a quote, so per-string decoding is exact.
+  // A leading U+FEFF kept, as Buffer#toString does. No UTF-8 sequence spans a quote, so per-string decoding is exact.
   #decoder = new TextDecoder('utf-8', { ignoreBOM: true })
   #onString
   #state = VALUE
-  #stack = [] // open containers, innermost last
-  #path = [] // #path[d]: the key or index #stack[d]'s in-flight member lands at
+  #stack = []
+  #path = []
   #result
-  #offset = 0 // bytes consumed by earlier writes, for error positions
+  #offset = 0
   #closed = false
-  // Cached indexOf results in the current chunk (-1: not searched yet; its length: none left).
+  // indexOf results in the current chunk: -1 not searched yet, its length none left.
   #nextQuote = -1
   #nextBackslash = -1
   #tokenStart = 0
   #isKey = false
-  #text = '' // a string straddling chunks, decoded so far (the decoder holds a sequence a chunk cut short)
+  #text = ''
   #escaped = false
-  #pendingEscape = false // a chunk ended on a string's backslash
-  #word = '' // a number or literal straddling chunks
+  #pendingEscape = false
+  #word = ''
 
-  // onString(value, path) sees each string value (never a key) and its return is stored instead.
-  // `path` is the live key/index path: read it, never keep or mutate it.
+  // onString's return is stored in place of each string value (never a key). `path` is live: never keep or mutate it.
   constructor({ onString } = {}) {
     this.#onString = onString
   }
@@ -134,7 +129,6 @@ export class JsonStreamParser {
       return i + 1
     }
     if (state === DONE) this.#fail(`Unexpected byte 0x${b.toString(16)} after the JSON value`, i)
-    // VALUE or ARRAY_FIRST
     if (isArray) this.#path[this.#stack.length - 1] = this.#stack.at(-1).length
     if (b === QUOTE) {
       this.#startToken(STRING, i)

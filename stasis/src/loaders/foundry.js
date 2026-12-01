@@ -1,7 +1,5 @@
-// foundry.toml profiles (with `extends`) and the remappings `forge build` hands solc: a port of foundry
-// v1.8.3's `RemappingsProvider` and foundry-compilers' `Remapping::find_many_with_context`. Not read:
+// A port of foundry v1.8.3's `RemappingsProvider` and foundry-compilers' `Remapping::find_many_with_context`. Not read:
 // ~/.foundry/foundry.toml, `FOUNDRY_CONFIG`, FOUNDRY_*/DAPP_* other than the profile and remappings.
-// discoverSolidityConfig picks these, a --mapping file's, or a remappings.txt's as solc and Hardhat read it.
 
 import { join, posix, resolve } from 'node:path'
 
@@ -17,8 +15,6 @@ const REMAPPINGS_TXT = 'remappings.txt'
 export const SOLIDITY_ROOT_MANIFESTS = [FOUNDRY_TOML, REMAPPINGS_TXT, 'foundry.lock', 'soldeer.lock', '.gitmodules', 'package.json']
 export const SOLIDITY_PACKAGE_MANIFESTS = ['package.json', FOUNDRY_TOML, REMAPPINGS_TXT]
 
-// Paths are absolute POSIX, compared by component as Rust compares `Path`s (isAbs, normalComps and stripPrefix
-// are solidity-ownership's).
 const compCount = (p) => normalComps(p).length + (isAbs(p) ? 1 : 0)
 const fileName = (p) => normalComps(p).at(-1) ?? null
 const pathKey = (p) => (isAbs(p) ? '/' : '') + normalComps(p).join('/')
@@ -50,8 +46,7 @@ const isSymlinkPath = (p, host) => {
   }
 }
 
-// In the filesystem's own order: forge walks `read_dir` unsorted, and where two packages share a lib
-// window the first one listed decides a remapping. A dangling symlink is dropped.
+// Unsorted, as forge walks `read_dir`: where two packages share a lib window the first listed decides a remapping.
 const listDir = (dir, host) => dirEntries(dir, host).flatMap((e) => {
   const path = rustJoin(dir, e.name)
   const kind = e.isSymbolicLink() ? host.stat(path) : e
@@ -60,11 +55,10 @@ const listDir = (dir, host) => dirEntries(dir, host).flatMap((e) => {
 
 const readDir = (dir, host) => listDir(dir, host).filter((e) => !e.name.startsWith('.'))
 
-// Rust's `str::trim`: a byte-order mark (U+FEFF, which JS's `trim` takes) stays, as it does for forge.
+// Rust's `str::trim`: unlike JS's, it keeps a byte-order mark.
 const rustTrim = (s) => s.replaceAll(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
 
-// `[context:]name=path`, split as forge and solc split it. An empty name or path is invalid (null),
-// but for solc (`emptyPath`) only an empty name is: `x/=` maps `x/A.sol` to `A.sol`.
+// forge refuses an empty path; solc (`emptyPath`) takes it: `x/=` maps `x/A.sol` to `A.sol`.
 function parseRemapping(entry, { emptyPath = false } = {}) {
   const eq = entry.indexOf('=')
   if (eq === -1) return null
@@ -80,7 +74,7 @@ function parseRemapping(entry, { emptyPath = false } = {}) {
 // Errors name where an invalid remapping is, never its text, which may be anything (a secret included).
 const REMAPPING_FORM = 'expected [context:]prefix=target'
 
-// One remapping per non-blank line; a line that isn't one throws, as forge and solc refuse the file.
+// A line that isn't a remapping throws, as forge and solc refuse the file.
 export function parseRemappingLines(text, { label = 'remappings', emptyPath = false } = {}) {
   return text.split('\n').flatMap((raw, i) => {
     const line = rustTrim(raw)
@@ -102,8 +96,7 @@ function configRemappings(value, file) {
   })
 }
 
-// A config forge refuses for its settings, or that a dependency may not read: a dependency's is
-// skipped, as forge skips it. Anything else wrong with a config is fatal.
+// A dependency's refused config is skipped, as forge skips it; anything else wrong with a config is fatal.
 class ConfigRefused extends Error {}
 
 const withSlash = (s) => (s.endsWith('/') || s.endsWith('.sol') ? s : `${s}/`)
@@ -132,7 +125,7 @@ function fromRelative(rr) {
   return { context: rr.context, name: withSlash(rr.name), path: withSlash(joined) }
 }
 
-// `relative_remapping_preserving_context_boundary`: a context's trailing `/` bounds its directory.
+// `relative_remapping_preserving_context_boundary`.
 function relativePreservingBoundary(r, root) {
   const rr = toRelative(r, root)
   if (r.context?.endsWith('/')) rr.context = withTrailing(rr.context)
@@ -144,8 +137,7 @@ const displayRelative = (rr) => withSlash(`${rr.context === null ? '' : `${rr.co
 
 const relKey = (rr) => `${rr.context}\0${rr.name}\0${rr.path.parent === null ? '\u0001' : pathKey(rr.path.parent)}\0${pathKey(rr.path.path)}`
 
-// `Remappings`: takes an alias only when no equal or shorter one claims it (in the same context), and
-// never an alias of the project's own src/test/script dirs.
+// Forge's `Remappings`.
 class Remappings {
   constructor(remappings, projectPaths = []) {
     this.remappings = remappings
@@ -168,7 +160,7 @@ class Remappings {
   }
 }
 
-// `remapping_name_is_prefix`: `prefix` names `name` or a parent namespace of it.
+// `remapping_name_is_prefix`.
 function nameIsPrefix(prefix, name) {
   const p = trimSlashes(prefix)
   const n = trimSlashes(name)
@@ -182,8 +174,7 @@ const isLibName = (name) => name === 'lib' || name === 'node_modules'
 const isLibDir = (p) => isLibName(fileName(p))
 const noRecurse = (name) => name === 'tests' || name === 'test' || name === 'demo'
 
-// `root`'s child on the way to `current`. (Upstream loops `while !is_lib_dir(next) ||
-// !next.ends_with("contracts")`, which always holds on the first component.)
+// Upstream's loop condition `!is_lib_dir(next) || !next.ends_with("contracts")` always holds on the first component.
 function nextNestedWindow(root, current) {
   if (!isLibDir(root)) return root
   const first = normalComps(stripPrefix(current, root) ?? '')[0]
@@ -204,7 +195,6 @@ const endsWithJsSource = (c) => fileName(c.sourceDir) === JS_SRC_DIR || normalCo
 function mergeOnSameLevel(candidates, currentDir, level, windowStart, insideNodeModules) {
   const srcs = candidates.filter((c) => fileName(c.sourceDir) === SRC_DIR)
   if (srcs.length === 1) return srcs
-  // Else the current dir absorbs the candidates of its level (`current/{auth,tokens}/*.sol`).
   const rest = candidates.filter((c) => c.level !== level)
   const sourceDir = insideNodeModules ? windowStart : currentDir
   // `<dep>/src/lib/` mistaken for a package of its own.
@@ -212,8 +202,6 @@ function mergeOnSameLevel(candidates, currentDir, level, windowStart, insideNode
   return [...rest, { windowStart, sourceDir, level }]
 }
 
-// A window opens at each `lib`/`node_modules` barrier, and a dir holding `.sol` files is a source dir
-// of the window it lies in. Symlinked dirs are followed, except back into the current traversal path.
 function findRemappingCandidates(currentDir, open, level, insideNodeModules, visited, host) {
   let isCandidate = false
   let current
@@ -243,7 +231,6 @@ function findRemappingCandidates(currentDir, open, level, insideNodeModules, vis
   if (isCandidate || candidates.filter((c) => c.level === level && pathEq(c.windowStart, windowStart)).length > 1) {
     return mergeOnSameLevel(candidates, currentDir, level, windowStart, insideNodeModules)
   }
-  // A single nested candidate: `current/nested/contracts/c.sol` maps to `current`.
   const c = candidates.find((x) => x.level === level)
   if (c) {
     const distance = normalComps(stripPrefix(c.sourceDir, c.windowStart) ?? '').length
@@ -260,7 +247,6 @@ function insertPrioritized(map, key, path) {
   }
 }
 
-// The path before the last `lib`/`node_modules` component below `root` (null at the top level).
 function dependencyOwner(root, windowStart) {
   const rest = stripPrefix(windowStart, root)
   if (rest === null) return null
@@ -277,7 +263,6 @@ const byContextDepth = (a, b) => {
 
 const sortedEntries = (map, cmp) => [...map].toSorted(([a], [b]) => cmp(a, b))
 
-// `contextual` is keyed by the dependency whose own lib dir holds the package.
 export function findRemappingsWithContext(dir, host = diskHost) {
   const insideNodeModules = fileName(dir) === 'node_modules'
   const candidates = readDir(dir, host)
@@ -305,13 +290,13 @@ export function findRemappingsWithContext(dir, host = diskHost) {
 
 const snakeCase = (k) => k.replaceAll(/([a-z0-9])([A-Z])/gu, '$1_$2').replaceAll('-', '_').toLowerCase()
 
-// Top-level tables that are sections of their own, not (legacy) profiles (`Config::STANDALONE_SECTIONS`).
+// Foundry's `Config::STANDALONE_SECTIONS`: not (legacy) profiles.
 const STANDALONE_SECTIONS = new Set([
   'profile', 'external', 'rpc_endpoints', 'etherscan', 'fmt', 'lint', 'doc', 'fuzz', 'invariant', 'symbolic',
   'coverage', 'mutation', 'tracing', 'labels', 'dependencies', 'soldeer', 'vyper', 'bind_json',
 ])
 
-// `[profile.<name>]` over the legacy `[<name>]`, key by key; `topLevel`: values outside any table.
+// `[profile.<name>]` wins over the legacy `[<name>]`, key by key.
 function parseFoundryToml(text, file = null) {
   const current = new Map()
   const legacy = new Map()
@@ -352,7 +337,7 @@ const EXTEND_STRATEGIES = new Set(['extend-arrays', 'replace-arrays', 'no-collis
 const isExtends = (v) => typeof v === 'string'
   || (isTomlTable(v) && typeof v.path === 'string' && (v.strategy === undefined || EXTEND_STRATEGIES.has(v.strategy)))
 
-// Forge's `TomlFileProvider`. Throws where forge refuses the config, or `refused` refuses the file or its base.
+// Forge's `TomlFileProvider`.
 function readFoundryProfiles(file, profile, { refused = () => null, show, host }) {
   const name = show(file)
   const refusal = refused(file)
@@ -389,7 +374,7 @@ function readFoundryProfiles(file, profile, { refused = () => null, show, host }
 // A missing selected profile falls back to the default, as forge does for dependency configs.
 const selectProfile = (profiles, profile) => new Map([...(profiles.get('default') ?? []), ...(profiles.get(profile) ?? [])])
 
-// Else the file's top-level `remappings` (a mapping file written for stasis).
+// A top-level `remappings` is a mapping file's, written for stasis.
 function profileRemappings({ profiles, topLevel }, profile, file = null) {
   const value = selectProfile(profiles, profile).get('remappings') ?? topLevel.get('remappings')
   return value === undefined ? [] : configRemappings(value, file)
@@ -401,7 +386,6 @@ export function foundryTomlRemappings(text, profile = 'default') {
 
 const hasProfile = (profiles, profile) => profile !== 'default' && profiles.has(profile)
 
-// For the root foundry.toml: a profile that isn't there is warned about.
 function profileApplies(profiles, profile) {
   if (profile !== 'default' && !profiles.has(profile)) {
     console.warn(`[loader.solidity] FOUNDRY_PROFILE=${profile} is not a profile in foundry.toml; using [profile.default]`)
@@ -412,7 +396,7 @@ function profileApplies(profiles, profile) {
 // `ProjectPathsConfig::find_source_dir`.
 const findSourceDir = (root, host) => (isDir(rustJoin(root, 'src'), host) || !isDir(rustJoin(root, JS_SRC_DIR), host) ? 'src' : JS_SRC_DIR)
 
-// `DappHardhatDirProvider`: `lib` and/or `node_modules`, whichever exist (`lib` when neither).
+// `DappHardhatDirProvider`.
 function detectLibs(root, host) {
   if (!isDir(rustJoin(root, 'node_modules'), host)) return ['lib']
   return isDir(rustJoin(root, 'lib'), host) ? ['lib', 'node_modules'] : ['node_modules']
@@ -442,7 +426,7 @@ function loadFoundryConfig(root, profile, { refused, host, show = shownFrom(root
   }
 }
 
-// `foundry_toml_dir_entries`: `dir` and its direct subdirs (symlinks resolved) that hold a foundry.toml.
+// `foundry_toml_dir_entries`.
 function foundryTomlDirEntries(dir, host) {
   const out = []
   const consider = (path, isSymlink) => {
@@ -464,14 +448,12 @@ function rebaseNested(r, canonical, lexical) {
   }
   const out = { ...r, path: rebase(r.path) }
   if (r.context === null) return out
-  // A relative one joined to the lexical root, its `..`s resolved (none past `/`).
   const context = isAbs(r.context) ? rebase(r.context) : pathKey(posix.normalize(`/${rustJoin(lexical, r.context)}`))
   out.context = r.context.endsWith('/') ? withTrailing(context) : context
   return out
 }
 
-// Forge's `load_nested_config`, remappings rebased onto the canonical root; null (warned) where forge
-// rejects it or `refused` refuses it. One that isn't TOML throws, where forge would quietly skip it.
+// Forge's `load_nested_config`, but a config that isn't TOML throws, where forge would quietly skip it.
 function loadNestedConfig(canonical, profile, { refused, show, host }) {
   let config
   try {
@@ -496,15 +478,11 @@ function loadNestedConfig(canonical, profile, { refused, show, host }) {
   }
 }
 
-// `find_nested_foundry_remappings`: `[lexicalLibPath, remapping, isPackageEntry]`. A dependency's config
-// reads only its own files and other dependencies' (by real path: `ownership`).
+// `find_nested_foundry_remappings`. A dependency's config reads only dependencies' files (its own too), by real path.
 function findNestedFoundryRemappings(root, libPaths, profile, files, ownership, host) {
   const canonicalRoot = canonicalize(root, host) ?? root
   const shown = shownFrom(root, host, canonicalRoot)
-  // A dependency's file under its lexical path: where the bundle sees it, and how messages name it.
   const lexical = (entry, file) => rustJoin(entry.path, stripPrefix(file, entry.canonical) ?? file)
-  // Why the dependency at `entry` may not read `file`, judged from the root by its lexical, else
-  // canonical path; one a dependency's `libs` named must be a dependency itself.
   const refused = (entry) => (file) => {
     const dir = stripPrefix(entry.path, root) ?? stripPrefix(entry.canonical, canonicalRoot)
     if (dir === null) return 'the dependency lies outside the project root'
@@ -554,7 +532,7 @@ function findNestedFoundryRemappings(root, libPaths, profile, files, ownership, 
   return out
 }
 
-// `configured_auto_remapping`: an auto-detected alias a dependency's config redirects takes that target.
+// `configured_auto_remapping`.
 function configuredAutoRemapping(r, packageEntries) {
   let best = null
   for (const [lib, configured] of packageEntries) {
@@ -571,7 +549,7 @@ function configuredAutoRemapping(r, packageEntries) {
   return best === null ? r : { ...r, path: best.configured.path }
 }
 
-// `contextual_overlays`: null when an applicable authoritative alias already covers the refinement.
+// `contextual_overlays`.
 function contextualOverlays(authoritative, refinement) {
   const applicable = authoritative.filter((m) => m.context === null || (refinement.context !== null && pathStartsWith(refinement.context, m.context)))
   if (applicable.some((m) => nameIsPrefix(m.name, refinement.name))) return null
@@ -581,7 +559,7 @@ function contextualOverlays(authoritative, refinement) {
     .map((m) => ({ ...m, context: refinement.context }))
 }
 
-// `expand_scoped_contextual_remapping`: one remapping per package of a `node_modules/@scope/`.
+// `expand_scoped_contextual_remapping`.
 function expandScopedContextual(r, host) {
   const scope = trimSlashes(r.name)
   if (!scope.startsWith('@') || fileName(r.path) !== scope || fileName(parentOf(r.path) ?? '') !== 'node_modules') return [r]
@@ -592,7 +570,6 @@ function expandScopedContextual(r, host) {
   return packages.length === 0 ? [r] : packages
 }
 
-// Forge's closest-path choice per alias: fewer components, then `src`, then path order.
 function insertClosest(m, key, path) {
   const existing = m.get(key)
   const srcRank = (p) => (fileName(p) === SRC_DIR ? 0 : 1)
@@ -606,7 +583,7 @@ const withOverlays = (authoritative, r) => {
   return overlays ? [...overlays, r] : []
 }
 
-// `RemappingsProvider::get_remappings`: the remappings in the order forge settles them.
+// `RemappingsProvider::get_remappings`.
 function providerRemappings(root, { userRemappings, libs, autoDetect, profile, files, ownership, host }) {
   const authoritativeUser = userRemappings.map((r) => (r.context === null ? r : { ...r, context: rustJoin(root, r.context) }))
   const all = new Remappings([...userRemappings])
@@ -628,13 +605,11 @@ function providerRemappings(root, { userRemappings, libs, autoDetect, profile, f
 
   const explicitContextual = nested.filter(([, r]) => r.context !== null).flatMap(([, r]) => withOverlays(authoritativeUser, r))
   const authoritative = [...authoritativeUser, ...explicitContextual]
-  // Forge's per-(context, alias) closest paths; only global remappings ever reach it.
   const closest = new Map()
   const contextualRemappings = []
   for (const [lib, r, isPackageEntry] of nested) {
     if (r.context !== null) continue
-    // A dependency refining an auto-detected package root to its source dir: scope the refinement
-    // to that dependency so root imports keep the broader mapping.
+    // Scoped to the dependency refining a detected package root, so root imports keep the broader mapping.
     const refines = !isPackageEntry && detected.some((a) => a.name === r.name && !pathEq(r.path, a.path)
       && ((a.context !== null && pathEq(a.context, lib)) || (a.context === null && pathStartsWith(r.path, a.path))))
     if (refines) contextualRemappings.push(...withOverlays(authoritative, { ...r, context: `${lib}/` }))
@@ -653,7 +628,7 @@ function providerRemappings(root, { userRemappings, libs, autoDetect, profile, f
   return all.intoInner()
 }
 
-// The detected lib dirs, warned, where forge would reject the foundry.toml's settings (a pinned mapping file reads nothing else).
+// Falls back to the detected lib dirs where forge would reject the settings: a pinned mapping file reads nothing else.
 function foundryLibs(baseDir, env, host) {
   const root = toPosix(resolve(baseDir))
   const profile = foundryProfile(env)
@@ -671,7 +646,6 @@ export function foundrySourceDir(baseDir, { host = diskHost } = {}) {
   return loadFoundryConfig(toPosix(resolve(baseDir)), 'default', { host }).src
 }
 
-// `remappings` relative to the root, in forge's order; `envUsed`: the env vars that shaped them.
 export function foundryProject(baseDir, { env = process.env, host = diskHost } = {}) {
   const root = toPosix(resolve(baseDir))
   const profile = foundryProfile(env)
@@ -705,8 +679,7 @@ export function foundryProject(baseDir, { env = process.env, host = diskHost } =
 
 const toLoaderRemapping = ({ context, name, path }) => ({ context, prefix: name, target: path })
 
-// A foundry.toml's and, with `forge`, a remappings.txt's are slash-terminated as forge reads them; else (solc,
-// Hardhat) a remappings.txt applies as written. `profiled`: whether the selected profile is one of a foundry.toml's.
+// Slash-terminated as forge reads them; solc and Hardhat read a remappings.txt as written.
 function readMapping(file, { env, forge, host, show }) {
   if (file.endsWith('.toml')) {
     const profile = foundryProfile(env)
@@ -722,8 +695,6 @@ function readMapping(file, { env, forge, host, show }) {
   return { remappings: listed.map(forge ? toSolcRemapping : toLoaderRemapping), files: [file] }
 }
 
-// The remappings `mappingFile` lists, else what `forge build` uses with a foundry.toml at the root, else a
-// root remappings.txt as written.
 export function discoverSolidityConfig(baseDir, { mappingFile, env = process.env, host = diskHost } = {}) {
   const forge = isFile(join(baseDir, FOUNDRY_TOML), host)
   if (forge && !mappingFile) return foundryProject(baseDir, { env, host })
@@ -733,7 +704,6 @@ export function discoverSolidityConfig(baseDir, { mappingFile, env = process.env
   if (mappingFile) {
     const abs = resolve(baseDir, mappingFile)
     const { remappings, files, profiled: mappingProfiled } = readMapping(abs, { env, forge, host, show })
-    // The profile picks the mapping file's remappings (a .toml) or the root foundry.toml's libs.
     const envUsed = profiled || mappingProfiled ? [`FOUNDRY_PROFILE=${env.FOUNDRY_PROFILE}`] : []
     return { remappings, libs, ownership, files: [...new Set([...files, ...libsFiles].map((f) => projectRelative(baseDir, f, host)))], envUsed }
   }

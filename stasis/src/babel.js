@@ -1,5 +1,4 @@
-// Per-file Babel pre-transforms for `stasis build` (--platform=hermes, --babel), and the import aliases `stasis bundle
-// --metro --babel` takes from the project's config. Babel is the project's dev dependency, never stasis's own.
+// Babel is the project's dev dependency, never stasis's own.
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -8,7 +7,6 @@ import { memoized } from '@exodus/stasis-core/util'
 
 const require = createRequire(import.meta.url)
 
-// esbuild `supported` map for the FINAL hermes bundle (spread into esbuild.build options).
 export const HERMES_UNSUPPORTED = {
   arrow: false,
   class: false, // already lowered by Babel; unsupporting it doubles as a safeguard check
@@ -26,7 +24,6 @@ const PRE_TRANSFORM_UNSUPPORTED = Object.fromEntries([
 
 const HERMES_BABEL_PLUGINS = ['@babel/plugin-transform-block-scoping', '@babel/plugin-transform-classes']
 
-// Anything else the plugin serves (json, or a --loader override like .svg:text) passes through untouched.
 const TRANSFORMABLE_LOADERS = new Set(['js', 'ts', 'jsx', 'tsx'])
 
 // On the main thread, so a missing install fails with instructions, not a worker crash mid-build. Absolute paths:
@@ -40,7 +37,7 @@ function resolveFromProject(projectDir, deps, flag, command) {
   }
 }
 
-// In StasisEsbuild's load-mode `transform` hook shape: (source, { path, loader }) => { contents, loader } | undefined.
+// StasisEsbuild's load-mode `transform` hook.
 export function createHermesTransform({ projectDir, esbuild }) {
   const [babelPath, ...plugins] = resolveFromProject(projectDir, ['@babel/core', ...HERMES_BABEL_PLUGINS], '--platform=hermes', 'stasis build')
   const { transformAsync } = require('./babel-worker.cjs')
@@ -71,7 +68,6 @@ export function createBabelConfigTransform({ projectDir }) {
   }
 }
 
-// --babel's: the project's babel.config.* and @babel/core.
 function projectBabel(projectDir, command) {
   const configFile = ['babel.config.js', 'babel.config.cjs', 'babel.config.mjs', 'babel.config.json']
     .map((name) => join(projectDir, name))
@@ -97,8 +93,7 @@ function projectBabelConfig({ projectDir, platform }, method) {
 
 const MODULE_RESOLVER = /[\\/]node_modules[\\/]babel-plugin-module-resolver[\\/]/u
 
-// The aliases babel-plugin-module-resolver applies under the project's babel.config.*: each instance the config lists
-// counts, in order; one a preset adds doesn't. -> (file, specifier) => the specifier it is rewritten to, else null
+// Each module-resolver instance the config lists counts, in order; one a preset adds doesn't.
 export function createBabelAliases({ projectDir, platform }) {
   const partialConfig = projectBabelConfig({ projectDir, platform }, 'loadPartialConfig')
   // The project's own copy, which a config passing the plugin as a value passes.
@@ -128,8 +123,7 @@ export function createBabelAliases({ projectDir, platform }) {
   }
 }
 
-// Whether Babel keeps a statement listing types alone (as `import {} from`), as `onlyRemoveTypeImports` has it.
-// No options: the config ignores the file.
+// Whether Babel keeps a type-only statement (as `import {} from`), per `onlyRemoveTypeImports`; no options: file ignored.
 export function createBabelTypeImportsKept({ projectDir, platform }) {
   const options = projectBabelConfig({ projectDir, platform }, 'loadOptions')
   return (file) => (options(file)?.plugins ?? []).some((plugin) => plugin.key === 'transform-typescript' && plugin.options?.onlyRemoveTypeImports === true)
@@ -142,8 +136,7 @@ const toLocalPath = (path) => {
   return isRelativePath(local) ? local : `./${local}`
 }
 
-// --babel-aliases: babel-plugin-module-resolver's `alias` option as data, mapped as the plugin maps it, the first key
-// matching winning. A `./` or `../` value is a path from `cwd`.
+// As babel-plugin-module-resolver maps its `alias` option, the first key matching winning; a `./` value is from `cwd`.
 export function createAliases(alias, cwd) {
   const matchers = Object.entries(alias).map(([key, value]) => {
     // As the plugin builds them: a key's own pattern, unflagged (`u` would refuse some it takes).

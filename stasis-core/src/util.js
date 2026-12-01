@@ -15,27 +15,20 @@ export const archiveIntegrity = (ecosystem, hex) => hexIntegrity(ARCHIVE_ALGORIT
 export const INSTALLED = Symbol.for('@exodus/stasis-core/installed')
 export const installedAccounts = (modules, root, options) => (modules.size > 0 && globalThis[INSTALLED]?.(modules, root, options)) || new Map()
 
-// A stasis.lock.json and the files it attests, gzipped as a tar, as `stasis.tgz` or `<name>.stasis.tgz`. A tar is no
-// zero-dependency work, so stasis's run-archived.js registers here what reads and writes one
-// (`globalThis[ARCHIVED]`, `{ read(bytes, path), write(bundle) }`; bundle-file.js's).
+// A tar is no zero-dependency work: stasis's run-archived.js registers its reader and writer here.
 export const TGZ_FILE = 'stasis.tgz'
 export const ARCHIVED = Symbol.for('@exodus/stasis-core/archived')
 export const isTgzName = (path) => isNameOf(basename(path), TGZ_FILE)
 export const misnamedTgz = (path) => `${path}: a tgz must be named ${TGZ_FILE} or <name>.${TGZ_FILE}`
-// The files that root a State in the directory holding one (state.js's discovery).
 export const ROOT_FILES = [CONFIG_FILE, LOCK_FILE, BUNDLE_FILE, TGZ_FILE]
 
-// A bundle's format (stasis.config.json's `format`): `br`, brotli'd JSON (stasis.code.br), or `tgz` (stasis.tgz).
 export const BUNDLE_FORMATS = new Set(['br', 'tgz'])
 export const bundleFileOf = (format) => (format === 'tgz' ? TGZ_FILE : BUNDLE_FILE)
 export const formatOf = (file) => (isTgzName(file) ? 'tgz' : 'br')
-// Refused, `what` (`format`, `--format=tgz`) said of it, where `format` disagrees with the bundle file `file` names.
 export function assertFormatOf(file, format, what) {
   if (format === undefined || file === undefined || formatOf(file) === format) return
   throw new RangeError(`${what}, but '${file}' ${format === 'tgz' ? "isn't" : 'is'} a .stasis.tgz`)
 }
-// The bundle file's name in a directory where none is named: `format`'s, else whichever of stasis.code.br and
-// stasis.tgz `exists(name)` finds there (stasis.code.br where neither is), refused where both are.
 export function defaultBundleName(format, exists) {
   if (format !== undefined) return bundleFileOf(format)
   if (!exists(TGZ_FILE)) return BUNDLE_FILE
@@ -56,8 +49,6 @@ export const CODE_EXTENSIONS = new Set([...NODE_EXT_FORMATS.keys(), ...GENERIC_E
 // As Node spells them, by extname: `Foo.MJS` and a `.mjs` dotfile are none (require loads them as commonjs).
 export const nodeExtFormat = (path) => NODE_EXT_FORMATS.get(extname(path).slice(1))
 
-// The code Metro builds from source: the format its name gives it, else for JS or TS a generic one, its module type
-// being Metro's to decide. As Node spells the extension, as nodeExtFormat does.
 export const metroFormat = (path) => nodeExtFormat(path) ?? GENERIC_EXT_FORMATS.get(extname(path).slice(1))
 
 export const pathExt = (filePath) => /\.([^./\\]+)$/.exec(filePath)?.[1].toLowerCase() ?? ''
@@ -136,19 +127,15 @@ export function parseExtraOption(label, extra) {
 
 export const extraPattern = (entry) => posix.normalize(unnegated(entry)).replace(/\/+$/u, '')
 
-// Whether Node's glob reads `path` as other than itself: a `*`, `?`, class, brace list or extglob. A name holding
-// none (`@scope/name`, `(group)`) is a path, globbed for nothing.
 export const isGlobPattern = (path) => /[*?[{]|[!+@]\(/u.test(path)
 
-// A glob pattern of `entries` as a tree is globbed for it and a path matched against it alike: as written, but for a
-// leading `./`. A `.` or `..` in it is refused: a glob over a tree walks through one, a match of a path can't.
+// Globbed over a tree and matched against a path alike, so no `.` or `..`: a glob walks through one, a match can't.
 export function entryGlob(label, key) {
   const pattern = toPosix(key).replace(/^(?:\.\/)+/u, '')
   if (/(?:^|[/{,])\.\.?(?=[/},]|$)/u.test(pattern)) throw new Error(`${label}: a glob pattern may hold no . or .. segment but a leading ./`)
   return pattern
 }
 
-// Paths from the config's dir, which `../` may climb out of to a workspace root's.
 export function parseLockfilesOption(label, lockfiles) {
   if (lockfiles === undefined) return undefined
   if (!Array.isArray(lockfiles) || lockfiles.length === 0) throw new TypeError(`${label}: lockfiles must be a non-empty array of paths`)
@@ -157,7 +144,6 @@ export function parseLockfilesOption(label, lockfiles) {
     if (typeof entry !== 'string' || entry === '') {
       throw new TypeError(`${label}: lockfiles entry must be a non-empty string, got ${JSON.stringify(entry)}`)
     }
-    // As every artifact path: `/`-separated, a `\` being no separator but part of a name.
     if (entry.includes('\\') || posix.isAbsolute(entry)) {
       throw new Error(`${label}: lockfiles entry '${entry}' must be a POSIX path relative to the directory holding ${CONFIG_FILE}`)
     }
@@ -202,8 +188,7 @@ export function classifyExtension(filePath, resources) {
   return inResources(filePath, resources) ? 'resource' : 'unknown'
 }
 
-// Resources with no `resources` entry: the toolchain versions a build reads and Bundler's settings, `.bundle/config`
-// keyed by its dir too, as a bare `config` is too common a name.
+// Bundler's `.bundle/config` is keyed by its dir too: a bare `config` is too common a name.
 const IMPLICIT_RESOURCE_NAMES = new Set(['.nvmrc', '.ruby-version'])
 export function inResources(path, resources) {
   const base = basename(path).toLowerCase()
@@ -255,7 +240,6 @@ const CODE_EXT_FORMATS = new Map([
   ['pbxproj', 'pbxproj'],
 ])
 
-// By exact (lowercased) basename, where the extension is too generic to key (Podfile.lock, CMakeLists.txt).
 const CODE_NAME_FORMATS = new Map([
   ['podfile', 'podfile'],
   ['podfile.lock', 'podfile-lock'],
@@ -277,9 +261,9 @@ const NATIVE_EXCLUDE_NAMES = new Set([
   'license', 'licence', 'third-party-licenses',
   '.prettierrc', '.prettierignore', '.prettierrc.js', '.gitattributes', '.flowconfig', '.eslintignore',
   '.releaserc', '.clang-format', '.buckconfig', '.watchmanconfig', '.editorconfig', 'circle.yml', '.swiftlint.yml',
-  'documentation.yml', // documentation.js config
+  'documentation.yml',
   'yarn.lock',
-  '.project', // Eclipse IDE metadata
+  '.project',
   'gradle-wrapper.properties', // the APP's wrapper drives the build, not a module's own
 ])
 export function isExcludedNativeFile(name, { win32 = process.platform === 'win32' } = {}) {
@@ -304,17 +288,16 @@ export function isStasisArtifactName(name) {
 
 // `name` is a BARE dir name, matched at any depth, so every walk agrees on what "not source" means.
 const AUTO_EXCLUDED_DIRS = new Set([
-  '.git', '.github', '.settings', // VCS / CI / IDE metadata
+  '.git', '.github', '.settings',
   'example', 'examples', // sample apps -- they import the package, they aren't it
-  '__tests__', '__mocks__', 'jest', // test scaffolding
+  '__tests__', '__mocks__', 'jest',
 ])
 export function isAutoExcludedDir(name) {
   const base = name.toLowerCase()
   return AUTO_EXCLUDED_DIRS.has(base) || isAppleSliceDir(base)
 }
 
-// Type declarations are erased at runtime, the `.env` family holds secrets, stasis's outputs would attest
-// themselves. Only a glob reaches this: a path NAMED is added as asked, the only way to attest one of these.
+// `.env` holds secrets, stasis's outputs would attest themselves; only a glob reaches this, a NAMED path is added.
 export const isAutoExcludedFile = (name) =>
   isTypeDeclaration(name) || isDotEnvFile(name) || isStasisArtifactName(name) || isExcludedNativeFile(name)
 
@@ -330,12 +313,10 @@ export function classifyFormat(name, { content } = {}) {
   const byName = nameFormat(name)
   if (byName !== undefined) return byName
   const ext = pathExt(name)
-  // A Node extension gives its format only as Node spells it (nodeExtFormat), else the loader decides.
   if (CODE_EXTENSIONS.has(ext)) return nodeExtFormat(name) ?? null
   return CODE_EXT_FORMATS.get(ext) ?? (ext === '' && isShellShebang(content) ? 'shell' : undefined)
 }
 
-// `css` for a stylesheet's name, else undefined.
 export const stylesheetFormat = (name) => {
   const format = classifyFormat(name)
   return STYLESHEET_FORMATS.has(format) ? format : undefined

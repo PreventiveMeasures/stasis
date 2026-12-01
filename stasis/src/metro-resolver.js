@@ -7,9 +7,7 @@ import { diskHost } from '@exodus/stasis-core/host'
 import { isPlainObject, isTypeDeclaration } from '@exodus/stasis-core/util'
 import { isDir, isSourceFile } from './resolve-typescript.js'
 
-// Metro's module resolution is @preventive/rn's. What stays stasis's: no `.d.ts` is a module (metroHost), a builtin
-// Metro misses is a builtin, answers take the shape scan.js expects (scanResolution), and `stasis build --metro`
-// resolves the registry an asset's module requires among the artifact's files, never disk (assetRegistryResolver).
+// Metro's module resolution is @preventive/rn's. No `.d.ts` is a module (metroHost): it is erased at runtime.
 
 export const stripTypeDeclaration = (name) => name.replace(/\.d\.[mc]?ts$/iu, '')
 
@@ -33,7 +31,6 @@ function manifestStems(bytes, mainFields) {
   return Buffer.from(JSON.stringify(manifest))
 }
 
-// A `.d.ts` is types-only, erased at runtime, so the resolver never lands on one.
 export function metroHost(host, mainFields = defaults.mainFields) {
   return {
     isFile: (path) => isSourceFile(path, host),
@@ -43,8 +40,7 @@ export function metroHost(host, mainFields = defaults.mainFields) {
   }
 }
 
-// `builtin`: whether a specifier Metro failed (null) is a Node builtin. Metro builds an asset of several files into the
-// module of the lowest path (getArrayLowestItem).
+// Metro builds an asset of several files into the module of the lowest path (getArrayLowestItem).
 export function scanResolution(resolution, builtin) {
   if (resolution === null) return builtin ? { builtin: true } : null
   if (resolution.type === 'empty') return { empty: true }
@@ -52,7 +48,6 @@ export function scanResolution(resolution, builtin) {
   return { url: pathToFileURL(file).toString() }
 }
 
-// `--metro-resolver`: through the project's own `metro-resolver`, given the context Metro's DependencyGraph builds.
 export function createMetroResolver({ projectDir, platform, sourceExts, mainFields, conditionNames, assetExts, assetResolutions, host = diskHost } = {}) {
   if (host !== diskHost) throw new Error('createMetroResolver: metro-resolver reads the disk, so it is not supported off disk')
   let metroResolver
@@ -77,8 +72,7 @@ export const ASSET_REGISTRY = 'react-native/Libraries/Image/AssetRegistry'
 
 const REGISTRY_ROOT = /^((?:.*\/)?node_modules\/react-native)\/Libraries\/Image\/AssetRegistry\./u
 
-// Resolved as Metro resolves it among the code files `carried` (by project path): in the react-native nearest up
-// from the asset, else the only one (pnpm's). Throws where the artifact carries none, or several none of them nearest.
+// As Metro resolves it, never from disk: in the react-native nearest up from the asset, else the only one (pnpm's).
 export function assetRegistryResolver(platform, carried) {
   const pick = (root) => defaults.sourceExts
     .flatMap((ext) => [`.${platform}`, '.native', ''].map((suffix) => `${root}/Libraries/Image/AssetRegistry${suffix}.${ext}`))

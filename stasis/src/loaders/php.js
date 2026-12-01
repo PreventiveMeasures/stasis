@@ -11,10 +11,8 @@ import { ancestors, applyToDir, collectFromDisk, isDotRelative, utf8Of } from '.
 import { readUtf8OrNull } from './solidity-ownership.js'
 import { nameErrors } from './toml.js'
 
-// A string literal, its quote and what it holds; an unterminated one runs to the end.
 const LITERAL = String.raw`(['"])((?:\\[\s\S]?|(?!\1)[^\\])*)\1?`
 const LITERAL_RE = new RegExp(LITERAL, 'uy')
-// A string literal (group 1), a comment, or a heredoc/nowdoc to the end of its closing label's line, else of the code.
 const NON_CODE_RE = new RegExp([
   LITERAL,
   // `#[` is a PHP 8 attribute, code.
@@ -22,13 +20,11 @@ const NON_CODE_RE = new RegExp([
   String.raw`<<<[ \t]*["']?(\w+)[^\n]*(?:\n(?![ \t]*\3(?!\w))[^\n]*)*(?:\n[ \t]*\3[^\n]*)?`,
 ].join('|'), 'gu')
 
-// Comments, heredocs/nowdocs and (unless `keepStrings`) string literals blanked, newlines kept so offsets stay
-// the input's.
+// Newlines kept so offsets stay the input's.
 const maskNonCode = (content, keepStrings) =>
   content.replace(NON_CODE_RE, (token, quote) => (keepStrings && quote !== undefined ? token : token.replace(/[^\n]/gu, ' ')))
 
-// The literal opening at `pos` of maskNonCode's code, null where none does. Only `\\` and the closing quote unescaped,
-// as PHP's single quotes do: good enough for path values.
+// Only `\\` and the closing quote unescaped, as PHP's single quotes do: good enough for path values.
 function literalAt(code, pos) {
   LITERAL_RE.lastIndex = pos
   const m = LITERAL_RE.exec(code)
@@ -38,7 +34,7 @@ function literalAt(code, pos) {
   return { end: LITERAL_RE.lastIndex, quote, value }
 }
 
-// `pattern` in maskNonCode's code outside its string literals: a literal matches first, as group 1, to be skipped.
+// A literal matches first, as group 1, for codeMatches to skip.
 const codeRegExp = (pattern, flags) => new RegExp(`${LITERAL}|${pattern}`, flags)
 const codeMatches = (code, re) => code.matchAll(re).filter((m) => m[1] === undefined)
 
@@ -74,7 +70,6 @@ function normalizeIncludePath(raw, dirRelative) {
   return rel === '' ? '.' : isDotRelative(rel) ? rel : `./${rel}`
 }
 
-// Null with neither a directory anchor nor a literal; `dynamic` from the first variable, call or interpolation.
 function parseArgPath(code, start) {
   PHP_DIR_ANCHOR_RE.lastIndex = start
   const anchor = PHP_DIR_ANCHOR_RE.exec(code)
@@ -99,8 +94,6 @@ function parseArgPath(code, start) {
   }
 }
 
-// Each include's file, and a dynamic one's static directory prefix (`dirs`): any `.php` file in it may be its target
-// at runtime.
 function scanIncludes(code) {
   const files = []
   const dirs = []
@@ -120,8 +113,7 @@ function scanIncludes(code) {
   return { files, dirs }
 }
 
-// `.php` path literals outside a `require`, which frameworks require() themselves, each once: a directory-anchored
-// one's from the file, a path helper's from the project root.
+// `.php` path literals outside a `require`, which frameworks require() themselves.
 function scanPathLiterals(code) {
   const refs = new Map()
   const add = (spec, anchor) => {
@@ -141,15 +133,13 @@ function scanPathLiterals(code) {
   return [...refs.values()]
 }
 
-// String literals kept, as include paths live in them.
 export const extractPhpImports = (content) => scanIncludes(maskNonCode(content, true)).files
 export const extractPhpImportDirs = (content) => scanIncludes(maskNonCode(content, true)).dirs
 export const extractPhpPathRefs = (content) => scanPathLiterals(maskNonCode(content, true))
 
 const isFileOnDisk = (baseDir, rel) => isFile(join(baseDir, rel))
 
-// A `\` is no separator to PHP off Windows but part of a name: stasis refuses such a name rather than resolve
-// it, or take it for another path.
+// A `\` is no separator to PHP off Windows but part of a name: refused rather than resolved, or taken for another path.
 function refuseBackslash(path, from) {
   if (path.includes('\\')) throw new Error(`[loader.php] path holds a '\\', which stasis refuses: ${path}${from ? ` (from ${from})` : ''}`)
 }
@@ -159,8 +149,6 @@ function projectRel(baseDir, abs) {
   return relativeEscapes(rel) ? null : rel
 }
 
-// `./`/`../` resolve against the including file (null escaping the root; existence unchecked); a bare one next
-// to the includer, then from the project root, the first that is `present`. Absolute ones are refused.
 function resolvePhpSpec(spec, fromFile, baseDir, present) {
   refuseBackslash(spec, fromFile)
   if (isDotRelative(spec)) return applyToDir(fromFile, spec.split('/'))
@@ -192,14 +180,13 @@ function listPhpFiles(baseDir, dir) {
 export const resolvePhpImport = (specifier, fromFile, { baseDir } = {}) =>
   resolvePhpSpec(specifier, fromFile, baseDir, (rel) => isFileOnDisk(baseDir, rel))
 
-// Re-derived via resolve() so an interior `..` escaping the root (`src/foo/../../../secret.php`) is caught,
-// which a leading-`..`/absolute check alone would let in.
+// Via resolve(), so an interior `..` escaping the root (`src/foo/../../../secret.php`) is caught too.
 function normalizeProjectRel(baseDir, p) {
   refuseBackslash(p)
   return projectRel(baseDir, resolve(baseDir, p))
 }
 
-// A generated autoload path (`$baseDir . '/src'`, a quoted string); null for anything else rather than a guess.
+// Null for anything but a generated autoload path (`$baseDir . '/src'`), rather than a guess.
 function evalPathExpr(expr, vars) {
   const s = expr.trim().replace(/,+$/u, '').trim()
   let out = ''
@@ -219,7 +206,6 @@ function evalPathExpr(expr, vars) {
   return out
 }
 
-// A Composer `autoload_*.php` map, one entry a line: `multi`, psr-4/psr-0's (key -> dirs); else a file each.
 function parseGeneratedMap(content, vars, multi) {
   const out = new Map()
   for (const line of content.split('\n')) {
@@ -251,16 +237,14 @@ function readComposerJson(baseDir) {
   return { composerJson, vendorDir }
 }
 
-// An integer past ±(2^53 − 1) a BigInt, as @preventive/lockfile reads one, so two values compare equal only
-// where PHP's do.
+// Big integers as BigInts, as @preventive/lockfile reads them, so two values compare equal only where PHP's do.
 const parseJsonExact = (text) => JSON.parse(text, (key, value, { source }) =>
   (typeof value === 'number' && !Number.isSafeInteger(value) && /^-?\d+$/u.test(source) ? BigInt(source) : value))
 
 // What Composer adds to a locked package in installed.json as it installs it.
 const INSTALL_FIELDS = new Set(['version_normalized', 'installation-source', 'install-path'])
 
-// Throws unless installed.json is, as Composer 2 writes it, the install of composer.lock: each locked package
-// (packages-dev too, installed with dev) there once, as locked but for INSTALL_FIELDS, and nothing else.
+// As Composer 2 writes it: each locked package (packages-dev with dev) once, as locked but for INSTALL_FIELDS.
 function assertInstalledAsLocked(lockText, installedText, { installedFile, vendorDir }) {
   const differ = (detail) => new Error(`${installedFile} is not the install of composer.lock: ${detail}${vendorDir ? `; remove ${vendorDir} and run \`composer install\`` : ''}`)
   let installed
@@ -303,8 +287,7 @@ function assertInstalledAsLocked(lockText, installedText, { installedFile, vendo
   return installed
 }
 
-// Its git `source`'s `reference`, where a clone's checkout HEAD (installed from source) or its dist's reference
-// is that commit; `directory` '', as Packagist takes a package from its repository's root.
+// Only where the code installed is `source.reference`; `directory` '', as Packagist takes a package from its root.
 function composerRepo({ source, dist }, fromSource, at) {
   if (source?.type !== 'git') return undefined
   if (fromSource ? at === null || checkoutCommit(at) !== source.reference : dist.reference !== source.reference) return undefined
@@ -312,13 +295,11 @@ function composerRepo({ source, dist }, fromSource, at) {
   return github !== null && isValidRepoField('commit', source.reference) ? { github, directory: '', commit: source.reference } : undefined
 }
 
-// Of composer.lock, each where Composer installs it, or where installed.json, which must be its install, says.
 export function loadComposerPackages(baseDir) {
   const { vendorDir } = readComposerJson(baseDir)
   const vendored = (...path) => projectRel(baseDir, resolve(baseDir, vendorDir, ...path))
-  // Where `installed`, its installed.json entry, says: its install-path is from vendor/composer, null for a
-  // metapackage; Composer 1's gives none. Without one, as LibraryInstaller::getInstallPath puts it; one an installer
-  // plugin takes goes elsewhere, where its own composer.json's name finds it.
+  // `installed`'s install-path is from vendor/composer, null for a metapackage; Composer 1's gives none. Else as
+  // LibraryInstaller::getInstallPath puts it; one an installer plugin takes is found by its composer.json's name.
   const dirOf = (p, installed) => {
     if (installed === undefined) return p.type === 'metapackage' ? null : vendored(p.name, p.targetDir ?? '')
     const path = installed['install-path']
@@ -328,7 +309,6 @@ export function loadComposerPackages(baseDir) {
   const packageAt = (p, installed) => {
     const dir = dirOf(p, installed)
     const at = dir === null ? null : join(baseDir, dir)
-    // As installed.json's `installation-source` says, as it must with no dist, or as a git checkout at `at` shows.
     const fromSource = installed?.['installation-source'] === 'source' || p.dist == null || (at !== null && existsSync(join(at, '.git')))
     const integrity = fromSource ? undefined : archiveIntegrity('composer', p.dist.shasum)
     return { name: p.name, version: p.version, dir, extra: p.extra, repo: composerRepo(p, fromSource, at), integrity }
@@ -349,7 +329,6 @@ export function loadComposerPackages(baseDir) {
   return Object.values(lock.packages).filter((p) => byName === null || byName.has(p.name)).map((p) => packageAt(p, byName?.get(p.name)))
 }
 
-// Null where there is no Composer config.
 export function loadComposerAutoload(baseDir) {
   const { composerJson, vendorDir } = readComposerJson(baseDir)
 
@@ -399,8 +378,7 @@ export function loadComposerAutoload(baseDir) {
   return { psr4, psr0, classmap, files: [...files] }
 }
 
-// As Composer looks a class up: its classmap, then each matching PSR-4 prefix longest first (falling back from
-// one whose file is absent, to the `""` prefix), then PSR-0's. Only a file on disk, as an absent one is no hole.
+// As Composer looks a class up, falling back past a prefix whose file is absent: an absent file is no hole.
 export function resolveClassFile(fqcn, autoload, baseDir) {
   if (!autoload || !fqcn) return null
   const name = fqcn.replace(/^\\+/u, '')
@@ -419,9 +397,7 @@ export function resolveClassFile(fqcn, autoload, baseDir) {
   return candidates.find((file) => isFileOnDisk(baseDir, file)) ?? null
 }
 
-// A source's bucket (codeBundle's classifyDep), by the nearest composer.json's directory; workspace files and orphans
-// in the root ".", orphans of `workspace`'s identity. A package's own composer.json usually omits its `version`, which
-// `packages` (loadComposerPackages') tell.
+// Buckets as codeBundle's classifyDep does. A package's own composer.json usually omits its `version`.
 export function composerClassifier(baseDir, workspace, packages = loadComposerPackages(baseDir)) {
   const byDir = new Map(packages.filter((p) => p.dir).map((p) => [p.dir, p]))
   const byName = new Map(packages.map((p) => [p.name, p]))
@@ -431,14 +407,12 @@ export function composerClassifier(baseDir, workspace, packages = loadComposerPa
     if (dir === undefined) return { bucketDir: '.', ...workspace }
     const { name, version } = manifest(dir)
     const known = byDir.get(dir) ?? byName.get(name)
-    // The root package is workspace code; one below it an installed dependency.
     const installed = dir === '.' ? {} : { ecosystem: 'composer', integrity: known?.integrity, repo: known?.repo }
     return { bucketDir: dir, name, version: known?.version ?? version ?? workspace.version, ...installed }
   }
 }
 
-// Laravel registers service providers nothing references statically: composer.json's and the `packages`'
-// `extra.laravel.providers`, and bootstrap/providers.php, are roots of their own.
+// Laravel registers service providers nothing references statically, so they're roots of their own.
 export function loadLaravelProviderFiles(baseDir, autoload, packages = loadComposerPackages(baseDir)) {
   const files = new Set()
   if (existsSync(join(baseDir, 'bootstrap', 'providers.php'))) files.add('bootstrap/providers.php')
@@ -487,7 +461,7 @@ export function phpClassDependencies(content) {
   const aliasMap = new Map()
   // As PHP resolves a name: a leading `\` fully qualified, a first segment an alias expands, else relative to `ns`.
   const add = (raw) => {
-    const n = raw.trim().replace(/^\?/u, '') // drop a nullable-type marker (`?Foo`)
+    const n = raw.trim().replace(/^\?/u, '')
     if (!/^\\?[A-Za-z_][\w\\]*$/u.test(n)) return
     if (n.startsWith('\\')) {
       set.add(n.slice(1))
@@ -502,8 +476,7 @@ export function phpClassDependencies(content) {
     for (const m of stripped.matchAll(re)) for (const nm of separator ? m[1].split(separator) : [m[1]]) add(nm)
   }
 
-  // The first class-like declaration ends the import region: a `use` before it is an alias import; after it, an
-  // in-body trait use, which loads the trait.
+  // A `use` before the first class-like declaration is an alias import; after it, a trait use, which loads the trait.
   const declAt = stripped.match(/(?<![:\w$\\>])\b(?:class|interface|trait|enum)\b/iu)?.index ?? Infinity
   for (const m of stripped.matchAll(/\buse\s+(?!\()(function\s+|const\s+)?([\s\S]*?);/giu)) {
     if (m[1]) continue
@@ -523,17 +496,14 @@ export function phpClassDependencies(content) {
     const impl = header.match(/\bimplements\s+([\w\\\s,?]+?)\{/iu)
     if (impl) for (const nm of impl[1].split(',')) add(nm)
   }
-  // `catch (A | B $e)`, or PHP 8's with no variable: one quantifier with nothing after it keeps matching linear
-  // on adversarial input.
+  // One quantifier with nothing after it keeps matching linear on adversarial input.
   addAll(/\bcatch\s*\(([^)$]*)/giu, '|')
-  // Type hints, `?Type`, variadic, by-ref and `A|B`/`A&B` too, then return types: only one whitespace quantifier
-  // is unbounded (the inner `\s*` behind `[&.]`), against catastrophic backtracking.
+  // Only one whitespace quantifier is unbounded (the `\s*` behind `[&.]`), against catastrophic backtracking.
   addAll(/(?<![\w$\\])([?\w\\|&]+)\s+(?:[&.]+\s*)?\$\w+/giu, /[|&]/u)
   addAll(/\)\s*:\s*([?\w\\|&]+)/giu, /[|&]/u)
   return set
 }
 
-// Each class `content` references and the file Composer's `autoload` finds it in on disk.
 function* autoloadEdges(content, autoload, baseDir) {
   if (!autoload) return
   for (const fqcn of phpClassDependencies(content)) {
@@ -542,8 +512,7 @@ function* autoloadEdges(content, autoload, baseDir) {
   }
 }
 
-// Explicit includes are strict (unresolvable -> `missing`); Composer-autoloaded class refs (with `autoload`)
-// best-effort, never `missing`.
+// Includes are strict (unresolvable -> `missing`); autoloaded class refs are best-effort, never `missing`.
 export function buildPhpTree(sources, { baseDir, autoload = null } = {}) {
   const resolutions = new Map()
   const missing = []

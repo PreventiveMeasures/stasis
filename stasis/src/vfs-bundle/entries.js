@@ -83,7 +83,7 @@ function solidityEntries(host, dir) {
   return [...new Set([...own, ...under('contracts'), ...(src === 'contracts' ? [] : under(src))])]
 }
 
-// `prefix*suffix`, one `*` in the last segment, whose `*` takes no leading `.`, as a shell's; null for no pattern.
+// Its `*` takes no leading `.`, as a shell's.
 export function entryPattern(name, entry) {
   if (typeof entry !== 'string' || !entry.includes('*')) return null
   const dir = entry.slice(0, entry.lastIndexOf('/') + 1)
@@ -129,7 +129,6 @@ export function defaultEntries(name, host, dir, packageManagers, options) {
   return { entries: kind.entries(host, dir, options), none: kind.none }
 }
 
-// Over an empty tree, before anything is fetched, but for what a configured entry's options may set (`partial`).
 export function checkAhead(name, packageManager, options) {
   checkVersion(name, { packageManager, ...options })
   if (options.lazy !== undefined && typeof options.lazy !== 'boolean') throw new TypeError(`${name}: lazy must be a boolean`)

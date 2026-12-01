@@ -1,4 +1,4 @@
-// A validation report in words, as printValidationReport tells it. Of no module, for a browser too.
+// Imports no module: a browser uses it too.
 export const OWN_REASONS = {
   skipped: 'skipped (--only-deps): its dependencies alone validated',
   'no-repository': 'no repository to read it of',
@@ -7,7 +7,6 @@ export const OWN_REASONS = {
   'history-unread': 'its commit is at no tag or branch head, nor in its default branch\'s history, and not every other branch was compared',
 }
 
-// A package's reason: unverified, or, from `misplaced` on, failing its lockfile or what it records.
 export const PACKAGE_REASONS = {
   local: 'installed from a directory of the repository, which isn\'t read',
   'directory-outside': 'installed from a directory outside the repository',
@@ -62,7 +61,6 @@ export const LOCKFILE_ERRORS = {
   'lockfile-unsupported': 'its lockfile is of a kind validate doesn\'t read',
 }
 
-// The paths in it as `{ path }`, for a caller to set apart.
 export function noteOf(pkg) {
   const { patch } = pkg
   if (pkg.reason) return [PACKAGE_REASONS[pkg.reason] ?? pkg.reason, ...(pkg.at ? [': ', { path: pkg.at }] : [])]

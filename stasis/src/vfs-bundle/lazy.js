@@ -4,8 +4,7 @@ import { posix } from 'node:path'
 // A lazy tree leaves each package's directory empty until it is unpacked. The host reads synchronously, so a build runs
 // in rounds: one that reads under a package not yet unpacked is void, and those packages are unpacked for the next.
 
-// A read under a package of `roots` not yet `unpacked` (or a listing of its directory) asks for it, and reads it but
-// while probing; its own directory and those above it read as the full tree holds them, asking for nothing.
+// Short of a listing, a package's own directory and those above it read as the full tree holds them, asking nothing.
 export function packagesAsking({ roots, unpacked }) {
   const above = new Set()
   for (const root of roots) {
@@ -22,7 +21,6 @@ export function packagesAsking({ roots, unpacked }) {
   }
 }
 
-// What `asking(path, listing)` names, `{ dir, read }`, a read asks for.
 export function lazyView(vfs, { asking, reads }) {
   const touch = (path, listing) => {
     const asked = asking(path, listing)
@@ -38,8 +36,7 @@ export function lazyView(vfs, { asking, reads }) {
   return { lstat: read('lstat'), readlink: read('readlink'), readFile: read('readFile'), readdir: read('readdir', true) }
 }
 
-// Keeps only what was read without `touches` of what a lazy tree has yet to unpack. With `retouch` (a cache of one
-// round), a touched value is kept too and retouches on each hit; with `across` (kept across rounds), an untouched one.
+// A touched value is kept only with `retouch` (a one-round cache), retouching on each hit; `across` keeps the rest.
 export function untouchedMemo(touches = () => 0, { cache = true, retouch, across } = {}) {
   const kept = new Map()
   return (key, read) => {

@@ -37,7 +37,6 @@ function assertNodeFormat(format, url) {
   if (format === 'directory') {
     throw new Error(`[stasis] cannot import a directory listing ('directory'): read it with fs.readdirSync (${url})`)
   }
-  // With no format, as an older bundle carries the code Metro builds.
   if (format === undefined || GENERIC_FORMATS.has(format)) {
     const carried = format === undefined ? 'with no format' : `as '${format}'`
     throw new Error(`[stasis] cannot execute '${url}': the bundle carries it ${carried}, for Metro`)
@@ -61,9 +60,7 @@ const WS_COMMENTS = /(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/uy
 const STRING_LITERAL = /(['"])(?:[^\\]|\\.)*?\1/uy
 // Matches only single-line block comments: a newline-spanning one counts as a line boundary for ASI.
 const TRAILING_SAME_LINE = /(?:[ \t]|\/\*(?:[^*\n\r\u2028\u2029]|\*(?!\/))*\*\/)*/uy
-// These end a directive outright.
 const SAME_LINE_END = /$|[;}]|\/\//uy
-// A `/*` here spans a newline: like a line break it can end the directive.
 const LINE_BREAK = /[\n\r\u2028\u2029]|\/\*/uy
 // A directive string followed by one of these heads a multi-line expression, not a directive (ASI gotcha).
 const CONTINUATION = /[.[(`+\-*/%,?:=<>&|^]|(?:instanceof|in)\b/uy
@@ -90,22 +87,16 @@ function repairCjsRequire(source) {
 }
 
 let state
-// { dir, publicKey, pubId }: the root merges/removes ONLY a shard dir it minted and accepts ONLY shards signed under
-// its own key.
+// The root merges/removes ONLY a shard dir it minted and accepts ONLY shards signed under its own key.
 let shardChannel
 // Latched once artifacts are written, so a late first load can't ship unattested.
 let saved = false
 let lastShardWritten
-// Set when stasis's own capture/verification rejects something: then nothing is written.
 let aborted = false
-// >0 while Node's loader reads a module's source; the --fs hook skips reads taken then.
 let loadingModule = 0
 let entryUnseen = true
-// Until the CLI entry resolves, preloads (`--import tsx`) resolve from a DIRECTORY parent: runner infrastructure,
-// neither captured (it would misfile the entry) nor gated (a preload loads from disk under --bundle=load).
+// Preloads (`--import tsx`) resolve from a DIRECTORY parent: neither captured (it'd misfile the entry) nor gated.
 let entryUnresolved = true
-// The infrastructure graph passes both hooks unobserved; each URL it reaches is kept, with what its load returned
-// (once `loaded`) and its `edges`, for when the app reaches it.
 const infra = new Map()
 // So the CJS shim detects an attested file a transplanted require.extensions handler (tsx's) ran from DISK.
 const servedFromBundle = new Set()
@@ -148,7 +139,6 @@ function shardForwardingEnabled() {
   return state.config.childProcess && (state.config.writeLockfile || state.config.writeBundle)
 }
 
-// A child's save: what it captured, as a shard the root merges.
 function writeChildShard() {
   if (!shardForwardingEnabled() || aborted) return
   const dir = process.env.EXODUS_STASIS_SHARD_DIR
@@ -198,7 +188,6 @@ function mergeChildShards({ dir, publicKey, pubId }) {
   }
 }
 
-// The root's save: the artifacts, with what its children forwarded.
 function writeArtifacts() {
   try {
     if (aborted) return
@@ -231,8 +220,7 @@ function initState(root) {
     })
   }
 
-  // ALWAYS mint our own dir and keypair, overwriting any inherited/attacker-set env: we merge only what we verify.
-  // Descendants must not fall back to an inherited channel we never minted, so it goes first.
+  // First: descendants must never fall back to an inherited/attacker-set channel we didn't mint.
   if (!isChildProcess) {
     delete process.env.EXODUS_STASIS_SHARD_DIR
     delete process.env.EXODUS_STASIS_SHARD_KEY
@@ -251,12 +239,10 @@ function initState(root) {
     } catch { /* no channel: a child forwards nothing */ }
   }
 
-  // `exit` alone: it runs after every beforeExit handler, so one flush there sees strictly more. NOT gated on exit
-  // code: a clean capture exiting non-zero still persists. Fully synchronous for `exit`.
+  // `exit` runs after every beforeExit handler, so it sees strictly more; NOT gated on exit code; fully synchronous.
   process.on('exit', isChildProcess ? writeChildShard : writeArtifacts)
 
-  // jest-worker's forceExit bypasses `exit` (500ms window). SIGTERM is re-delivered unless user code owns it,
-  // snapshotted now: a `once` that already ran is invisible to listenerCount.
+  // jest-worker's forceExit bypasses `exit`. Snapshotted now: a `once` that already ran is invisible to listenerCount.
   if (isChildProcess && shardForwardingEnabled() && state.config.shardSignalFlush) {
     const userOwnedSigterm = process.listenerCount('SIGTERM') > 0
     process.once('SIGTERM', () => {
@@ -268,8 +254,7 @@ function initState(root) {
     })
   }
 
-  // The addons a preload loaded before now are in the process whatever the app requires: each is held as the
-  // preload loaded it, though its modules, runner infrastructure, are held only where the app reaches them.
+  // Unlike a preload's modules, its addons are in the process whatever the app requires: each is held now.
   for (const [url, loaded] of unheldAddons) holdNativeAddon(url, loaded)
   unheldAddons.clear()
 }
@@ -322,13 +307,11 @@ function load(url, context, nextLoad) {
   return result
 }
 
-// The app reached a module a preload executed, whose load hook can't re-fire: else a dangling edge ships. One a
-// preload only resolved leaves the graph: the app's own load captures it.
+// A preload-executed module's load hook can't re-fire: else a dangling edge ships.
 function promoteInfraUrl(url, resolvedAsEntry = false) {
   const { loaded, edges } = infra.get(url) ?? {}
   infra.delete(url)
   if (loaded === undefined) return
-  // The ENTRY itself was preloaded (a wrapper importing the app): init from its package root.
   if (!state) initStateFromPackage(url)
   const isEntry = resolvedAsEntry && entryUnseen
   if (isEntry) entryUnseen = false
@@ -343,7 +326,7 @@ function promoteInfraUrl(url, resolvedAsEntry = false) {
 // A preload's CACHED disk-loaded instance shadows what the hooks would serve: allowed only for identical bytes.
 function assertInfraMatchesBundle(url) {
   const loaded = infra.get(url)?.loaded
-  if (loaded === undefined) { infra.delete(url); return } // resolved but never loaded: the hooks will serve it
+  if (loaded === undefined) { infra.delete(url); return }
   const executed = Buffer.from(sourceOrDisk(loaded.source, url))
   if (!executed.equals(Buffer.from(state.getFile(url).source))) {
     throw new Error(`[stasis] cannot serve '${url}' from the bundle: a preload already executed it from disk, with other bytes`)
@@ -396,21 +379,18 @@ function resolve(specifier, context, nextResolve) {
   const loadMode = state?.config.loadBundle
   // inScope's inNodeModules(), not a raw substring: a symlinked workspace source is read from disk.
   if (loadMode && (parentURL ? inScope(state, parentURL) : state.config.full)) {
-    // The entry skips nextResolve, so it needn't be on disk.
     let url
     let format
     if (parentURL && !specifier.startsWith('file:')) {
       ({ url, format } = state.getImport(parentURL, specifier, { conditions, importAttributes }))
     } else {
       url = specifier.startsWith('file:') ? specifier : pathToFileURL(resolvePath(specifier)).toString()
-      // Only full scope serves an entry. A forked child's main module isn't a declared CLI entry (getFile still fails closed).
+      // A forked child's main module isn't a declared CLI entry (getFile still fails closed).
       if (!parentURL && !forkedChild) state.assertEntry(url)
       format = state.getFormat(url)
     }
     assertImportAttributes(importAttributes, url)
-    // Friendlier error at resolve time; the load gate is the load-bearing one. Metro's code resolves as a file of
-    // no format did, its load refused. As does a native addon the bundle carries, which Node loads from disk by
-    // its path, past the load hook: none is served.
+    // Friendlier error here; the load gate is the load-bearing one. Metro's code and native addons are never served.
     const unserved = GENERIC_FORMATS.has(format) || (RESOURCE_FORMATS.has(format) && extname(url) === '.node')
     if (format != null && !unserved) assertNodeFormat(format, url)
     assertInfraMatchesBundle(url)
@@ -421,30 +401,25 @@ function resolve(specifier, context, nextResolve) {
   const { url, format } = res
 
   assertImportAttributes(importAttributes, url)
-  if (!loadMode) assert.equal(res.importAttributes, undefined) // unsupported yet
+  if (!loadMode) assert.equal(res.importAttributes, undefined)
   if (parentURL) assert.ok(state)
   if (parentURL) missIfExcluded(specifier, parentURL, url, conditions)
-  // A load captures nothing.
   if (loadMode) return res
   promoteInfraUrl(url, !parentURL)
-  // The entry is recorded by addFile/promotion, never as an edge.
   if (parentURL) recording(() => state.addImport(parentURL, specifier, url, { conditions, format, importAttributes }))
   return res
 }
 
 let installed = false
 
-// So plugins.js can detect the loader before the lazy initState fires.
 export function isLoaderInstalled() {
   return installed
 }
 
-// For a plugin constructor run ahead of the load hook.
 export function ensureStateForLoader() {
   if (!state) initState(process.cwd())
 }
 
-// Separate from the --import entry points so a host can compose setup before the hooks register.
 export function install() {
   if (installed) return
   installed = true
@@ -454,18 +429,14 @@ export function install() {
   // The --fs patches wait for initState: their mode may come from stasis.config.json.
 }
 
-// The native addons loaded before the run had a State to hold them to, a preload's: each by the hash of its bytes
-// then, which the process keeps loaded, whoever takes it next.
+// Hashed at load: the process keeps that one loaded, whoever takes it next.
 const unheldAddons = new Map()
 
-// One the lockfile or the bundle attests is held to it (State's assertNativeAddon); `loaded` as it takes it.
 function holdNativeAddon(url, loaded) {
   if (inScope(state, url)) recording(() => state.assertNativeAddon(url, loaded))
 }
 
-// Node loads a native addon from disk by its path, past both hooks: require()'s `.node` handler comes down to
-// process.dlopen, as a call of it does. One the lockfile or the bundle attests is held to it before it runs, or
-// where the run has no State yet (initState), as soon as it has.
+// Node loads a native addon from disk past both hooks: require()'s `.node` handler comes down to process.dlopen.
 function patchDlopen() {
   const original = process.dlopen
   process.dlopen = function dlopen(module, filename, ...rest) {
@@ -495,7 +466,6 @@ function patchCjsResolution() {
     if (loadMode && watched) {
       if (parentURL !== undefined) {
         if (inScope(state, parentURL)) {
-          // For require(), whose target settles a divergent edge.
           const resolved = state.resolveBundled(parentURL, request, { conditions: ['require'] })
           if (resolved !== undefined) {
             assertInfraMatchesBundle(pathToFileURL(resolved).toString())
@@ -503,8 +473,7 @@ function patchCjsResolution() {
           }
         }
       } else if (isAbsolute(request)) {
-        // Node's ESM<->CJS interop re-enters the CJS loader with hooks SKIPPED (every commonjs-sync eval on
-        // 24.14-24.17), so only this shim intercepts. hasFsFileContent: a listing or stat record never resolves.
+        // Node's ESM<->CJS interop re-enters the CJS loader with hooks SKIPPED (commonjs-sync evals, 24.14-24.17).
         const url = pathToFileURL(request).toString()
         if (inScope(state, url) && state.hasFsFileContent(url)) {
           assertInfraMatchesBundle(url)
@@ -523,8 +492,7 @@ function patchCjsResolution() {
     return resolved
   }
 
-  // Module._load's cache fast path can skip _resolveFilename. It also sees every ACTUAL CJS execution, so it
-  // catches transplanted require.extensions handlers (`--import tsx` compiling .ts) the load hooks never see.
+  // The cache fast path can skip _resolveFilename; only _load sees tsx's transplanted require.extensions runs.
   const originalLoad = Module._load
   Module._load = function (request, parent, ...rest) {
     let resolvedUrl

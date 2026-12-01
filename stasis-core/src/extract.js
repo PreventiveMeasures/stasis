@@ -32,7 +32,6 @@ function firstDifference(bundle, lock, path = '') {
   return null
 }
 
-// Bundle.parse and Lockfile.parse throw message-less asserts; wrap so the user learns which file failed.
 function parsedFile(what, path, parse) {
   try {
     return parse()
@@ -41,15 +40,12 @@ function parsedFile(what, path, parse) {
   }
 }
 
-// By its name, as a run reads one: a .stasis.tgz through what stasis registers. One stasis-core can't read, or a tgz
-// of another name, is refused as it is, not as an invalid bundle.
 function parsedBundle(path) {
   const bytes = parsedFile('bundle', path, () => readFileSync(path))
   const read = bundleFileReader(bytes, path)
   return parsedFile('bundle', path, () => read(bytes, path))
 }
 
-// Nothing recorded changes, execute bits too, but a payload-free stat:* record, which content of its kind upgrades.
 function addToLockfile(lock, derived, lockAbs) {
   try {
     return lock.mergeAgreeing(derived)
@@ -82,8 +78,7 @@ function alreadyInPlace(abs, file, content, bundleId) {
   return true
 }
 
-// Only the execute bit is attested, so only it is touched -- rw bits stay as written (never widen a 0600 target)
-// and setuid/setgid/sticky are cleared. Throws where the mode can't be read or set.
+// Only the execute bit is attested, so only it is touched: never widen a 0600 target's rw bits.
 function applyMode(abs, exec) {
   const stats = lstatSync(abs)
   // Never chmod through a symlink: +x on a link's target could make an arbitrary file outside outDir runnable.
@@ -110,7 +105,6 @@ export function extractCommand({ cwd = process.cwd(), bundleFile, output, lock: 
   const outDir = resolve(cwd, output ?? '.')
   const outPrefix = outDir === sep ? outDir : `${outDir}${sep}`
   const lockAbs = join(outDir, LOCK_FILE)
-  // A file (or a dangling symlink) there holds neither a lockfile nor room for the bundle's paths.
   const outStats = statSync(outDir, { throwIfNoEntry: false })
   if (outStats === undefined ? lstatSync(outDir, { throwIfNoEntry: false }) !== undefined : !outStats.isDirectory()) {
     throw new Error(`extract: output dir ${outDir} is not a directory`)
@@ -128,13 +122,11 @@ export function extractCommand({ cwd = process.cwd(), bundleFile, output, lock: 
   }
   const merging = lock === 'add' && lockPresent
 
-  // Plan-first; walk modules, not the last-wins `sources` getter. Containment is lexical -- symlinks are
-  // followed, so untrusted bundles need a fresh dir (doc/extract.md).
+  // Not the last-wins `sources` getter. Containment is lexical: untrusted bundles need a fresh dir (doc/extract.md).
   const writes = []
   const targets = new Set()
   for (const [dir, { files }] of bundle.modules) {
     for (const [rel, content] of Object.entries(files)) {
-      // A listing at the dir's own path, not a file to write (its children recreate the dir).
       const key = moduleFileKey(dir, rel)
       if (bundle.formats.get(key) === 'directory') continue
       // The plain join, so a non-`directory` rel === '' fails the canonical-path check, not writes at the bucket root.
@@ -161,12 +153,10 @@ export function extractCommand({ cwd = process.cwd(), bundleFile, output, lock: 
   const writesLock = lock === 'add' || lock === 'replace'
   const derived = withLockfile && (frozen || writesLock) ? lockfileFromBundle(bundle) : null
   const onDisk = frozen || merging ? parsedFile('lockfile', lockAbs, () => Lockfile.parse(readFileSync(lockAbs, 'utf-8'))) : null
-  // Every field of the lockfile must match, compared re-serialized, so formatting is free.
   const diff = frozen ? firstDifference(JSON.parse(derived.serialize()), JSON.parse(onDisk.serialize())) : null
   if (diff !== null) throw new Error(`extract: --lock=frozen: the bundle does not match ${lockAbs}: ${diff}`)
   const lockText = derived === null || frozen ? null : (merging ? addToLockfile(onDisk, derived, lockAbs) : derived).serialize()
 
-  // What is already on disk is checked whole before the first write too; nor may the lockfile's land on the bundle.
   const bundleId = fileId(bigStat(bundleAbs))
   if (lockText !== null && fileId(bigStat(lockAbs)) === bundleId) throw new Error(`extract: ${LOCK_FILE} is the bundle being extracted`)
   const checkedDirs = new Set()
@@ -183,7 +173,6 @@ export function extractCommand({ cwd = process.cwd(), bundleFile, output, lock: 
     if (alreadyInPlace(abs, file, content, bundleId)) inPlace.add(abs)
   }
 
-  // v0 attests no modes.
   const withModes = withLockfile && canObserveExecuteBits()
   let chmodFailures = 0
   for (const { abs, content, exec } of writes) {
