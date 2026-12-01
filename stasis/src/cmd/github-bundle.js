@@ -4,7 +4,7 @@ import { relative, resolve } from 'node:path'
 
 import { BUNDLE_FILE, CONFIG_FILE, LOCK_FILE, bundleFileOf } from '@exodus/stasis-core/util'
 import { createClient } from '@preventive/upstream/github.js'
-import { buildGitHubBundle, stampPrivateRepos } from '../vfs-bundle/github.js'
+import { askedPublic, buildGitHubBundle, stampPrivateRepos } from '../vfs-bundle/github.js'
 import { debugTimed, heldToLockfile } from './bundle.js'
 import { githubToken, withNpmToken } from './tokens.js'
 import { bundleFileBytes, bundleFormat, summarize, unpackedSummary, writeFile, writeOutput } from './output.js'
@@ -32,28 +32,37 @@ export async function githubBundleCommand({ cwd = process.cwd(), env = process.e
   // The local lockfile's mode is the environment's alone: a repo's `lock: frozen` pins its own stasis.lock.json.
   const mode = env.EXODUS_STASIS_LOCK || 'frozen'
   if (locks && (mode === 'ignore' || mode === 'none')) throw new Error(`githubBundleCommand: ${lockfile === undefined ? '--lockfile-only' : '--lockfile'}: lock = ${mode} writes no lockfile`)
-  // buildGitHubBundle reads only whether a lockfile is asked for, refusing one but of a JS bundle; it writes none.
+  const lockAt = (tree) => lockfile ?? githubBundleFile({ github: options.github, ...tree }, LOCK_FILE)
+  // What is written takes the repo's private stamp: the bundle, else --lockfile-only's lockfile, but for one there,
+  // frozen, left as it is, which leaves nothing to stamp.
+  const stamps = (present) => !(lockfileOnly && present && mode === 'frozen')
   client ??= createClient({ token: githubToken({ env, home }) })
-  const built = await withNpmToken(home, () => buildGitHubBundle({ ...options, lockfile: locks ? lockfile ?? LOCK_FILE : undefined, lock: env.EXODUS_STASIS_LOCK || undefined, client }))
+  // Whether GitHub shows the repo public, asked once the tree is fetched, its checks passed: answered while it builds.
+  let pending
+  const fetched = (tree) => {
+    if (stamps(existsSync(resolve(cwd, lockAt(tree))))) pending = askedPublic(client, options.github)
+  }
+  // buildGitHubBundle reads only whether a lockfile is asked for, refusing one but of a JS bundle; it writes none.
+  const built = await withNpmToken(home, () => buildGitHubBundle({ ...options, lockfile: locks ? lockfile ?? LOCK_FILE : undefined, lock: env.EXODUS_STASIS_LOCK || undefined, client }, { fetched }))
   const { directory, bundle } = built
   const { format: configured, bundleFile } = built.configured ?? {}
   const format = lockfileOnly ? undefined : bundleFormat('githubBundleCommand: ', { format: asked, configured, configuredBy: `the repo's ${CONFIG_FILE} format`, output, brotliQuality, bundleFile })
-  // Before the lockfile is read: it takes the bundle's repo.
-  await stampPrivateRepos(client, bundle)
   const named = (suffix) => githubBundleFile({ github: options.github, directory, commit: bundle.repo.commit }, suffix)
-  const lockTarget = lockfile ?? named(LOCK_FILE)
+  const lockTarget = lockAt({ commit: bundle.repo.commit, directory })
   const lockAbs = resolve(cwd, lockTarget)
   const label = relative(resolve(cwd), lockAbs)
-  // Before anything is written: the build, and the lockfile it writes, take what the one there alone attests.
   const present = existsSync(lockAbs)
+  // Before the lockfile is read: it takes the bundle's repo.
+  if (stamps(present)) await stampPrivateRepos(client, bundle, pending)
+  // Before anything is written: the build, and the lockfile it writes, take what the one there alone attests.
   const held = present && heldToLockfile(() => built.lockfile, lockAbs, label, mode, { bundle, accounts: built.accounts, repo: bundle.repo }) !== undefined
   const writes = locks && !(present && mode === 'frozen')
   // Built before anything is written, as `stasis bundle` builds it.
   const lockData = writes ? built.lockfile.serialize() : undefined
   let dest
-  // Serialized under --lockfile-only too: never write a lockfile of a bundle that couldn't be written.
-  if (lockfileOnly) bundle.serializedBytes()
-  else dest = await debugTimed('Wrote the bundle', async () => writeOutput(cwd, output ?? named(bundleFileOf(format)), await bundleFileBytes(bundle, format, { brotliQuality })))
+  if (!lockfileOnly) dest = await debugTimed('Wrote the bundle', async () => writeOutput(cwd, output ?? named(bundleFileOf(format)), await bundleFileBytes(bundle, format, { brotliQuality })))
+  // Serialized under --lockfile-only too, where it writes one: never write a lockfile of a bundle that couldn't be written.
+  else if (writes) bundle.serializedBytes()
   if (lockData !== undefined) writeFile(lockAbs, lockData)
   const from = `${options.github}@${bundle.repo.commit}${directory ? `/${directory}` : ''}`
   console.warn(unpackedSummary(built.stats))

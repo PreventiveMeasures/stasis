@@ -181,10 +181,12 @@ async function repoTree(name, { github, sha, tag, branch, directory, path, clien
   return { ...opened, client, subtree, sha, where, packageManager: lockfiles === undefined ? found : packageManager, packageManagers, directory, entries: options.entries }
 }
 
-// Nothing is read from disk: the tree comes from GitHub or setCacheDir's cache, held to its git tree id.
-export async function buildGitHubBundle({ github, sha, tag, branch, directory, path, client, packageManager, ...options } = {}) {
+// Nothing is read from disk: the tree comes from GitHub or setCacheDir's cache, held to its git tree id. `fetched`
+// is told the `commit` and `directory` once the tree is fetched, its checks passed, before it is built.
+export async function buildGitHubBundle({ github, sha, tag, branch, directory, path, client, packageManager, ...options } = {}, { fetched } = {}) {
   checkTree('buildGitHubBundle', options)
   const tree = await debugTimed('Fetched the repo', () => repoTree('buildGitHubBundle', { github, sha, tag, branch, directory, path, client, packageManager, own: true }, options))
+  fetched?.({ commit: tree.sha, directory: tree.directory })
   let { entries } = tree
   if (entries === undefined) {
     const suggested = defaultEntries('buildGitHubBundle', tree.host, tree.cwd, tree.packageManagers, options)
@@ -238,14 +240,17 @@ async function isPublicRepo(client, github) {
   return typeof info?.private === 'boolean' ? !info.private : undefined
 }
 
+// Asked ahead of stampPrivateRepos, which takes these answers in place of asking again.
+export const askedPublic = (client, ...names) => new Map(names.map((name) => [name.toLowerCase(), isPublicRepo(client, name)]))
+
 // One GitHub doesn't answer for is left unstamped: a stamp outlives every merge.
-export async function stampPrivateRepos(client, bundle) {
+export async function stampPrivateRepos(client, bundle, asked = new Map()) {
   const deps = [...bundle.modules].filter(([dir, { ecosystem }]) => dependencyEcosystem(dir, ecosystem) === 'github')
   const names = new Map()
   for (const repo of [bundle.repo, ...deps.map(([, record]) => record.repo)]) {
     if (repo?.github !== undefined && repo.private !== true && !names.has(repo.github.toLowerCase())) names.set(repo.github.toLowerCase(), repo.github)
   }
-  const answers = new Map(await Promise.all([...names].map(async ([key, name]) => [key, await isPublicRepo(client, name)])))
+  const answers = new Map(await Promise.all([...names].map(async ([key, name]) => [key, await (asked.get(key) ?? isPublicRepo(client, name))])))
   for (const [key, name] of names) if (answers.get(key) === undefined) console.warn(`${name}: GitHub doesn't say whether it is public; not stamped private`)
   const stamped = (repo) => (answers.get(repo?.github?.toLowerCase()) === false ? Object.freeze({ ...repo, private: true }) : repo)
   bundle.repo = stamped(bundle.repo)
