@@ -251,7 +251,10 @@ paths with `!`, and the tree of a directory whose `stasis.config.json` sets
 Entries are paths in `--directory`, or in the repo. Without any (and no file
 given as `owner/name/path`), they are the directory's `stasis.config.json`
 [`entries`](bundle.md#entry-options-stasisconfigjson), if it has `entries`, with
-no fallback, so an empty one is refused. Else:
+no fallback, so an empty one is refused. A lone entry naming a directory that
+holds a `stasis.config.json` is the directory to bundle, as `owner/name/path`
+names it: `owner/name packages/api` builds as `owner/name/packages/api`. Any
+other directory entry is a Solidity one. Else:
 
 - a JS bundle takes the JS files the directory's `package.json` names (`main`,
   each subpath of `exports`, each `bin`), resolved as the build resolves them;
