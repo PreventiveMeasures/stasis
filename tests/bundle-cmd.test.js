@@ -5627,6 +5627,24 @@ cliTest('CLI: bundle (plain, no --metro) --resources carries a reached asset', w
   t.assert.equal(bundle.formats.get('logo.png'), 'resource:base64')
 }))
 
+// Vite's svgr `?react` (and its own `?url`, `?raw`), which Node's resolution of a path never drops.
+test('buildBundle resolves an import\'s query as Vite does, as Node and --mainFields, not --metro', withTmp(async (t, tmp) => {
+  jsProject(tmp, { 'index.jsx': "import Logo from './icon.svg?react'\nimport url from './icon.svg?url'\nexport const App = () => <Logo src={url} />\n" })
+  writeAssets(tmp)
+  const edgesOf = (bundle) => Object.fromEntries([...bundle.imports.values()].map((m) => m.get('index.jsx')).find(Boolean))
+  await Promise.all([{}, { mainFields: ['browser', 'module', 'main'] }].map(async (options) => {
+    const bundle = await buildBundle({ cwd: tmp, entries: ['index.jsx'], jsx: true, resources: ['svg'], ...options })
+    t.assert.deepStrictEqual([...bundle.sources.keys()].toSorted(), ['icon.svg', 'index.jsx'])
+    t.assert.equal(bundle.formats.get('icon.svg'), 'resource')
+    t.assert.deepStrictEqual(edgesOf(bundle), { './icon.svg?react': 'icon.svg', './icon.svg?url': 'icon.svg' })
+    // What it names is held to --resources as an import of it is.
+    await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['index.jsx'], jsx: true, resources: [], ...options }),
+      /\.\/icon\.svg\?react from index\.jsx resolves to icon\.svg, which a source bundle can't carry/)
+  }))
+  await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['index.jsx'], jsx: true, resources: ['svg'], metro: true, platforms: ['ios'] }),
+    /unresolved import \.\/icon\.svg\?react from index\.jsx \(MODULE_NOT_FOUND\)/)
+}))
+
 cliTest('CLI: bundle carries the native addons a require() names by a path spelled in part, as resources', withTmp(async (t, tmp) => {
   jsProject(tmp, {
     'index.js': 'const target = `${process.platform}-${process.arch}`\nmodule.exports = require(`./native/lib_${target}_nodejs.node`)\n',

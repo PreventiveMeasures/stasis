@@ -1,11 +1,11 @@
 import { test } from 'node:test'
 import { spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { brotliDecompressSync } from 'node:zlib'
 
-import { Scan, getParser, impliesTypescript, rawTransferFits, scan } from '../stasis/src/scan.js'
+import { Scan, getParser, impliesTypescript, rawTransferFits, scan, withoutSuffix } from '../stasis/src/scan.js'
 import { inReactNative } from '../stasis/src/flow.js'
 import { loadTsconfigCompilerOptions, loadTsconfigPaths, packageTsconfigPaths } from '../stasis/src/resolve-typescript.js'
 import { Vfs, createVfsHost } from '../stasis/src/vfs-bundle.js'
@@ -360,6 +360,89 @@ test('scan reports dynamic require() as unresolved', withTmp((t, tmp) => {
   t.assert.equal(result.unresolved[0].kind, 'require')
   t.assert.equal(result.unresolved[0].reason, 'dynamic')
   t.assert.ok(result.unresolved[0].parentURL.endsWith('/dyn.cjs'))
+}))
+
+test('withoutSuffix: the specifier before its query or fragment, a leading `#` kept', (t) => {
+  t.assert.equal(withoutSuffix('./logo.svg?react'), './logo.svg')
+  t.assert.equal(withoutSuffix('./worker.js?worker&url'), './worker.js')
+  t.assert.equal(withoutSuffix('./icons.svg#check'), './icons.svg')
+  t.assert.equal(withoutSuffix('pkg/icon.svg?url#x'), 'pkg/icon.svg')
+  t.assert.equal(withoutSuffix('#icons/logo.svg?react'), '#icons/logo.svg')
+  t.assert.equal(withoutSuffix('#internal'), null)
+  t.assert.equal(withoutSuffix('./plain.js'), null)
+})
+
+// Vite (svgr's `?react`, its own `?url`/`?raw`/`?worker`), esbuild and webpack resolve the file before the suffix.
+test('scan resolves a static import that misses again without its query or fragment, keyed as written', withTmp((t, tmp) => {
+  const files = {
+    'package.json': JSON.stringify({ name: 'app', version: '0.0.0', type: 'module', imports: { '#icons/*': './icons/*' } }),
+    'entry.js': [
+      "import Logo from './logo.svg?react'",
+      "import url from './logo.svg?url'",
+      "import worker from './worker.js?worker&url'",
+      "import check from './icons/check.svg#mark'",
+      "import star from '#icons/star.svg?react'",
+      "import pkgIcon from 'pkg/icon.svg?url'",
+      "import odd from './odd?name.js'",
+      "export { default as raw } from './logo.svg?raw'",
+      "const required = require('./logo.svg?raw')",
+      "const wasm = () => import('./logo.svg?module')",
+      'export default [Logo, url, worker, check, star, pkgIcon, odd, required, wasm]',
+      '',
+    ].join('\n'),
+    'logo.svg': '<svg/>',
+    'worker.js': "import './dep.js'\n",
+    'dep.js': '',
+    'odd?name.js': '',
+    'odd': '',
+    'icons/check.svg': '<svg/>',
+    'icons/star.svg': '<svg/>',
+    'node_modules/pkg/package.json': JSON.stringify({ name: 'pkg', version: '1.0.0', exports: { './icon.svg': './assets/icon.svg' } }),
+    'node_modules/pkg/assets/icon.svg': '<svg/>',
+  }
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(tmp, name)), { recursive: true })
+    writeFileSync(join(tmp, name), content)
+  }
+  const result = scan([join(tmp, 'entry.js')], { resources: new Set(['svg']) })
+  const { files: scanned, imports, unresolved } = result.toRelative(tmp)
+  // Behind a require() or import(), a miss warns as any does (Prisma's edge client imports `./x.wasm?module`).
+  t.assert.deepStrictEqual(unresolved.map(({ kind, spec }) => [kind, spec]), [['require', './logo.svg?raw'], ['dynamic-import', './logo.svg?module']])
+  t.assert.deepStrictEqual(Object.fromEntries(flattenImports(imports).get('entry.js')), {
+    './logo.svg?react': 'logo.svg',
+    './logo.svg?url': 'logo.svg',
+    './worker.js?worker&url': 'worker.js',
+    './icons/check.svg#mark': join('icons', 'check.svg'),
+    '#icons/star.svg?react': join('icons', 'star.svg'),
+    'pkg/icon.svg?url': join('node_modules', 'pkg', 'assets', 'icon.svg'),
+    // A file named so is the whole specifier's.
+    './odd?name.js': 'odd?name.js',
+    './logo.svg?raw': 'logo.svg',
+  })
+  // What a suffix names is scanned as its file is: a script's own imports followed.
+  t.assert.deepStrictEqual(flattenImports(imports).get('worker.js'), new Map([['./dep.js', 'dep.js']]))
+  t.assert.equal(scanned.get('logo.svg').resource, true)
+
+  // Without suffixes (Metro), each misses as written, but where Node's resolution makes a URL of the pattern's target.
+  const strict = scan([join(tmp, 'entry.js')], { resources: new Set(['svg']), suffixes: false }).toRelative(tmp)
+  t.assert.deepStrictEqual(strict.unresolved.map((u) => u.spec), ['./logo.svg?react', './logo.svg?url', './worker.js?worker&url', './icons/check.svg#mark', 'pkg/icon.svg?url', './logo.svg?raw', './logo.svg?raw', './logo.svg?module'])
+}))
+
+test('scan reports a suffixed import missing either way as written, its targets and tsc\'s hint without the suffix', withTmp((t, tmp) => {
+  writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'app', version: '0.0.0', type: 'module' }))
+  writeFileSync(join(tmp, 'entry.ts'), "import a from './missing.svg?react'\nimport b from './util.js?raw'\nimport c from 'fs?raw'\nexport default [a, b, c]\n")
+  writeFileSync(join(tmp, 'util.ts'), 'export default 1\n')
+  const result = scan([join(tmp, 'entry.ts')], { missTargets: true })
+  t.assert.deepStrictEqual(result.unresolved.map(({ spec, reason, targets, typescriptURL }) => ({ spec, reason, targets, typescriptURL })), [
+    { spec: './missing.svg?react', reason: 'MODULE_NOT_FOUND', targets: [join(realpathSync(tmp), 'missing.svg')], typescriptURL: undefined },
+    // Node lands no `.js` on its `.ts` source; tsc would, the suffix aside.
+    { spec: './util.js?raw', reason: 'MODULE_NOT_FOUND', targets: [join(realpathSync(tmp), 'util.js')], typescriptURL: pathToFileURL(join(realpathSync(tmp), 'util.ts')).toString() },
+    // No builtin is named with a suffix.
+    { spec: 'fs?raw', reason: 'MODULE_NOT_FOUND', targets: undefined, typescriptURL: undefined },
+  ])
+  // Under --typescript, the source tsc picks.
+  const typed = scan([join(tmp, 'entry.ts')], { typescript: true }).toRelative(tmp)
+  t.assert.equal(flattenImports(typed.imports).get('entry.ts').get('./util.js?raw'), 'util.ts')
 }))
 
 // A native addon at each of `names` under `dir`: bytes that are no UTF-8, as one's are.
@@ -1019,6 +1102,9 @@ test('impliesTypescript: TS entries one of whose imports Node misses and tsc res
     'declonly.ts': 'import { d } from "./decl.js"\nexport const v: number = d\n',
     'broken.ts': 'import { a } from "./a.js"\nexport const = \n',
     'entry.js': 'import { a } from "./a.js"\nexport const v = a\n',
+    'logo.svg': '<svg/>',
+    'svgr.tsx': 'import Logo from "./logo.svg?react"\nimport { a } from "./a.js"\nexport const v = [Logo, a]\n',
+    'svgrmissing.tsx': 'import Logo from "./nologo.svg?react"\nimport { a } from "./a.js"\nexport const v = [Logo, a]\n',
   })
   const tell = (...entries) => impliesTypescript(entries.map((e) => join(tmp, e)))
   // .js -> .ts, .mjs -> .mts, .jsx -> .tsx; a type-only import (erased) and a bare one don't count.
@@ -1042,6 +1128,9 @@ test('impliesTypescript: TS entries one of whose imports Node misses and tsc res
   t.assert.equal(tell('twinlessbare.ts'), false)
   t.assert.equal(tell('declonly.ts'), false)
   t.assert.equal(tell('yes.ts', 'inplace.ts'), false)
+  // A file before a query or fragment (svgr's `?react`) resolves alike either way; one missing either way refuses it.
+  t.assert.equal(tell('svgr.tsx'), true)
+  t.assert.equal(tell('svgrmissing.tsx'), false)
   // An entry that doesn't parse decides nothing.
   t.assert.equal(tell('broken.ts'), false)
   t.assert.equal(tell(), false)

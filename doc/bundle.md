@@ -341,6 +341,16 @@ through that package's `exports` alone, before any `node_modules`, as Node,
 esbuild, webpack 5 and Metro resolve it. The package is the nearest
 `package.json` above the file.
 
+A static `import` or `export … from` that misses resolves again without its
+query or fragment, as Vite, esbuild and webpack resolve it: `./logo.svg?react`
+(svgr), `./logo.svg?url`, `./worker.js?worker` and `./icons.svg#check` reach
+the file before the `?` or `#`, recorded under the specifier as written, and a
+`.svg` or other asset is then held to
+[`--resources`](#resources-and-manifests) as an import of it is. Behind a
+`require()` or `import()` such a miss stays a warning, as any is there
+(Prisma's edge client imports its `.wasm?module` so). Not under `--metro`, as
+Metro never drops one.
+
 An import that doesn't resolve, or resolves outside the project root, fails
 the build where the entries load it eagerly (static `import` and
 `export … from` chains); behind a `require()` or `import()` it is a warning,
