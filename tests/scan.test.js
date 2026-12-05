@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import { spawnSync } from 'node:child_process'
+import { isBuiltin } from 'node:module'
 import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -602,6 +603,146 @@ test('scan carries a native addon as a resource where a round replays the file n
   for (const again of [scan([entry], { host, memo }), scan([entry], { host, memo })]) {
     t.assert.deepStrictEqual(again.toRelative(tmp).files, first.toRelative(tmp).files)
     t.assert.deepStrictEqual(nativesOf(t, again, tmp, 'index.cjs'), { files: ['native/lib_linux.node'], edges: { './native/lib_linux.node': 'native/lib_linux.node' } })
+  }
+}))
+
+// node-gyp-build at `dir`/node_modules, its loader in node-gyp-build.js from 4.6.0 (`split`), else in its main. Its
+// source as the real one's in what a scan reads: a require() of the addon by an expression.
+const writeNodeGypBuild = (dir, { split = true, name = 'node-gyp-build' } = {}) => {
+  const at = join(dir, 'node_modules', 'node-gyp-build')
+  mkdirSync(at, { recursive: true })
+  writeFileSync(join(at, 'package.json'), JSON.stringify({ name, version: split ? '4.8.4' : '4.5.0', main: 'index.js' }))
+  const loader = "const path = require('path')\nconst runtimeRequire = require\nmodule.exports = (dir) => runtimeRequire(path.join(dir, 'prebuilds', `${process.platform}-${process.arch}`, 'addon.node'))\n"
+  if (split) {
+    writeFileSync(join(at, 'index.js'), "module.exports = require('./node-gyp-build.js')\n")
+    writeFileSync(join(at, 'node-gyp-build.js'), loader)
+  } else {
+    writeFileSync(join(at, 'index.js'), loader)
+  }
+}
+
+// A package at `dir`/node_modules/`name` loading its addon through node-gyp-build by `source`, and its `natives`.
+const writePrebuilt = (dir, name, natives, source = "module.exports = require('node-gyp-build')(__dirname)\n") => {
+  const at = join(dir, 'node_modules', name)
+  writeNatives(at, natives)
+  writeFileSync(join(at, 'package.json'), JSON.stringify({ name, version: '1.0.0' }))
+  writeFileSync(join(at, 'index.js'), source)
+}
+
+const PREBUILDS = ['prebuilds/linux-x64/addon.node', 'prebuilds/linux-x64/addon.musl.node', 'prebuilds/darwin-arm64/addon.node']
+
+// What `entry` reaches of node-gyp-build's: each edge of the file `loader`, a natives' resource leaves.
+const loadedBy = (t, result, dir, loader) => {
+  const { files, imports } = result.toRelative(dir)
+  for (const [file, info] of files) if (file.endsWith('.node')) t.assert.deepStrictEqual(info, { format: null, edges: [], resource: true }, file)
+  return Object.fromEntries(flattenImports(imports).get(loader) ?? [])
+}
+
+test('scan follows require(\'node-gyp-build\')(__dirname) to each prebuild of the package, as edges of its loader', withTmp((t, tmp) => {
+  writeNodeGypBuild(tmp)
+  // Not read by node-gyp-build 3 on: another extension, a flat or deeper one, a build of the install's own.
+  writePrebuilt(tmp, 'addon', [...PREBUILDS, 'prebuilds/linux-x64/addon.node.sha256', 'prebuilds/addon.node', 'prebuilds/linux-x64/sub/addon.node', 'build/Release/addon.node'])
+  // A directory it lists names no addon, whatever Node resolves it to.
+  mkdirSync(join(tmp, 'node_modules', 'addon', 'prebuilds', 'win32-x64', 'addon.node'), { recursive: true })
+  writeFileSync(join(tmp, 'node_modules', 'addon', 'prebuilds', 'win32-x64', 'addon.node', 'index.js'), 'module.exports = 1\n')
+  const entry = join(tmp, 'index.cjs')
+  writeFileSync(entry, "module.exports = require('addon')\n")
+
+  const result = scan([entry])
+  t.assert.deepStrictEqual(result.unresolved, [])
+  const loader = 'node_modules/node-gyp-build/node-gyp-build.js'
+  // Keyed as a run keys node-gyp-build's require() of each by its absolute path: from the loader's directory.
+  const loaded = ['package.json', ...PREBUILDS].toSorted().map((name) => `node_modules/addon/${name}`)
+  t.assert.deepStrictEqual(loadedBy(t, result, tmp, loader), Object.fromEntries(loaded.map((file) => [`../${file.slice('node_modules/'.length)}`, file])))
+  const { files, imports } = result.toRelative(tmp)
+  t.assert.deepStrictEqual([...files.keys()].toSorted(), ['index.cjs', 'node_modules/addon/index.js', 'node_modules/node-gyp-build/index.js', loader, ...loaded].toSorted())
+  t.assert.deepStrictEqual(files.get('node_modules/addon/package.json'), { format: 'json', edges: [] })
+  t.assert.deepStrictEqual(files.get(loader).edges.filter((e) => e.child).map(({ kind, spec, native }) => ({ kind, spec, native })),
+    loaded.map((file) => ({ kind: 'require', spec: `../${file.slice('node_modules/'.length)}`, native: file.endsWith('.node') || undefined })))
+  // The caller's own edges are its require()s alone.
+  t.assert.deepStrictEqual(Object.fromEntries(flattenImports(imports).get('node_modules/addon/index.js')), { 'node-gyp-build': 'node_modules/node-gyp-build/index.js' })
+  t.assert.deepStrictEqual([...result.imports.keys()], ['require, node, node-addons, module-sync'])
+}))
+
+test('scan gives node-gyp-build\'s main the prebuilds before 4.6.0, and the loader each caller\'s, whichever it scans first', withTmp((t, tmp) => {
+  writeNodeGypBuild(tmp, { split: false })
+  writePrebuilt(tmp, 'one', ['prebuilds/linux-x64/one.node'])
+  writePrebuilt(tmp, 'two', ['prebuilds/linux-x64/two.node'])
+  const entry = join(tmp, 'index.cjs')
+  const expected = {
+    '../one/package.json': 'node_modules/one/package.json', '../one/prebuilds/linux-x64/one.node': 'node_modules/one/prebuilds/linux-x64/one.node',
+    '../two/package.json': 'node_modules/two/package.json', '../two/prebuilds/linux-x64/two.node': 'node_modules/two/prebuilds/linux-x64/two.node',
+  }
+  for (const source of ["require('one')\nrequire('two')\n", "require('node-gyp-build')\nrequire('one')\nrequire('two')\n", "require('two')\nrequire('node-gyp-build')\nrequire('one')\n"]) {
+    writeFileSync(entry, source)
+    const result = scan([entry])
+    t.assert.deepStrictEqual(result.unresolved, [], source)
+    const loaded = loadedBy(t, result, tmp, 'node_modules/node-gyp-build/index.js')
+    t.assert.deepStrictEqual(Object.fromEntries(Object.entries(loaded).toSorted()), expected, source)
+  }
+}))
+
+test('scan follows node-gyp-build to no prebuild but called with __dirname alone, and on the real package as Node resolves it', withTmp((t, tmp) => {
+  writeNodeGypBuild(tmp)
+  const entry = join(tmp, 'index.cjs')
+  writeFileSync(entry, "module.exports = require('addon')\n")
+  const loader = 'node_modules/node-gyp-build/node-gyp-build.js'
+  const sources = [
+    "module.exports = require('node-gyp-build')(require('path').join(__dirname, '..'))",
+    "module.exports = require('node-gyp-build')()",
+    "const load = require('node-gyp-build')\nmodule.exports = load(__dirname)",
+    "module.exports = require('node-gyp-build').path(__dirname)",
+  ]
+  for (const source of sources) {
+    writePrebuilt(tmp, 'addon', PREBUILDS, `${source}\n`)
+    t.assert.deepStrictEqual(loadedBy(t, scan([entry]), tmp, loader), {}, source)
+  }
+
+  writePrebuilt(tmp, 'addon', PREBUILDS)
+  // An npm alias of another package, which loads its own way.
+  writeNodeGypBuild(tmp, { name: 'node-gyp-build-optional-packages' })
+  t.assert.deepStrictEqual(loadedBy(t, scan([entry]), tmp, loader), {})
+  writeNodeGypBuild(tmp)
+  // A browser or React Native target loads no native addon.
+  const custom = scan([entry], { resolve: (file, spec) => (isBuiltin(spec) ? { builtin: true } : { url: pathToFileURL(diskHost.resolve(file, spec, ['require'])).toString() }) })
+  t.assert.deepStrictEqual(loadedBy(t, custom, tmp, loader), {})
+  // Nor one an excluded node-gyp-build would load.
+  const excludes = (path) => (path.includes('/node-gyp-build/') ? {} : undefined)
+  t.assert.deepStrictEqual(loadedBy(t, scan([entry], { excludes }), tmp, loader), {})
+  // But each other.
+  const darwin = scan([entry], { excludes: (path) => (path.includes('/darwin-arm64/') ? {} : undefined) })
+  t.assert.deepStrictEqual(Object.keys(loadedBy(t, darwin, tmp, loader)), ['../addon/package.json', '../addon/prebuilds/linux-x64/addon.musl.node', '../addon/prebuilds/linux-x64/addon.node'])
+}))
+
+test('scan follows node-gyp-build\'s prebuilds through a tree laid out in memory, and as a round replays the caller', withTmp((t, tmp) => {
+  const vfs = new Vfs()
+  vfs.mkdir('/node_modules/node-gyp-build', { recursive: true })
+  vfs.mkdir('/node_modules/addon/prebuilds/linux-x64', { recursive: true })
+  vfs.writeFile('/package.json', JSON.stringify({ name: 'proj', version: '0.0.0' }))
+  vfs.writeFile('/index.cjs', "module.exports = require('addon')\n")
+  vfs.writeFile('/node_modules/node-gyp-build/package.json', JSON.stringify({ name: 'node-gyp-build', version: '4.8.4' }))
+  vfs.writeFile('/node_modules/node-gyp-build/index.js', "module.exports = require('./node-gyp-build.js')\n")
+  vfs.writeFile('/node_modules/node-gyp-build/node-gyp-build.js', 'const runtimeRequire = require\nmodule.exports = (dir) => runtimeRequire(dir)\n')
+  vfs.writeFile('/node_modules/addon/package.json', JSON.stringify({ name: 'addon', version: '1.0.0' }))
+  vfs.writeFile('/node_modules/addon/index.js', "module.exports = require('node-gyp-build')(__dirname)\n")
+  vfs.writeFile('/node_modules/addon/prebuilds/linux-x64/addon.node', new Uint8Array([0x7F, 0x45, 0xFF]))
+  const loader = 'node_modules/node-gyp-build/node-gyp-build.js'
+  const expected = { '../addon/package.json': 'node_modules/addon/package.json', '../addon/prebuilds/linux-x64/addon.node': 'node_modules/addon/prebuilds/linux-x64/addon.node' }
+  t.assert.deepStrictEqual(loadedBy(t, scan(['/index.cjs'], { host: createVfsHost(vfs) }), '/', loader), expected)
+
+  writeNodeGypBuild(tmp)
+  writePrebuilt(tmp, 'addon', PREBUILDS)
+  const entry = join(tmp, 'index.cjs')
+  writeFileSync(entry, "module.exports = require('addon')\n")
+  // A tree all unpacked: every file's scan is kept whole, the loader's without the edges its callers give it.
+  const host = { ...diskHost, touches: () => 0 }
+  const memo = new Map()
+  const first = scan([entry], { host, memo }).toRelative(tmp)
+  const kept = memo.get(pathToFileURL(join(tmp, loader)).toString())
+  t.assert.ok(kept.file.edges.every((e) => !e.spec.startsWith('../addon/')))
+  for (const again of [scan([entry], { host, memo }), scan([entry], { host, memo })]) {
+    t.assert.deepStrictEqual(again.toRelative(tmp), first)
+    t.assert.equal(Object.keys(loadedBy(t, again, tmp, loader)).length, 4)
   }
 }))
 

@@ -248,6 +248,39 @@ describe('stasis run over a native addon stasis bundle carries (spawned, concurr
     t.assert.equal(readFileSync(join(tmp, 'stasis.lock.json'), 'utf8'), before, 'a run that refused an addon attests nothing')
   }))
 
+  // As node-gyp-build 4.6.0 on loads one, by its absolute path from its own node-gyp-build.js, which a run keys from
+  // there. Its read of the caller's package.json is unguarded here, so a refusal of that shows too.
+  for (const flags of [['--lock=frozen'], ['--bundle=load'], ['--lock=frozen', '--bundle=frozen'], ['--lock=add', '--bundle=add']]) {
+    test(`run ${flags.join(' ')} loads the prebuild node-gyp-build picks, and refuses another in its place`, { skip }, withTmp(async (t, tmp) => {
+      project(tmp, { 'index.js': "console.log('loaded', typeof require('dep'))\n" })
+      const gyp = join(tmp, 'node_modules', 'node-gyp-build')
+      const tuple = `${process.platform}-${process.arch}`
+      const dep = join(tmp, 'node_modules', 'dep')
+      mkdirSync(gyp, { recursive: true })
+      mkdirSync(join(dep, 'prebuilds', tuple), { recursive: true })
+      writeFileSync(join(gyp, 'package.json'), JSON.stringify({ name: 'node-gyp-build', version: '4.8.4', main: 'index.js' }))
+      writeFileSync(join(gyp, 'index.js'), "module.exports = require('./node-gyp-build.js')\n")
+      writeFileSync(join(gyp, 'node-gyp-build.js'), [
+        "const path = require('path')",
+        'const runtimeRequire = require',
+        'module.exports = (dir) => {',
+        "  runtimeRequire(path.join(dir, 'package.json'))",
+        "  return runtimeRequire(path.join(dir, 'prebuilds', `${process.platform}-${process.arch}`, 'dep.node'))",
+        '}',
+      ].join('\n'))
+      writeFileSync(join(dep, 'package.json'), JSON.stringify({ name: 'dep', version: '1.0.0' }))
+      writeFileSync(join(dep, 'index.js'), "module.exports = require('node-gyp-build')(__dirname)\n")
+      const own = `node_modules/dep/prebuilds/${tuple}/dep.node`
+      writeFileSync(join(tmp, own), ADDON)
+
+      await attest(t, tmp, flags)
+      await loads(t, tmp, [...flags, 'index.js'])
+      swap(tmp, own)
+      const bundled = flags.some((flag) => flag.startsWith('--bundle='))
+      await refuses(t, tmp, [...flags, 'index.js'], bundled ? 'bundle carries' : 'lockfile records', '', own)
+    }))
+  }
+
   test('run in node_modules scope holds a dependency\'s addon, and not the project\'s own', { skip }, withTmp(async (t, tmp) => {
     project(tmp, { 'index.js': `${LOADS}console.log('dep', typeof require('dep'))\n` })
     const dep = join(tmp, 'node_modules', 'dep')

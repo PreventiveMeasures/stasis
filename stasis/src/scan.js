@@ -95,6 +95,13 @@ function nativePattern(node) {
   return RELATIVE_REQUEST.test(path) && path.endsWith(NATIVE_EXT) ? path : null
 }
 
+const NODE_GYP_BUILD = 'node-gyp-build'
+
+// `require('node-gyp-build')(__dirname)`, as bufferutil and utf-8-validate load their addon.
+const loadsPrebuilds = ({ callee, arguments: args }) =>
+  callee.type === 'CallExpression' && callee.callee.type === 'Identifier' && callee.callee.name === 'require' &&
+  literalSpec(callee.arguments[0]) === NODE_GYP_BUILD && args.length === 1 && args[0].type === 'Identifier' && args[0].name === '__dirname'
+
 const NO_CHILD_KEYS = new Set(['type', 'loc', 'range', 'start', 'end'])
 
 // Where `fn` returns a list, that is walked in place of the node's children.
@@ -134,6 +141,8 @@ function collectSpecifiers(program, defines = new Map(), typesOnly = () => false
     if (node.type === 'CallExpression') {
       const { callee, arguments: args } = node
       if (callee.type === 'Identifier' && callee.name === 'require' && args.length >= 1) pushSpec('require', args[0])
+      // Beside the edge of its own require(), which the walk reaches inside it.
+      else if (loadsPrebuilds(node)) specs.push({ kind: 'require', spec: NODE_GYP_BUILD, prebuilds: true })
     } else if (node.type === 'ImportExpression') {
       pushSpec('dynamic-import', node.source)
     } else if (node.type === 'TSImportEqualsDeclaration') {
@@ -247,7 +256,7 @@ export class Scan {
     return this
   }
 
-  #takeIn(url, { file, imports, unresolved, parseErrors, queued }, queue) {
+  #takeIn(url, { file, imports, unresolved, parseErrors, queued, loans = [] }, queue) {
     this.files.set(url, file)
     for (const e of file.edges) if (e.native && e.child) this.#natives.add(e.child)
     for (const [key, specMap] of imports) nestedMap(this.imports, key).set(url, specMap)
@@ -255,6 +264,49 @@ export class Scan {
     // Not push(...): a file may miss more than a call takes arguments.
     for (const miss of unresolved) this.unresolved.push(miss)
     for (const child of queued) queue.push(child)
+    for (const loan of loans) upsert(this.#loans, loan.parent, () => []).push(loan)
+    for (const parent of new Set([url, ...loans.map((loan) => loan.parent)])) this.#repay(parent, queue)
+  }
+
+  // Edges a file's scan finds of another file, by loader URL: node-gyp-build's, given by each caller.
+  #loans = new Map()
+
+  // Onto the loader's record once it is scanned, whichever comes first; never the memo's own objects.
+  #repay(url, queue) {
+    const loans = this.#loans.get(url)
+    let file = this.files.get(url)
+    if (loans === undefined || file === undefined) return
+    this.#loans.delete(url)
+    for (const { key, edges } of loans) {
+      const fresh = edges.filter((e) => !file.edges.some((had) => had.kind === e.kind && had.spec === e.spec))
+      if (fresh.length === 0) continue
+      file = { ...file, edges: [...file.edges, ...fresh] }
+      const byParent = nestedMap(this.imports, key)
+      byParent.set(url, new Map([...byParent.get(url) ?? [], ...fresh.map((e) => [e.spec, e.child])]))
+      for (const e of fresh) {
+        if (e.native) this.#natives.add(e.child)
+        queue.push(e.child)
+      }
+    }
+    this.files.set(url, file)
+  }
+
+  // The file of node-gyp-build that requires the addon, by its absolute path: its node-gyp-build.js from 4.6.0, its
+  // main before. None where `node-gyp-build` resolves to no such package (an npm alias of another).
+  #prebuildsLoader(file, conditions) {
+    const resolved = this.#resolveSpec(file, NODE_GYP_BUILD, conditions)
+    if (resolved.path === undefined) return null
+    const dir = dirname(resolved.path)
+    if (readJson(join(dir, 'package.json'), this.host)?.name !== NODE_GYP_BUILD) return null
+    const split = join(dir, 'node-gyp-build.js')
+    return this.host.stat(split)?.isFile() ? realpathOr(split, this.host) : resolved.path
+  }
+
+  // What node-gyp-build may load of the package at `dir`: each `prebuilds/<platform>-<arch>/*.node`, any platform's.
+  #prebuildsIn(dir) {
+    const prebuilds = join(dir, 'prebuilds')
+    return this.#namesIn(prebuilds).flatMap((tuple) =>
+      this.#namesIn(join(prebuilds, tuple)).filter((name) => name.endsWith(NATIVE_EXT)).map((name) => join(prebuilds, tuple, name)))
   }
 
   // Kept whole where reading it touched no package not unpacked yet (`host.touches()`), else its parse alone.
@@ -310,7 +362,7 @@ export class Scan {
       const result = this.parseFile(entry)
       if (result.crash !== undefined || result.errors.length > 0) return false // the scan reports it
       for (const s of this.#specifiersOf(entry, result)) {
-        const tell = s.dynamic ? null : this.#importTell(entry, result.format, s)
+        const tell = s.dynamic || s.prebuilds ? null : this.#importTell(entry, result.format, s)
         if (tell === false) return false
         told ||= tell
       }
@@ -486,8 +538,8 @@ export class Scan {
     const file = fileURLToPath(url)
     const ext = extname(file)
     const stylesheet = stylesheetFormat(file)
-    const scanned = { imports: new Map(), unresolved: [], parseErrors: [], queued: [] }
-    const { imports, unresolved, parseErrors, queued } = scanned
+    const scanned = { imports: new Map(), unresolved: [], parseErrors: [], queued: [], loans: [] }
+    const { imports, unresolved, parseErrors, queued, loans } = scanned
     // `resource: true` is what both bundle builders key off; they derive its format from its bytes.
     const leaf = stylesheet !== undefined ? null
       : ext === '.json' ? { format: 'json', edges: [] }
@@ -554,6 +606,31 @@ export class Scan {
       }
       return named
     }
+    // node-gyp-build requires each by its absolute path: an edge of its loader, keyed from there as a run keys one
+    // (State's #canonicalSpecifier). Its lookup of the caller's package.json too, for a `<NAME>_PREBUILD` override.
+    const addPrebuilds = () => {
+      if (this.customResolve) return
+      const conditions = this.#nodeConditions('require')
+      const loader = this.#prebuildsLoader(file, conditions)
+      if (loader === null) return
+      const dir = realpathOr(dirname(file), this.host)
+      const lent = []
+      for (const target of [join(dir, 'package.json'), ...this.#prebuildsIn(dir)]) {
+        const rel = relative(dirname(loader), target)
+        const spec = rel.startsWith('.') ? rel : `./${rel}`
+        let childPath
+        try {
+          childPath = this.host.resolve(loader, spec, conditions)
+        } catch {
+          continue
+        }
+        const native = extname(target) === NATIVE_EXT
+        // A directory names no addon, whatever Node resolves it to.
+        if (extname(childPath) !== extname(target) || this.excludes?.(childPath) !== undefined) continue
+        lent.push({ kind: 'require', spec, child: pathToFileURL(childPath).toString(), ...(native ? { native } : {}) })
+      }
+      if (lent.length > 0) loans.push({ parent: pathToFileURL(loader).toString(), key: [...conditions].join(', '), edges: lent })
+    }
     // `spec`: the one that missed, without a suffix where it has one.
     const addUnresolved = (s, spec, { reason, target }, conditions) => {
       const typescriptURL = this.#typescriptCandidate(file, spec, conditions, s.spec)
@@ -568,6 +645,10 @@ export class Scan {
         const hit = this.#cssResolver(file, s.kind, s.spec)
         if (hit !== null) addChild(s, s.kind === 'css-url' ? CSS_URL_CONDITIONS : CSS_IMPORT_CONDITIONS, hit.url, fileURLToPath(hit.url))
         else if (cssRequests(s.spec).length > 0) addMiss(s, 'MODULE_NOT_FOUND')
+        continue
+      }
+      if (s.prebuilds) {
+        addPrebuilds()
         continue
       }
       if (s.dynamic) {
