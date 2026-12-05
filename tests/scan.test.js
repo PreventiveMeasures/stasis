@@ -228,6 +228,24 @@ test('scan salvages edges from a script (CJS) file with a parse error (import.me
   t.assert.ok([...result.files.keys()].some((u) => u.endsWith('/extra.cjs')), 'salvaged edges must be walked')
 }))
 
+test('scan reads and resolves an entry given as a link from its target, as node does its main, recorded at the path given', withTmp((t, tmp) => {
+  writeTree(tmp, {
+    'package.json': { name: 'root', version: '1.0.0' },
+    'app/package.json': { name: 'app', version: '1.0.0', type: 'module' },
+    'app/a.js': "import used from 'used'\nimport './b.js'\n",
+    'app/b.js': '',
+    'app/node_modules/used/package.json': { name: 'used', version: '1.0.0' },
+    'app/node_modules/used/index.js': 'module.exports = 1\n',
+  })
+  symlinkSync(join('app', 'a.js'), join(tmp, 'entry.js'))
+  const result = scan([join(tmp, 'entry.js')]).toRelative(tmp)
+  t.assert.deepStrictEqual([...result.entries], ['entry.js'])
+  t.assert.deepStrictEqual([...result.files.keys()].toSorted(), ['app/b.js', 'app/node_modules/used/index.js', 'entry.js'])
+  t.assert.equal(result.files.get('entry.js').format, 'module')
+  t.assert.deepStrictEqual(result.unresolved, [])
+  t.assert.deepStrictEqual(Object.fromEntries(result.imports.get('node, import, module-sync, node-addons').get('entry.js')), { used: 'app/node_modules/used/index.js', './b.js': 'app/b.js' })
+}))
+
 test('scan parses a top-level return or new.target in CJS cleanly, as Node\'s module wrapper allows', withTmp((t, tmp) => {
   // Node runs CJS inside a wrapper function, so both are legal at the top level. Every way a file
   // is CJS must parse clean: .cjs, .js under "type": "commonjs", and a typeless .js Node detects
@@ -1378,6 +1396,15 @@ test('impliesTypescript: no tell where tsc\'s pick for a .js import lies in node
   t.assert.equal(impliesTypescript([join(tmp, 'entry.ts')]), false)
   writeFileSync(join(tmp, 'x.tsx'), 'export const x: number = 2\n')
   t.assert.equal(impliesTypescript([join(tmp, 'entry.ts')]), false)
+}))
+
+test("impliesTypescript reads an entry given as a link from its target, as the scan does", withTmp((t, tmp) => {
+  // tsc's pick for ./x.js lies beside the target, not beside the link.
+  mkdirSync(join(tmp, 'app'))
+  writeFileSync(join(tmp, 'app', 'index.ts'), 'import { x } from "./x.js"\nexport const v: number = x\n')
+  writeFileSync(join(tmp, 'app', 'x.ts'), 'export const x: number = 1\n')
+  symlinkSync(join('app', 'index.ts'), join(tmp, 'entry.ts'))
+  t.assert.equal(impliesTypescript([join(tmp, 'entry.ts')]), true)
 }))
 
 test('impliesTypescript parses CommonJS entries as the scan does (top-level return)', withTmp((t, tmp) => {

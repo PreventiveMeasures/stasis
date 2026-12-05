@@ -257,6 +257,30 @@ test("buildVfsBundle takes a lockfile stasis.config.json names above it, its wor
   t.assert.equal(named.root, detected.root)
 })
 
+test("buildVfsBundle and buildGitHubBundle take in what an entry given as a link imports from beside its target, as node resolves its main", async (t) => {
+  const files = {
+    'package.json': json({ name: 'root', version: '1.0.0', private: true }),
+    'pnpm-workspace.yaml': 'packages:\n  - app\n',
+    'pnpm-lock.yaml': pnpmLock({ '.': [], app: ['used'] }),
+    'app/package.json': json({ name: 'app', version: '1.0.0', type: 'module', dependencies: { used: '1.0.0' } }),
+    'app/a.js': "import used from 'used'\nimport './b.js'\n",
+    'app/b.js': '',
+    'entry.js': { symlink: 'app/a.js' },
+  }
+  const check = ({ bundle }) => {
+    t.assert.deepStrictEqual([...bundle.entries], ['entry.js'])
+    t.assert.deepStrictEqual([...bundle.sources.keys()].toSorted(), ['app/b.js', 'entry.js', 'node_modules/.pnpm/used@1.0.0/node_modules/used/index.js'])
+    t.assert.equal(bundle.formats.get('entry.js'), 'module')
+  }
+  check(await buildVfsBundle({ vfs: vfsOf(files), entries: ['entry.js'], cache: store() }))
+  check(await buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient(files), entries: ['entry.js'], cache: store() }))
+  // In the format the target's own name gives it, not the link's.
+  const named = { ...files, 'app/c.cjs': "require('used')\n", 'entry.mjs': { symlink: 'app/c.cjs' } }
+  const { bundle } = await buildVfsBundle({ vfs: vfsOf(named), entries: ['entry.mjs'], cache: store() })
+  t.assert.deepStrictEqual([...bundle.sources.keys()].toSorted(), ['entry.mjs', 'node_modules/.pnpm/used@1.0.0/node_modules/used/index.js'])
+  t.assert.equal(bundle.formats.get('entry.mjs'), 'commonjs')
+})
+
 test("buildVfsBundle refuses stasis.config.json's lockfiles a tree can't be laid out of, before anything is fetched", async (t) => {
   const refused = async (files, options, message) => {
     const cache = store()
