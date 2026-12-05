@@ -521,6 +521,7 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   // What the app's packages read at runtime by a path no import spells (package-rules.js): the app's, as its graph is.
   const reads = packageReads([...scanner.files.keys()].map((url) => fileURLToPath(url)), {
     host, within: (path) => isPathWithin(state.root, path), excluded: (path) => excludes?.(path) !== undefined, shown: (path) => relative(baseDir, path),
+    kept: keptAcross('package reads', host, memo),
   })
   if (memo && host.touches() > 0) throw new Error('buildJsBundle: this round reads a package not unpacked yet')
   const scans = [...traced.scanned, { scanner, leftOut, reasonOf: () => 'bundle' }]
@@ -1166,7 +1167,9 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
   if (restrict !== null && !voided()) refuseRestricted(usesEmpty && metroEmpty !== null ? [...metroTaken, metroEmpty] : metroTaken, restrict, host)
   // What the app's packages read at runtime by a path no import spells (package-rules.js), before the configs' files.
   if (!voided()) {
-    const reads = packageReads(reached, { host, within: (path) => relWithin(path) !== null, excluded: (path) => !present(path), shown: (path) => toPosix(relative(baseDir, path)) })
+    const reads = packageReads(reached, {
+      host, within: (path) => relWithin(path) !== null, excluded: (path) => !present(path), shown: (path) => toPosix(relative(baseDir, path)), kept: keptAcross('package reads', host, memo),
+    })
     for (const { file, resource, format } of reads) reach(file, resource, format)
   }
 
