@@ -13,7 +13,7 @@ import { getParser, literalSpec, syntaxErrors, walkAst } from './scan.js'
 const CONFIG_FILES = new Set(['next.config.js', 'next.config.mjs', 'next.config.ts', 'next.config.mts'])
 const DEFAULT_PAGE_EXTENSIONS = ['tsx', 'ts', 'jsx', 'js']
 
-const isNextConfig = (entry) => typeof entry === 'string' && CONFIG_FILES.has(basename(entry))
+export const isNextConfig = (entry) => typeof entry === 'string' && CONFIG_FILES.has(basename(entry))
 
 export const nextConfigIn = (dir, host = diskHost) => [...CONFIG_FILES].find((file) => isFile(join(dir, file), host))
 
@@ -138,8 +138,10 @@ export function nextAppFiles(name, configFile, { host = diskHost, define, shown 
 }
 
 // A file given twice, however spelled, is kept where it first is.
-export function withNextEntries(name, entries, cwd, { host = diskHost, define } = {}) {
-  if (!Array.isArray(entries) || !entries.some(isNextConfig)) return entries
+export function withNextEntries(name, entries, cwd, { host = diskHost, define, next = false } = {}) {
+  const configs = Array.isArray(entries) && entries.some(isNextConfig)
+  if (next && !configs) throw new Error(`${name}: --next takes a next.config.* entry, which none of the entries is`)
+  if (!configs) return entries
   const shown = (path) => toPosix(relative(cwd, path)) || '.'
   const expanded = entries.flatMap((entry) => {
     const abs = resolve(cwd, entry)

@@ -6,7 +6,7 @@ without executing anything: the static counterpart of
 Native app, a library's entry points).
 
 ```sh
-stasis bundle [--deptree] [--scope=(node_modules|full)] [--conditions=cond1,cond2] [--mainFields=field1,field2] [--jsx] [--flow] [--typescript [--tsconfig=path/to/tsconfig.json]] [--resources=ext,ext] [--define=K=V ...] [--package-json] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.(js|ts|jsx|tsx|css) ...
+stasis bundle [--deptree] [--scope=(node_modules|full)] [--conditions=cond1,cond2] [--mainFields=field1,field2] [--jsx] [--flow] [--typescript [--tsconfig=path/to/tsconfig.json]] [--resources=ext,ext] [--define=K=V ...] [--package-json] [--next] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.(js|ts|jsx|tsx|css) ...
 stasis bundle [--deptree] --metro [--metro-resolver] [--babel|--babel-aliases=path/to/aliases.json] --platforms=ios,android [--platforms=web] [--typescript [--tsconfig=path/to/tsconfig.json]] [--resources=ext,ext] [--define=K=V ...] [--package-json] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.(js|ts|jsx|tsx|css) ...
 stasis bundle [--deptree] [--babel] [--metro-resolver] [--flow] [--cargo] [--cargo-target=(triple|host)] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--add] [--format=(br|tgz)] [--output=(path|-)] [entry ...]   # the entries' options from stasis.config.json
 ```
@@ -35,6 +35,7 @@ For Solidity, PHP, Bash, Rust and TEAL, see [Other languages](#other-languages).
 | `--resources=png,svg` | Carry reached non-code files as resources instead of failing on them, see [Resources and manifests](#resources-and-manifests). |
 | `--define=K=V` | A global's value in the build (`__DEV__=false`); repeatable. See [Defines](#defines---define). |
 | `--package-json` | Also bundle each bundled module's `package.json`, see [Resources and manifests](#resources-and-manifests). |
+| `--next` | With a `next.config.*` entry: also carry what `next build` and `next start` read besides the app's imports (Next, its per-platform builds, its configs), see [Next.js toolchain](#nextjs-toolchain---next). Not with `--metro`, `--mainFields` or `--scope=node_modules`. |
 | `--brotli-quality=0..11` | Compression level, default `6`. |
 
 `stasis.config.json` also sets:
@@ -325,6 +326,115 @@ dependencies are installed in.
 ```json
 { "entries": { "apps/web/next.config.ts": { "typescript": true, "resources": ["svg", "woff2"] } } }
 ```
+
+### Next.js toolchain (`--next`)
+
+The app's files are what Next compiles; `next build` and `next start` read much
+more. With `--next` (`"next": true` in the entry's options), the bundle also
+carries it, so the app builds and serves from the bundle's files alone, with
+nothing installed:
+
+```json
+{ "entries": { "apps/web/next.config.ts": { "typescript": true, "next": true, "resources": ["svg"] } }, "extra": ["apps/web/public"] }
+```
+
+- **Next**, the `next` package installed for the app, whole (its `.map` files,
+  its own `node_modules` and any name no bundle may carry, such as an
+  `.env.example`, aside): Turbopack and Next's server read its files by paths no
+  import spells. Next's own `dependencies` (`@swc/helpers`, `styled-jsx`,
+  `@next/env`, ...) are carried whole too: Turbopack resolves Next's files into
+  them by conditions and fields Node's resolution doesn't take.
+- **What Node loads from there**: each JS file of those packages is scanned as
+  Node runs it (under `require` and `import`), and what it reaches carried:
+  `sharp`, `semver`, `react-dom`'s server builds.
+- **Per-platform builds**: each package reached, by the app or by Next, whose
+  `optionalDependencies` hold installed packages with an `os`, `cpu` or `libc`
+  is carried with those packages whole, theirs in turn: Turbopack
+  (`@next/swc-*`), `sharp`'s build and the libvips it loads, `lightningcss`'s
+  and Tailwind's `oxide`. Only those installed are carried, so the bundle builds
+  on the platform it was made on. A per-platform package's loader misses the
+  builds of other platforms, and computes the name of its own: neither is
+  reported, nor is a miss in Next or its dependencies, which Turbopack resolves
+  through its own aliases.
+- **Configs** Next and its loaders find by name, from the config's directory:
+  the nearest PostCSS config (`postcss.config.*`, `.postcssrc*`, as Turbopack
+  finds them) and each plugin it names by string, or the `package.json`'s
+  `postcss`; a Babel config (`.babelrc*`, `babel.config.*`) and the plugins and
+  presets it names; `tailwind.config.*`, `jsconfig.json`; the nearest
+  `.browserslistrc` or `browserslist`; and the `tsconfig.json` (or
+  `typescript.tsconfigPath`, which must be a string) with each config it
+  `extends`. A plugin's own imports are followed, as Next's are; one that a
+  config names but isn't installed is warned of and left out. A YAML PostCSS
+  config is refused, its plugins unread: write it as `postcss.config.mjs` or
+  JSON.
+- **The root**: each `package.json`, `pnpm-workspace.yaml`, `lerna.json` and
+  lockfile from the app's directory up to the bundle's root, which Next finds
+  its root by, so no `outputFileTracingRoot` is needed.
+- **TypeScript's setup**, which Next checks for even with type checking off,
+  for an app with a `tsconfig.json` or TypeScript files: `typescript`'s
+  `package.json`, `lib/typescript.js`, and the `tsc` its `bin` names with what
+  that requires (`experimental.useTypeScriptCli`, the default); `@types/react`'s
+  and `@types/node`'s `package.json` and `index.d.ts`. No other declaration is
+  carried, so type checking can't run from the bundle: set
+  `typescript.ignoreBuildErrors` in the config, and check types where the app is
+  installed (CI).
+- Each bundled package's `package.json`, as with
+  [`--package-json`](#resources-and-manifests).
+
+Not carried: a package's `bundledDependencies`, in its own `node_modules`,
+which no lockfile locks (Tailwind's WASM fallback); `public`, which goes in
+[`extra`](file-formats.md#stasisconfigjson); `.env` files; and what
+`next build` writes (`.next`, `next-env.d.ts`). The bundle holds files, not a
+package manager's links: an npm or Yarn `node_modules` tree resolves as
+[extracted](extract.md), while a pnpm one needs the links its lockfile lays out
+(each importer's `node_modules`, `node_modules/.pnpm/node_modules`), which
+`stasis extract` doesn't write. Nor are `node_modules/.bin` links carried: run
+`node node_modules/next/dist/bin/next build` (and `start`).
+
+`--next` needs a `next.config.*` among the entries, a full-scope build, and
+`next` installed for each app; it is refused otherwise.
+
+#### Deployed and build-only code
+
+The bundle's `reason` map tells what a deployment of the app runs from what
+only `next build` reads. What a deployment runs is attributed to `bundle`, as
+the app's own graph is; the rest `--next` carries, to `bundle:next:build`
+(`stasis audit --reason=bundle:next:build`, or `--reason=build`), as a
+[`--metro`](#metro---metro) build's own dependencies go to `bundle:metro:build`.
+Unlike `--metro`'s `bundle:metro` sources, deployed code runs under Node, so it
+keeps `bundle`. A package with files of both (Next, for one) is both
+consumers' in `stasis audit`, and so is its `package.json`. A deployment runs:
+
+- The app's graph: its entries, what they import, and the `package.json` that
+  `next start` reads.
+- Next's own code, as far as Node's resolution reaches it, statically, from
+  Next's server (`dist/server/next-server.js` and the `*.runtime.prod.js`
+  runtimes, as a standalone server starts too); what `next start` runs
+  (`bin/next`'s requires, but the commands it runs other than `next start`);
+  what `next build` compiles into each route and the client (the route
+  templates, client entries and polyfills, and the React Next vendors, which it
+  compiles the app's React from); the `*.external.js` modules a compiled route
+  requires; and what the app imports of Next. Next's ESM build counts as its
+  CommonJS one, which Turbopack compiles the client from. It stops where Next's
+  own trace of its server stops (`collect-build-traces.js`: the `.dev.js`
+  runtimes, `compiled/webpack`, `dist/pages`, ...) and at Next's dev server,
+  which `next dev` alone starts. Next's other files (data, styles, licenses, a
+  `package.json`) go with the package they ship in, Next or one it vendors
+  (`compiled/webpack`): deployed where code of it is.
+- Every other package that code or the app reaches, whole (a bundler resolves
+  it by fields Node's resolution doesn't take), with its per-platform builds;
+  React's development builds (installed or vendored) aside. Next's own
+  per-platform builds (`@next/swc-*`) are only a `next.config.ts`'s, which
+  `next start` compiles with them, reading the `tsconfig.json` (with each config
+  it `extends`) as it does.
+
+The rest is `bundle:next:build`: the rest of Next (its build, `compiled/webpack`,
+Babel, the dev server, ...), the configs and the plugins they name (PostCSS,
+Tailwind and its `oxide`, `lightningcss`, ...), TypeScript's setup, the root's
+files, and React's development builds. Reachability is static, so it errs
+toward deployed: what a deployed file requires on a path a deployment doesn't
+take counts as deployed (`caniuse-lite`, through the browserslist that Next's
+SWC options read).
 
 ## Resolution
 

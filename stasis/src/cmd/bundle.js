@@ -13,7 +13,8 @@ import { METRO_RELEASE_DEFINE, parseDefine } from '../define.js'
 import { METRO_ASSET_EXTS, METRO_ASSET_RESOLUTIONS, METRO_SOURCE_EXTS, createFieldResolver, resolveConditions } from '../resolve-fields.js'
 import { discoverTsconfig, isDir, isFile, loadTsconfigPaths, packageTsconfigPaths, tsconfigOutputsOf } from '../resolve-typescript.js'
 import { ASSET_REGISTRY, createMetroResolver } from '../metro-resolver.js'
-import { withNextEntries } from '../next-entries.js'
+import { isNextConfig, withNextEntries } from '../next-entries.js'
+import { traceNextToolchain } from '../next-toolchain.js'
 import { CSS_KINDS } from '../css.js'
 import { createAliases, createBabelAliases, createBabelTypeImportsKept } from '../babel.js'
 import { AUTO_INCLUDES, RN_CORE_INCLUDE_FILES, linkedNativePackages, linkedPackages, listing, looksNative, metroAssetFiles, nativeInputs } from '@exodus/stasis-plugins/metro-native'
@@ -483,7 +484,7 @@ function typescriptOf(typescript, entries, contextsOf, { baseDir, tsconfig, host
 }
 
 // Scanned statically: no user code runs.
-export async function buildJsBundle({ cwd = process.cwd(), env = process.env, entries, scope, conditions = [], jsx = false, flow = false, typescript = false, tsconfig, resources, define, packageJSON = false, host = diskHost, innermostRoot = false, extra = false, outputsAt = () => [], memo, generated, policy = null } = {}) {
+export async function buildJsBundle({ cwd = process.cwd(), env = process.env, entries, scope, conditions = [], jsx = false, flow = false, typescript = false, tsconfig, resources, define, packageJSON = false, next = false, host = diskHost, innermostRoot = false, extra = false, outputsAt = () => [], memo, generated, policy = null } = {}) {
   assertEntries('buildJsBundle', entries, 'js', 'JS/TS/CSS file')
   const baseDir = resolve(cwd)
   const absEntries = entries.map((e) => resolve(baseDir, e))
@@ -498,9 +499,11 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   const typescriptOptions = typescriptOf(typescript, absEntries, (typescriptPaths) => [{ ...scanOptions, typescriptPaths }], { baseDir, tsconfig, host, env })
   const scanned = scan(absEntries, { ...scanOptions, ...typescriptOptions, resources: resourceSet, memo: memo ? nestedMap(memo, 'js') : null, missTargets: generated !== undefined })
   if (memo && host.touches() > 0) throw new Error('buildJsBundle: this round reads a package not unpacked yet')
+  // Next's package, whose files --next carries, holds the root as the app's dependencies do.
+  const nextPackages = next ? absEntries.filter(isNextConfig).map((file) => requireFrom(dirname(file), 'next/package.json', host)).filter((file) => file !== undefined) : []
   // A root holding a stasis file is the project's own choice, whose config the build takes.
   if (innermostRoot && !ROOT_FILES.some((file) => host.stat(join(state.root, file)) !== null)) {
-    const root = innermostRootOf(baseDir, [...scanned.files.keys()].map((url) => host.realpath(fileURLToPath(url))), state.root, host)
+    const root = innermostRootOf(baseDir, [...[...scanned.files.keys()].map((url) => host.realpath(fileURLToPath(url))), ...nextPackages], state.root, host)
     // The State's walk up from cwd stops at PROJECT_CWD, as it does where yarn sets it.
     if (root !== state.root) state = new State(baseDir, { ...stateOptions, env: { ...env, PROJECT_CWD: root } })
   }
@@ -509,15 +512,24 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
     throw new Error(`buildJsBundle: ${relative(baseDir, fileURLToPath(url))} is outside the project root${root}`)
   })
   reportScanIssues(scanner, leftOut, { baseDir, generated, root })
-  for (const [url, info] of scanner.files) {
-    state.addFile(url, info.resource ? { resource: true, reason: 'bundle' } : { format: info.format, isEntry: scanner.entries.has(url), reason: 'bundle' })
+  // Its toolchain's graph beside the app's, which takes a file of both, and its edges.
+  const traced = next ? nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typescriptOptions, memo }) : { scanned: [], files: [] }
+  const scans = [...traced.scanned, { scanner, leftOut, reasonOf: () => 'bundle' }]
+  for (const { scanner: { files }, reasonOf } of scans) {
+    for (const [url, info] of files) {
+      const reason = reasonOf(url)
+      state.addFile(url, info.resource ? { resource: true, reason } : { format: info.format, isEntry: scanner.entries.has(url), reason })
+    }
   }
+  for (const { file, kind, reason } of traced.files) state.addFile(pathToFileURL(file).toString(), { ...kind, reason })
   // Keyed '*' only where every context resolves alike and none misses, so no context is served another's file.
-  const missed = new Set([...scanner.unresolved, ...leftOut].filter((u) => u.spec !== undefined).map((u) => `${u.parentURL}\0${u.spec}`))
+  const missed = new Set(scans.flatMap((one) => [...one.scanner.unresolved, ...one.leftOut]).filter((u) => u.spec !== undefined).map((u) => `${u.parentURL}\0${u.spec}`))
   const byParent = new Map()
-  for (const [key, parents] of scanner.imports) {
-    for (const [parentURL, specs] of parents) {
-      for (const [spec, childURL] of specs) nestedMap(nestedMap(byParent, parentURL), spec).set(key, childURL)
+  for (const { scanner: { imports } } of scans) {
+    for (const [key, parents] of imports) {
+      for (const [parentURL, specs] of parents) {
+        for (const [spec, childURL] of specs) nestedMap(nestedMap(byParent, parentURL), spec).set(key, childURL)
+      }
     }
   }
   for (const [parentURL, bySpec] of byParent) {
@@ -531,8 +543,36 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
     }
   }
   if (extra) state.includeExtra({ outputs: outputsAt(state.root), resources: resources === undefined ? undefined : resourceSet })
-  if (packageJSON || state.config.packageJSON) state.includePackageJson()
+  // Turbopack and Node resolve each package by its manifest.
+  if (packageJSON || next || state.config.packageJSON) state.includePackageJson()
   return state
+}
+
+// --next: what `next build` and `next start` read besides the app's imports, traced as Node runs it. What a deployment
+// runs is the app's as its imports are (`bundle`); what only the build reads, NEXT_BUILD's.
+const NEXT_BUILD = 'bundle:next:build'
+
+function nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typescriptOptions, memo }) {
+  if (!state.config.full) throw new Error(`buildJsBundle: --next can't build a ${state.config.scope}-scope bundle`)
+  const label = "Next's toolchain"
+  const traced = traceNextToolchain('buildJsBundle', [...scanner.entries].map((url) => fileURLToPath(url)), {
+    host, root: state.root, reached: [...scanner.files.keys()], excludes, ...typescriptOptions, memo: memo ? nestedMap(memo, label) : null, shown: (path) => toPosix(relative(baseDir, path)),
+  })
+  if (memo && host.touches() > 0) throw new Error('buildJsBundle: this round reads a package not unpacked yet')
+  const within = (url) => isPathWithin(state.root, fileURLToPath(url))
+  const outside = (url) => {
+    throw new Error(`buildJsBundle: ${relative(baseDir, fileURLToPath(url))}, of ${label}, is outside the project root${root}`)
+  }
+  const { scanner: toolchain, leftOut } = withinRoot(traced.scanner, within, outside)
+  const heard = { ...toolchain, unresolved: toolchain.unresolved.filter((u) => !traced.quiet(u)), parseErrors: toolchain.parseErrors.filter((p) => !traced.quiet({ parentURL: p.url })) }
+  reportScanIssues(heard, leftOut.filter((u) => !traced.quiet(u)), { baseDir, label, root })
+  const urls = traced.files.map((file) => pathToFileURL(file).toString())
+  const astray = urls.find((url) => !within(url))
+  if (astray !== undefined) outside(astray)
+  const reasonOf = (file) => (traced.deployed(file) ? 'bundle' : NEXT_BUILD)
+  const files = traced.files.filter((_, i) => !scanner.files.has(urls[i])).map((file) => ({ file, kind: traced.kindOf(file), reason: reasonOf(file) }))
+  const scanned = { scanner: { ...toolchain, files: new Map([...toolchain.files].filter(([url]) => !scanner.files.has(url))) }, leftOut, reasonOf: (url) => reasonOf(fileURLToPath(url)) }
+  return { scanned: [scanned], files }
 }
 
 function rootedBy(dir, host = diskHost, hint = '') {
@@ -681,7 +721,7 @@ function packageDirFrom(dir, name, host, via = []) {
   return from
 }
 
-function requireFrom(dir, spec, host) {
+export function requireFrom(dir, spec, host) {
   try {
     return host.resolve(join(dir, 'package.json'), spec, NODE_REQUIRE_CONDITIONS)
   } catch {
@@ -689,7 +729,7 @@ function requireFrom(dir, spec, host) {
   }
 }
 
-const parseModule = (file, host, source = host.readFile(file).toString('utf8')) => getParser().parseSync(file, source, { sourceType: 'unambiguous' }).program
+export const parseModule = (file, host, source = host.readFile(file).toString('utf8')) => getParser().parseSync(file, source, { sourceType: 'unambiguous' }).program
 
 function memberCall(node, object) {
   if (node?.type !== 'CallExpression' || node.callee.type !== 'MemberExpression' || node.callee.computed) return undefined
@@ -716,7 +756,7 @@ const BABEL_PREFIX = { plugin: /^(?!@|module:|[^/]+\/|babel-plugin-)/u, preset: 
 const BABEL_ORG = { plugin: /^(@babel\/)(?!plugin-|[^/]+\/)/u, preset: /^(@babel\/)(?!preset-|[^/]+\/)/u }
 const OTHER_ORG = { plugin: /^(@(?!babel\/)[^/]+\/)(?![^/]*babel-plugin(?:-|\/|$)|[^/]+\/)/u, preset: /^(@(?!babel\/)[^/]+\/)(?![^/]*babel-preset(?:-|\/|$)|[^/]+\/)/u }
 const OTHER_ORG_DEFAULT = /^(@(?!babel$)[^/]+)$/u
-const standardizeBabelName = (type, name) => (isAbsolute(name) ? name : name
+export const standardizeBabelName = (type, name) => (isAbsolute(name) ? name : name
   .replace(BABEL_PREFIX[type], `babel-${type}-`)
   .replace(BABEL_ORG[type], `$1${type}-`)
   .replace(OTHER_ORG[type], `$1babel-${type}-`)
@@ -770,7 +810,7 @@ function babelPathCall(node, file, host) {
   return null
 }
 
-function readLists(program, lists, entry) {
+export function readLists(program, lists, entry) {
   const declarators = []
   walkAst(program, (node) => {
     if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && node.init) declarators.push(node)
@@ -818,7 +858,7 @@ function readLists(program, lists, entry) {
   })
 }
 
-function babelNamedModules(file, host, { anyString = false } = {}) {
+export function babelNamedModules(file, host, { anyString = false } = {}) {
   const program = parseModule(file, host)
   const named = new Set()
   readLists(program, BABEL_LISTS, (type, node) => {
@@ -1379,7 +1419,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
   return { bundle, lockfile: deferredLockfile(bundle), stateBuilt: false, root: baseDir }
 }
 
-function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, manifests, scope, lockfile, conditions, mainFields, platforms, metro, metroResolver, babel, babelAliases, jsx, flow, typescript, tsconfig, resources, define, packageJSON, cargo, cargoFeatures, cargoNoDefaultFeatures, cargoAllFeatures, cargoTarget, cargoManifests, host = diskHost, fetched, partial = false }) {
+function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, manifests, scope, lockfile, conditions, mainFields, platforms, metro, metroResolver, babel, babelAliases, jsx, flow, typescript, tsconfig, resources, define, packageJSON, next, cargo, cargoFeatures, cargoNoDefaultFeatures, cargoAllFeatures, cargoTarget, cargoManifests, host = diskHost, fetched, partial = false }) {
   if (!nonEmpty(entries)) throw new Error(`${name}: at least one entry file is required`)
   const dirError = directoryEntryError(entries, cwd, host, { fetched })
   if (dirError !== null) throw new Error(`${name}: ${dirError}`)
@@ -1392,7 +1432,7 @@ function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, mani
     mapping: mappingFile, manifests, cargo, 'cargo-features': nonEmpty(cargoFeatures), 'cargo-no-default-features': cargoNoDefaultFeatures,
     'cargo-all-features': cargoAllFeatures, 'cargo-target': cargoTarget, 'cargo-manifests': cargoManifests, scope: scope !== undefined,
     lockfile: lockfile !== undefined, conditions: nonEmpty(conditions), flow, typescript, mainFields: mainFields !== undefined,
-    metro: metro || nonEmpty(platforms), jsx, 'package-json': packageJSON, resources: nonEmpty(resources), define: parseDefine(name, define).size > 0,
+    metro: metro || nonEmpty(platforms), jsx, 'package-json': packageJSON, next, resources: nonEmpty(resources), define: parseDefine(name, define).size > 0,
   }
   for (const [only, what, flags] of LANGUAGE_FLAGS) {
     const flag = only === kind ? undefined : flags.find((one) => on[one])
@@ -1400,7 +1440,7 @@ function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, mani
   }
   // Checked here too, so a typo surfaces with the command name rather than deep in the scan.
   if (nonEmpty(resources)) parseResourcesOption(name, resources)
-  checkCombinations(`${name}: `, { metro, conditions, mainFields, platforms, metroResolver, babel, babelAliases, typescript, tsconfig }, partial)
+  checkCombinations(`${name}: `, { metro, conditions, mainFields, platforms, metroResolver, babel, babelAliases, typescript, tsconfig, next, scope }, partial)
   if (babelAliases !== undefined && (typeof babelAliases !== 'string' || babelAliases === '')) throw new TypeError(`${name}: babelAliases must be a path to a JSON file`)
   // A platform name becomes an edge key, which Bundle/Lockfile parse refuse with a '/', and '*' is reserved.
   for (const p of metro && Array.isArray(platforms) ? platforms : []) {
@@ -1471,7 +1511,7 @@ function withExtra(built, cwd, { outputs = [], resources, host = diskHost, name 
 async function buildOfKind(kind, { name, cwd, outputsAt = () => [], extra = true, ...options }) {
   const withExtraOf = (built, resources) => (extra ? withExtra(built, cwd, { outputs: outputsAt(resolve(cwd)), resources }) : built)
   if (kind !== 'js') return withExtraOf({ bundle: await KINDS[kind].build({ ...options, cwd }), root: resolve(cwd) })
-  const built = await buildJs({ ...options, cwd, entries: withNextEntries(name, options.entries, cwd, { define: scannedDefine(options) }), extra, outputsAt })
+  const built = await buildJs({ ...options, cwd, entries: withNextEntries(name, options.entries, cwd, { define: scannedDefine(options), next: options.next }), extra, outputsAt })
   return built.stateBuilt ? built : withExtraOf(built, options.resources)
 }
 
@@ -1610,7 +1650,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   const pms = packageManagers.map((one) => packageManagerOf(name, one))
   if (lazy) for (const one of packageManagers) checkLazy(name, one)
   // A next.config.* entry with the files of its app, as each is read below: checked, and reached for Prisma.
-  const builds = planned.map((build) => ({ ...build, entries: withNextEntries(name, build.entries, cwd, { host: project, define: scannedDefine(build) }) }))
+  const builds = planned.map((build) => ({ ...build, entries: withNextEntries(name, build.entries, cwd, { host: project, define: scannedDefine(build), next: build.next }) }))
   // That the Vfs can be globbed for `extra` is checked before anything is fetched.
   if (parseExtraOption(CONFIG_FILE, readConfigFile(name, cwd, project)?.extra).some((pattern) => !pattern.startsWith('!'))) checkGlob()
   const installDevDependencies = installsDevDependencies(name, cwd, project)

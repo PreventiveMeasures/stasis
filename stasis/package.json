@@ -73,6 +73,7 @@
     "src/metro-transformer.js",
     "src/mock.js",
     "src/next-entries.js",
+    "src/next-toolchain.js",
     "src/parse.js",
     "src/prune.js",
     "src/resolve-fields.js",
