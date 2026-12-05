@@ -1971,6 +1971,62 @@ test('scan typescriptPaths never applies to node_modules parents and never beats
   t.assert.deepStrictEqual(result.unresolved.map((u) => u.spec), ['inner'])
 }))
 
+test('scan typescriptPaths maps `#` specifiers as tsc and Next do: before `imports`, never over Node\'s resolution', withTmp((t, tmp) => {
+  writeTree(tmp, {
+    'package.json': { name: 'app', version: '0.0.0', type: 'module', imports: { '#lib/*': './lib/*.js', '#both': './both-imports.js', '#real': './real.js' } },
+    'tsconfig.json': { compilerOptions: { paths: { '#/*': ['./src/*'], '#a/*': ['./a/*'], '#b/*': ['./b/*'], '#lib/*': ['./nowhere/*'], '#both': ['./both-paths'], '#real': ['./shadow'] } } },
+    'entry.ts': [
+      'import { x } from "#/x"', 'import { y } from "#a/y.js"', 'import { z } from "#b/z"', 'import { u } from "#lib/u"',
+      'import { both } from "#both"', 'import { real } from "#real"', 'import { m } from "#/missing"',
+      'export const v = [x, y, z, u, both, real, m]', '',
+    ].join('\n'),
+    'alias.ts': 'import { x } from "#/x"\nexport const v: number = x\n',
+    'src/x.ts': 'export const x: number = 1\n',
+    'a/y.ts': 'export const y: number = 1\n',
+    'b/z/index.tsx': 'export const z: number = 1\n',
+    'lib/u.ts': 'export const u: number = 1\n',
+    'both-paths.ts': 'export const both: number = 1\n',
+    'both-imports.ts': 'export const both: number = 2\n',
+    'real.js': 'export const real = 1\n',
+    'shadow.ts': 'export const real: number = 2\n',
+  })
+  const real = realpathSync(tmp)
+  for (const typescriptPaths of [loadTsconfigPaths(join(tmp, 'tsconfig.json')), packageTsconfigPaths(tmp)]) {
+    const result = scan([join(tmp, 'entry.ts')], { typescript: true, typescriptPaths, missTargets: true })
+    t.assert.deepStrictEqual(flattenImports(result.toRelative(tmp).imports).get('entry.ts'), new Map([
+      ['#/x', 'src/x.ts'],
+      ['#a/y.js', 'a/y.ts'],
+      ['#b/z', 'b/z/index.tsx'],
+      // A `paths` target that misses falls through to `imports`, completed as tsc completes it.
+      ['#lib/u', 'lib/u.ts'],
+      // Where Node's `imports` misses, `paths` comes first, as in tsc.
+      ['#both', 'both-paths.ts'],
+      // Node's resolution through `imports` stands.
+      ['#real', 'real.js'],
+    ]))
+    t.assert.deepStrictEqual(result.unresolved.map(({ spec, targets }) => [spec, targets]), [['#/missing', [join(real, 'src', 'missing')]]])
+  }
+  // Without --typescript, a hint naming the file it would take, and the tell that implies it.
+  const typescriptPaths = packageTsconfigPaths(tmp, { lenient: true })
+  const hinted = scan([join(tmp, 'alias.ts')], { typescriptPaths }).toRelative(tmp)
+  t.assert.deepStrictEqual(hinted.unresolved.map((u) => [u.spec, u.typescript]), [['#/x', 'src/x.ts']])
+  t.assert.equal(impliesTypescript([join(tmp, 'alias.ts')], [{ typescriptPaths }]), true)
+  t.assert.equal(impliesTypescript([join(tmp, 'alias.ts')]), false)
+}))
+
+test('scan typescriptPaths maps no `#` specifier from node_modules', withTmp((t, tmp) => {
+  writeTree(tmp, {
+    'package.json': { name: 'app', version: '0.0.0', type: 'module' },
+    'tsconfig.json': { compilerOptions: { paths: { '#/*': ['./src/*'] } } },
+    'entry.ts': 'import { d } from "dep"\nexport const v: number = d\n',
+    'src/x.ts': 'export const x: number = 1\n',
+    'node_modules/dep/package.json': { name: 'dep', version: '1.0.0', type: 'module', main: 'index.js' },
+    'node_modules/dep/index.js': 'import { x } from "#/x"\nexport const d = x\n',
+  })
+  const result = scan([join(tmp, 'entry.ts')], { typescript: true, typescriptPaths: loadTsconfigPaths(join(tmp, 'tsconfig.json')), missTargets: true })
+  t.assert.deepStrictEqual(result.unresolved.map(({ spec, targets }) => [spec, targets]), [['#/x', undefined]])
+}))
+
 test('scan typescript:true never lands on a type declaration (./x.d + .ts spells one)', withTmp((t, tmp) => {
   // `./x.d` + the probed `.ts` would name x.d.ts -- types only, erased at runtime, never a target.
   writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'ts-res', version: '0.0.0' }))
