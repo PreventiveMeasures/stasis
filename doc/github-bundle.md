@@ -329,6 +329,8 @@ is taken as a directory.
 
 ## Extra files
 
+Files packages read at runtime are carried as
+[`stasis bundle`](bundle.md#files-packages-read-at-runtime) carries them.
 Files named in `stasis.config.json`'s [`extra`](file-formats.md#stasisconfigjson)
 are bundled from the commit's tree as [`stasis bundle`](bundle.md) bundles them
 from a checkout, globs and `!` entries included:

@@ -1031,6 +1031,23 @@ nearer one inside a bundled file's package (an `esm/package.json`'s
 [`stasis.config.json`](file-formats.md#stasisconfigjson) sets it for every JS
 build.
 
+## Files packages read at runtime
+
+Some packages read files by a path no import spells. Where the bundle reaches
+such a package's reading module, the files are carried too: a `.json` as JSON,
+anything else as a resource (`stasis/src/package-rules.js`). This applies to
+`--mainFields`, `--metro`, [`stasis github-bundle`](github-bundle.md) and the
+vfs API as well. Where stasis can't tell the files, it warns: list them in
+[`extra`](file-formats.md#stasisconfigjson).
+
+- **drizzle-orm**: `migrate(db, { migrationsFolder })` reads `meta/_journal.json`
+  and the `<tag>.sql` files it names (before 1.0), or each `<name>/migration.sql`
+  (1.0). The folder is read from the bundled source when it is a string, or is
+  built from `join()`/`resolve()`, `__dirname`, `import.meta.dirname`,
+  `process.cwd()`, `fileURLToPath(new URL(..., import.meta.url))` or a `const`
+  of these. A relative path is taken from the directory of the package that
+  sets it.
+
 ## Other languages
 
 `stasis bundle` also builds bundles from `.sol`, `.php`, `.sh`/`.bash`, `.rs`
