@@ -133,6 +133,8 @@ export function createFieldResolver({
   platform = null,
   preferNative = false,
   sourceExts = METRO_SOURCE_EXTS,
+  // Probed from a file in a node_modules, where they differ (Turbopack's foreign code).
+  nodeModulesSourceExts = sourceExts,
   metro = false,
   assetExts = METRO_ASSET_EXTS,
   assetResolutions = METRO_ASSET_RESOLUTIONS,
@@ -146,7 +148,7 @@ export function createFieldResolver({
   const read = (path) => manifests(path, () => readManifest(path, host))
   const outputs = typescript ? typescriptPaths?.outputs ?? tsconfigOutputsOf({ host }) : null
   const opts = { platform, preferNative, sourceExts, mainFields, typescript, outputs, host, read }
-  const fromNodeModules = { ...opts, typescript: false }
+  const fromNodeModules = typescript || nodeModulesSourceExts !== sourceExts ? { ...opts, typescript: false, sourceExts: nodeModulesSourceExts } : opts
   // Node answers a builtin name with the builtin, so a package named like one resolves through this, builtins off.
   const packageResolver = createNodeResolver(host)
   // --typescript resolves Metro's misses again over typescriptView, never from node_modules, so it never overrides Metro.
@@ -167,7 +169,7 @@ export function createFieldResolver({
   }
   // A miss pushes what it tried onto `tried` (the missTargets).
   const resolve = (parentFile, specifier, conds, tried) => {
-    const fileOpts = typescript && inNodeModules(parentFile, host) ? fromNodeModules : opts
+    const fileOpts = fromNodeModules !== opts && inNodeModules(parentFile, host) ? fromNodeModules : opts
     const probe = (base) => {
       const hit = resolveFileOrDir(base, fileOpts, tried)
       if (hit === null) tried.push(base)

@@ -795,8 +795,8 @@ test('scan follows node-gyp-build\'s prebuilds through a tree laid out in memory
   }
 }))
 
-// The files a scan of `entry` under `define` reaches, by name.
-const reached = (entry, define) => [...scan([entry], { define }).files.keys()].map((url) => basename(url)).toSorted()
+// The files a scan of `entry` under `define` (and `options`) reaches, by name.
+const reached = (entry, define, options) => [...scan([entry], { define, ...options }).files.keys()].map((url) => basename(url)).toSorted()
 
 // One file per branch: `x.js` is reached exactly where the branch that requires it can run.
 const writeBranches = (dir, entry, source, names) => {
@@ -2154,4 +2154,83 @@ test('stasis bundle of module-sync package executes the same code as plain Node'
   t.assert.equal(load.status, 0, `load stderr: ${load.stderr}`)
   t.assert.equal(load.stdout, plain.stdout,
     'static bundle must execute the same branch as plain Node; module-sync mismatch would print "IMPORT"')
+}))
+
+const edgesOf = (result, tmp, file) => result.toRelative(tmp).files.get(file).edges.map(({ kind, spec, child, asset }) => ({ kind, spec, ...(child && { child }), ...(asset && { asset }) }))
+
+test('scan follows require.resolve() of a literal as a require()\'s resolution', withTmp((t, tmp) => {
+  writeTree(tmp, {
+    'node_modules/tw/package.json': JSON.stringify({ name: 'tw', exports: { '.': './index.js', './loader': { import: './loader.mjs', require: './loader.cjs' } } }),
+    // Neither a variable's nor one given `paths`, which looks elsewhere.
+    'node_modules/tw/index.js': "require.resolve('tw/loader')\nrequire.resolve(name)\nrequire.resolve('elsewhere', { paths: [__dirname] })\n",
+    'node_modules/tw/loader.cjs': 'module.exports = 1\n',
+    'a.mjs': "import 'tw'\ntry { require.resolve('optional') } catch {}\n",
+  })
+  const result = scan([join(tmp, 'a.mjs')])
+  // Keyed as a run records a require.resolve(): by require()'s conditions.
+  t.assert.deepStrictEqual(edgesOf(result, tmp, 'node_modules/tw/index.js'), [{ kind: 'require-resolve', spec: 'tw/loader', child: 'node_modules/tw/loader.cjs' }])
+  t.assert.ok(result.toRelative(tmp).imports.get('require, node, node-addons, module-sync').get('node_modules/tw/index.js').has('tw/loader'))
+  // A miss falls through, as require.resolve() throws where it's called.
+  t.assert.deepStrictEqual(result.unresolved.map(({ kind, spec, reason }) => ({ kind, spec, reason })), [{ kind: 'require-resolve', spec: 'optional', reason: 'MODULE_NOT_FOUND' }])
+  // None where `references` is off, as Metro takes none.
+  t.assert.deepStrictEqual(reached(join(tmp, 'a.mjs'), undefined, { references: false }), ['a.mjs', 'index.js'])
+}))
+
+test('scan carries the file new URL(\'<file>\', import.meta.url) names: code as a module, else whole', withTmp((t, tmp) => {
+  writeTree(tmp, {
+    'index.mjs': [
+      // Its query and fragment aside; not a directory, another scheme, the root or a file that isn't there.
+      "new URL('./lib_bg.wasm?module#x', import.meta.url)", "new URL('worker.js', import.meta.url)", "new URL('../data/table.bin', import.meta.url)",
+      "new URL('./', import.meta.url)", "new URL('.', import.meta.url)", "new URL('../data/', import.meta.url)", "new URL('https://example.com/x.js', import.meta.url)",
+      "new URL('/etc/hosts', import.meta.url)", "new URL('./missing.wasm', import.meta.url)", "new URL('./lib.d.ts', 'file:///base/')", "new URL(name, import.meta.url)",
+    ].join('\n'),
+    'lib_bg.wasm': '\0asm',
+    'worker.js': "import './dep.mjs'\n",
+    'dep.mjs': 'export {}\n',
+    'lib.d.ts': 'export {}\n',
+    'sub/index.mjs': "new URL('../lib_bg.wasm', import.meta.url)\n",
+  })
+  const result = scan([join(tmp, 'index.mjs'), join(tmp, 'sub', 'index.mjs')])
+  t.assert.deepStrictEqual(result.unresolved, [])
+  const { files, imports } = result.toRelative(tmp)
+  t.assert.deepStrictEqual(edgesOf(result, tmp, 'index.mjs'), [
+    { kind: 'url', spec: './lib_bg.wasm?module#x', child: 'lib_bg.wasm', asset: true },
+    { kind: 'url', spec: 'worker.js', child: 'worker.js' },
+  ])
+  // Whole, without `resources`; the worker scanned as a module is; no import resolves to either.
+  t.assert.deepStrictEqual(files.get('lib_bg.wasm'), { format: null, edges: [], resource: true })
+  t.assert.ok(files.has('dep.mjs'))
+  t.assert.deepStrictEqual([...imports.values()].flatMap((byParent) => [...byParent.keys()]), ['worker.js'])
+  // Not followed where `references` is off, as Metro takes none.
+  t.assert.deepStrictEqual(reached(join(tmp, 'index.mjs'), undefined, { references: false }), ['index.mjs'])
+}))
+
+test('scan edgeConditions gives a custom resolver import or require by the edge\'s kind, as Turbopack does', withTmp((t, tmp) => {
+  writeTree(tmp, {
+    'node_modules/dual/package.json': JSON.stringify({ name: 'dual', exports: { import: './esm.mjs', require: './cjs.cjs' } }),
+    'node_modules/dual/esm.mjs': 'export {}\n',
+    'node_modules/dual/cjs.cjs': 'module.exports = {}\n',
+    'index.mjs': "import 'dual'\nrequire('dual')\n",
+  })
+  const asked = []
+  const resolve = (file, spec, conditions) => {
+    asked.push([spec, [...conditions].toSorted()])
+    return spec === 'dual' ? { url: pathToFileURL(join(tmp, 'node_modules/dual', conditions.has('import') ? 'esm.mjs' : 'cjs.cjs')).toString() } : { builtin: true }
+  }
+  const children = (options) => reached(join(tmp, 'index.mjs'), undefined, { resolve, conditions: ['browser'], ...options })
+  // By the file's format, as esbuild, webpack and Metro take it.
+  t.assert.deepStrictEqual(children({}), ['esm.mjs', 'index.mjs'])
+  t.assert.deepStrictEqual(children({ edgeConditions: true }), ['cjs.cjs', 'esm.mjs', 'index.mjs'])
+  t.assert.deepStrictEqual(asked.findLast(([spec]) => spec === 'dual'), ['dual', ['browser', 'default', 'require']])
+}))
+
+test('scan parses each file once across scans sharing `parses`', withTmp((t, tmp) => {
+  writeTree(tmp, { 'index.mjs': "import './a.mjs'\n", 'a.mjs': 'export {}\n' })
+  const parses = new Map()
+  const parse = t.mock.method(Scan.prototype, 'parseFile')
+  const first = scan([join(tmp, 'index.mjs')], { parses })
+  t.assert.equal(parse.mock.callCount(), 2)
+  const second = scan([join(tmp, 'index.mjs')], { parses, conditions: ['browser'] })
+  t.assert.equal(parse.mock.callCount(), 2)
+  t.assert.deepStrictEqual([...second.files.keys()], [...first.files.keys()])
 }))

@@ -6,7 +6,7 @@ import { CONFIG_FILE, JS_EXTENSIONS, classifyFormat, isPathWithin, memoized, toP
 import { WRAPPERS } from './define.js'
 import { ancestors } from './loaders/paths.js'
 import { isFile, realpathOr } from './resolve-typescript.js'
-import { getParser, walkAst } from './scan.js'
+import { getParser, isImportMeta, walkAst } from './scan.js'
 
 // Files a package reads at runtime by a path no import spells. Each rule names the package, its modules that read
 // them, and how to find the files from the bundled sources.
@@ -14,7 +14,6 @@ import { getParser, walkAst } from './scan.js'
 const FOLDER_KEY = 'migrationsFolder'
 const MAX_DEPTH = 8
 
-const isImportMeta = (node, name) => node?.type === 'MemberExpression' && node.object.type === 'MetaProperty' && node.property.name === name
 const calleeName = ({ callee }) => (callee.type === 'Identifier' ? callee.name : callee.type === 'MemberExpression' && callee.object.type === 'Identifier' ? callee.property.name : undefined)
 
 // The path `node` spells in `file` run from `cwd`, or null where only the run knows it.
