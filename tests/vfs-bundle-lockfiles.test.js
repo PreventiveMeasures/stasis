@@ -370,6 +370,15 @@ test('buildVfsBundle lays out, where no lockfile installs the directory, a tree 
   await t.assert.rejects(buildVfsBundle({ vfs: vfsOf({ ...TOOLS, 'x.js': '' }), cache: store(), entries: ['tools/cli.js', 'x.js'] }), refusal('/'))
   // A package manager given is the directory's, laid out from there.
   await t.assert.rejects(buildVfsBundle({ vfs: vfsOf(files), cache: store(), packageManager: 'npm' }), /^Error: no package-lock\.json found in \/ or any parent directory$/u)
+  // An entry in a package of its own the lockfile above doesn't install is refused, as that directory is; one in
+  // a project of the lockfile's (a workspace member) is not.
+  const nested = { ...TOOLS, ...APP, 'app/nested/package.json': manifest('nested'), 'app/nested/x.js': '' }
+  const outside = /^Error: \/app\/pnpm-lock\.yaml does not install \/app\/nested: it is none of the lockfile's projects$/u
+  await t.assert.rejects(buildVfsBundle({ vfs: vfsOf(nested), cache: store(), entries: ['tools/cli.js', 'app/nested/x.js'] }), outside)
+  await t.assert.rejects(buildVfsBundle({ vfs: vfsOf(nested), cache: store(), cwd: '/app/nested', entries: ['x.js'] }), outside)
+  const member = { ...nested, 'app/pnpm-workspace.yaml': 'packages:\n  - nested\n', 'app/pnpm-lock.yaml': pnpmLock({ '.': ['used'], nested: [] }) }
+  const within = await buildVfsBundle({ vfs: vfsOf(member), cache: store(), entries: ['app/nested/x.js'] })
+  t.assert.deepStrictEqual([...within.bundle.entries], ['app/nested/x.js'])
 })
 
 test('buildGitHubBundle lays out, where no lockfile installs the repo root, the lockfile installing the entry its stasis.config.json names', async (t) => {
