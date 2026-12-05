@@ -7,10 +7,11 @@ lockfile alone. No package script runs, and nothing of the repository executes;
 what [Electron](#electron)'s install script writes is laid out all the same.
 
 So a workspace package's `tsc` outputs (`dist/`) are missing: with
-[`--typescript`](bundle.md#typescript---typescript), an import of one resolves
-to its source by the package's `tsconfig.json` `outDir` and `rootDir`, and a JS
-build without it that would be [broken at load](bundle.md#resolution) by an
-import only it resolves is built with it.
+[`--typescript`](bundle.md#typescript---typescript), an import of one (the
+package's own, by its name, included) resolves to its source by the package's
+`tsconfig.json` `outDir` and `rootDir`, and a JS build without it that would be
+[broken at load](bundle.md#resolution) by an import only it resolves is built
+with it.
 
 ```sh
 stasis github-bundle (owner/name[/path]|--github=owner/name [--directory=path]) [--sha=commit [--branch=name]|--tag=name|--branch=name] [--package-manager=(pnpm|yarn1|npm|soldeer) [--package-manager-version=version]] [--no-lazy] [--generate=prisma|--no-generate] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--format=(br|tgz)] [--output=(path|-)] [stasis bundle's options for the entries] [path/in/repo/to/(file.(js|ts|jsx|tsx)|file.sol|dir) ...]

@@ -2639,6 +2639,33 @@ cliTest('CLI: bundle --typescript bundles a nodenext-style TS project and the bu
   t.assert.match(run.stdout, /ts-loaded 2/)
 }))
 
+cliTest('CLI: a package importing its own name through its exports bundles and loads, to an unbuilt output\'s source and under --mainFields', withTmp(async (t, tmp) => {
+  // Its exports name tsc's outputs, which aren't built: --typescript, implied, maps them to sources.
+  const ts = join(tmp, 'ts')
+  mkdirSync(join(ts, 'src'), { recursive: true })
+  writeFileSync(join(ts, 'package.json'), JSON.stringify({ name: '@s/self', version: '1.0.0', type: 'module', exports: { '.': './dist/index.js', './util': './dist/util.js' } }))
+  writeFileSync(join(ts, 'tsconfig.json'), JSON.stringify({ compilerOptions: { outDir: 'dist', rootDir: 'src' } }))
+  writeFileSync(join(ts, 'src', 'index.ts'), "import { u } from '@s/self/util'\nconsole.log('self-loaded', u + 1)\n")
+  writeFileSync(join(ts, 'src', 'util.ts'), 'export const u: number = 1\n')
+  // A CommonJS package, as a bundler resolving package fields takes it.
+  const cjs = join(tmp, 'cjs')
+  mkdirSync(cjs)
+  writeFileSync(join(cjs, 'package.json'), JSON.stringify({ name: 'selfcjs', version: '1.0.0', exports: { '.': './index.js', './feature': './feature.js' } }))
+  writeFileSync(join(cjs, 'index.js'), "console.log('self-loaded', require('selfcjs/feature'))\n")
+  writeFileSync(join(cjs, 'feature.js'), "module.exports = 'feature'\n")
+  await Promise.all([
+    [ts, [], 'src/index.ts', ['src/index.ts', '@s/self/util', 'src/util.ts'], 'self-loaded 2\n'],
+    [cjs, ['--mainFields=main'], 'index.js', ['index.js', 'selfcjs/feature', 'feature.js'], 'self-loaded feature\n'],
+  ].map(async ([cwd, args, entry, [parent, spec, target], stdout]) => {
+    const r = await runCli(['bundle', ...args, '--output=stasis.code.br', entry], { cwd })
+    t.assert.equal(r.status, 0, `bundle stderr: ${r.stderr}`)
+    t.assert.equal(importTarget(Bundle.parse(brotliDecompressSync(readFileSync(join(cwd, 'stasis.code.br'))).toString('utf8')), parent, spec), target)
+    const run = await runCli(['run', '--lock=none', '--bundle=load', entry], { cwd })
+    t.assert.equal(run.status, 0, `run stderr: ${run.stderr}`)
+    t.assert.equal(run.stdout, stdout)
+  }))
+}))
+
 // A workspace package a/b importing a sibling: the bundle's paths are the workspace root's.
 const writeWorkspaceSubdir = (tmp) => {
   writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'ws-root', private: true }))

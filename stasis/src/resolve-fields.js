@@ -13,6 +13,7 @@ import {
   locatePackage,
   nearestPackage,
   outsideNodeModules,
+  ownPackage,
   readManifest,
   realpathOr,
   resolveTypescriptFallback,
@@ -182,6 +183,7 @@ export function createFieldResolver({
       }
     }
     const viaPackage = (spec) => {
+      if (ownPackage(parentFile, spec, host, read) !== null) return viaNode(spec)
       const loc = locatePackage(dirname(parentFile), spec, host)
       if (!loc) return null
       const pkg = read(join(loc.pkgDir, 'package.json')) ?? {}

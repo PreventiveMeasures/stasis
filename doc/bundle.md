@@ -336,6 +336,11 @@ conditions, `main`, extension and index probing.
   in that order, including the `browser` field's object form (file redirection
   and `false` stubs).
 
+A file can import its own package by name (`app/util` from a file of `app`),
+through that package's `exports` alone, before any `node_modules`, as Node,
+esbuild, webpack 5 and Metro resolve it. The package is the nearest
+`package.json` above the file.
+
 An import that doesn't resolve, or resolves outside the project root, fails
 the build where the entries load it eagerly (static `import` and
 `export … from` chains); behind a `require()` or `import()` it is a warning,
@@ -495,7 +500,6 @@ resolver):
   resolution falls back to the package's files: `main` through the map.
 - The closest `package.json` counts: a subpath directory with its own
   (`ox/erc8010`) resolves through its `main`, not the root `exports`.
-- A package can import its own name through its own `exports`.
 - A map with a target not starting `./` (a package name, a `../` path), or a
   number or boolean anywhere, is refused whole, as is an `imports` map with a
   key not starting `#`; an `exports` target with an empty, `.`, `..` or
@@ -654,9 +658,10 @@ path into it naming a file missing under the `outDir` of the `tsconfig.json`
 beside its `package.json` (`extends` followed) lands on the same place under
 its `rootDir` (`./dist/foo.js` on `./src/foo.ts`). This applies to any path
 resolution reaches, including the field `--mainFields` or `--metro` picks, a
-`browser` map's target, and each platform file Metro tries first
+`browser` map's target, each platform file Metro tries first
 (`./dist/index.ios.js` lands on `./src/index.ios.ts` before `./dist/index.js`
-on `./src/index.ts`):
+on `./src/index.ts`), and the `exports` target of the package's import of its
+own name (`dep/foo` from a file of `dep`), linked into a `node_modules` or not:
 
 ```json
 {
