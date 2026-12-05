@@ -18,7 +18,7 @@ assert(basename(jsname) === 'stasis' || pathsEqual(jsname, fileURLToPath(import.
 
 const HELP = `Usage:
  stasis run --lock=(add|replace|frozen|ignore) [--bundle=(add|replace|load|frozen|ignore)] [--bundle-file=path/to/(bundle.br|name.stasis.tgz)] [--resources-bundle-file=path/to/resources.br] [--dependencies] [--child-process] [--package-json] [--mock] [--import=module ...] [--fs=(sync|async)] [--resources=ext,ext] [--brotli-quality=0..11] path/to/file.js ...
- stasis bundle [--deptree] [--scope=(node_modules|full)] [--conditions=cond1,cond2] [--mainFields=field1,field2] [--metro [--metro-resolver] [--babel|--babel-aliases=path/to/aliases.json] --platforms=ios,android] [--jsx] [--flow] [--typescript [--tsconfig=path/to/tsconfig.json]] [--resources=ext,ext] [--define=K=V ...] [--package-json] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--brotli-quality=0..11] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.(js|ts|jsx|tsx) ...
+ stasis bundle [--deptree] [--scope=(node_modules|full)] [--conditions=cond1,cond2] [--mainFields=field1,field2] [--metro [--metro-resolver] [--babel|--babel-aliases=path/to/aliases.json] --platforms=ios,android] [--jsx] [--flow] [--typescript [--tsconfig=path/to/tsconfig.json]] [--resources=ext,ext] [--define=K=V ...] [--package-json] [--next] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--brotli-quality=0..11] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.(js|ts|jsx|tsx) ...
  stasis bundle [--deptree] [--mapping=path/to/remappings(.txt|.toml)] [--manifests] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/(file.sol|dir) ...
  stasis bundle [--cargo] [--cargo-features=a,b,pkg/c] [--cargo-no-default-features] [--cargo-all-features] [--cargo-target=(triple|host)] [--cargo-manifests] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.rs ...
  stasis bundle [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.(php|sh|bash) ...
@@ -168,6 +168,7 @@ if (command === '-v' || command === '--version') {
     resources: { type: 'string' },
     define: { type: 'string', multiple: true },
     'package-json': { type: 'boolean' },
+    next: { type: 'boolean' },
     'brotli-quality': { type: 'string' },
     generate: { type: 'string', multiple: true },
     'no-generate': { type: 'boolean' },
@@ -242,6 +243,7 @@ if (command === '-v' || command === '--version') {
     resources: values.resources === undefined ? undefined : list(values.resources),
     define,
     packageJSON: Boolean(values['package-json']),
+    next: Boolean(values.next),
     // Detected without either, unless stasis.config.json's generatePrisma says not.
     generate: values['no-generate'] ? [] : values.generate === undefined ? undefined : list(values.generate),
     brotliQuality,

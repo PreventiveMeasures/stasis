@@ -216,9 +216,12 @@ const JSONC_COMMENTS = new RegExp(String.raw`(${JSONC_STRING})|//[^\n]*|/\*[^]*?
 const JSONC_TRAILING_COMMAS = new RegExp(String.raw`(${JSONC_STRING})|,(?=\s*[\]}])`, 'gu')
 const keepString = (_, string) => string ?? ''
 
-function parseJsonc(text, file) {
+// JSON with comments and trailing commas, as tsc and Babel read their configs.
+export const parseJsonc = (text) => JSON.parse(withoutBom(text).replace(JSONC_COMMENTS, keepString).replace(JSONC_TRAILING_COMMAS, keepString))
+
+function parseTsconfig(text, file) {
   try {
-    return JSON.parse(withoutBom(text).replace(JSONC_COMMENTS, keepString).replace(JSONC_TRAILING_COMMAS, keepString))
+    return parseJsonc(text)
   } catch (cause) {
     throw new Error(`Invalid tsconfig: ${file}`, { cause })
   }
@@ -243,12 +246,15 @@ function resolveExtendsTarget(fromFile, target, host) {
 // Each base before the config extending it, so folding them in order is tsc's nested merge. The cycle check is per branch.
 function* tsconfigChain(file, host, extending = new Set()) {
   if (extending.has(file)) throw new Error(`tsconfig extends cycle at ${file}`)
-  const raw = parseJsonc(host.readFile(file).toString('utf8'), file)
+  const raw = parseTsconfig(host.readFile(file).toString('utf8'), file)
   extending.add(file)
   for (const base of [].concat(raw?.extends ?? [])) yield* tsconfigChain(resolveExtendsTarget(file, base, host), host, extending)
   extending.delete(file)
   yield { file, raw }
 }
+
+// A tsconfig and each it extends, bases first.
+export const tsconfigFiles = (file, host = diskHost) => [...tsconfigChain(file, host)].map((config) => config.file)
 
 // tsc's path-valued options: against the declaring config's dir, or for `${configDir}` the loaded one's.
 const TSCONFIG_PATH_OPTIONS = new Set(['baseUrl', 'declarationDir', 'generateCpuProfile', 'generateTrace', 'outDir', 'outFile', 'rootDir', 'tsBuildInfoFile'])

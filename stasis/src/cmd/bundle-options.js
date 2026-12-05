@@ -29,6 +29,7 @@ export const BUNDLE_FLAGS = {
   tsconfig: { type: 'string' },
   resources: { type: 'string' },
   'package-json': { type: 'boolean' },
+  next: { type: 'boolean' },
   define: { type: 'string', multiple: true },
   cargo: { type: 'boolean' },
   'cargo-features': { type: 'string', multiple: true },
@@ -54,21 +55,24 @@ const CONSENT_FLAGS = new Map([
   ['cargo-target', 'rustc'],
 ])
 export const OPTION_FLAGS = {
-  mappingFile: 'mapping', manifests: 'manifests', scope: 'scope', conditions: 'conditions', mainFields: 'mainFields', metro: 'metro', metroResolver: 'metro-resolver', babel: 'babel', babelAliases: 'babel-aliases', platforms: 'platforms', jsx: 'jsx', flow: 'flow', typescript: 'typescript', tsconfig: 'tsconfig', resources: 'resources', define: 'define', packageJSON: 'package-json', cargo: 'cargo', cargoFeatures: 'cargo-features', cargoNoDefaultFeatures: 'cargo-no-default-features', cargoAllFeatures: 'cargo-all-features', cargoTarget: 'cargo-target', cargoManifests: 'cargo-manifests',
+  mappingFile: 'mapping', manifests: 'manifests', scope: 'scope', conditions: 'conditions', mainFields: 'mainFields', metro: 'metro', metroResolver: 'metro-resolver', babel: 'babel', babelAliases: 'babel-aliases', platforms: 'platforms', jsx: 'jsx', flow: 'flow', typescript: 'typescript', tsconfig: 'tsconfig', resources: 'resources', define: 'define', packageJSON: 'package-json', next: 'next', cargo: 'cargo', cargoFeatures: 'cargo-features', cargoNoDefaultFeatures: 'cargo-no-default-features', cargoAllFeatures: 'cargo-all-features', cargoTarget: 'cargo-target', cargoManifests: 'cargo-manifests',
 }
 // By entriesLanguage key, bundle.js's KINDS'.
 export const LANGUAGE_FLAGS = [
   ['sol', '.sol', ['mapping', 'manifests']],
   ['rust', 'Rust', ['cargo', 'cargo-features', 'cargo-no-default-features', 'cargo-all-features', 'cargo-target', 'cargo-manifests']],
-  ['js', 'JS', ['scope', 'lockfile', 'conditions', 'flow', 'typescript', 'mainFields', 'metro', 'jsx', 'package-json', 'resources', 'define']],
+  ['js', 'JS', ['scope', 'lockfile', 'conditions', 'flow', 'typescript', 'mainFields', 'metro', 'jsx', 'package-json', 'next', 'resources', 'define']],
 ]
 const flagText = (name, value) => (value === true ? `--${name}` : `--${name}=${value}`)
 const isStrings = (value) => typeof value === 'string' || (Array.isArray(value) && value.every((v) => typeof v === 'string'))
 export const nonEmpty = (list) => Array.isArray(list) && list.length > 0
 
 // `partial`: a stasis.config.json entry may yet complete them, so what one needs of another is left to the build.
-export function checkCombinations(prefix, { metro, conditions, mainFields, platforms, metroResolver, babel, babelAliases, typescript, tsconfig }, partial = false) {
+export function checkCombinations(prefix, { metro, conditions, mainFields, platforms, metroResolver, babel, babelAliases, typescript, tsconfig, next, scope }, partial = false) {
   const refusal = [
+    [next && metro, "--next can't be combined with --metro"],
+    [next && mainFields !== undefined, "--next can't be combined with --mainFields"],
+    [next && scope !== undefined && scope !== 'full', `--next can't be combined with --scope=${scope}`],
     [tsconfig !== undefined && !typescript && !partial, '--tsconfig is only valid with --typescript'],
     [metro && nonEmpty(conditions), "--conditions can't be combined with --metro"],
     [metro && mainFields !== undefined, "--mainFields can't be combined with --metro"],

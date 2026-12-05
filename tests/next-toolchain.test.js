@@ -1,0 +1,212 @@
+import { test } from 'node:test'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { brotliDecompressSync } from 'node:zlib'
+
+import { Bundle } from '@exodus/stasis-core/bundle'
+import { buildBundle } from '../stasis/src/cmd/bundle.js'
+import { withTmp } from './tmp.helper.js'
+
+// `next: true` (--next): a Next app's bundle carries what `next build` and `next start` read besides the app's
+// imports. Next whole, with its dependencies; each reached package's per-platform builds; the configs Next and its
+// loaders find by name, with the plugins they name; and what Next's TypeScript setup checks for.
+
+const cli = join(dirname(fileURLToPath(import.meta.url)), '..', 'stasis', 'bin', 'stasis.js')
+
+const json = (value) => `${JSON.stringify(value)}\n`
+
+const writeTree = (dir, files) => {
+  for (const [rel, content] of Object.entries(files)) {
+    if (content === undefined) continue
+    mkdirSync(dirname(join(dir, rel)), { recursive: true })
+    writeFileSync(join(dir, rel), content)
+  }
+}
+
+const readBundle = (path) => Bundle.parse(brotliDecompressSync(readFileSync(path)).toString('utf8'))
+
+const runCli = async (args, cwd) => {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('EXODUS_STASIS_')))
+  const child = spawn(process.execPath, [cli, ...args], { cwd, env })
+  child.stdin.end()
+  let stderr = ''
+  child.stderr.on('data', (d) => (stderr += d))
+  const [status] = await once(child, 'close')
+  return { status, stderr }
+}
+
+const pkg = (name, fields = {}) => json({ name, version: '1.0.0', ...fields })
+const LINUX_X64 = { os: ['linux'], cpu: ['x64'] }
+
+// The app and what it builds with, installed as npm lays a tree out.
+const app = {
+  'package.json': pkg('web', { private: true }),
+  '.browserslistrc': 'defaults\n',
+  'next.config.mjs': 'export default { typescript: { ignoreBuildErrors: true } }\n',
+  'tsconfig.json': '{\n  // As create-next-app writes it, comments and all.\n  "extends": "./tsconfig.base.json",\n  "compilerOptions": { "paths": { "@/*": ["./*"] } },\n}\n',
+  'tsconfig.base.json': json({ compilerOptions: { strict: true } }),
+  'postcss.config.mjs': "export default { plugins: { 'css-plugin': {}, 'disabled-plugin': false } }\n",
+  'app/page.tsx': "import Image from 'next/image'\nexport default function Page() { return <Image src='/a.png' alt='' /> }\n",
+  'app/layout.tsx': "import './globals.css'\nexport default function Layout({ children }: { children: unknown }) { return <body>{children}</body> }\n",
+  'app/globals.css': 'body { margin: 0 }\n',
+  // Next, which Turbopack and its server read by paths no import spells.
+  'node_modules/next/package.json': pkg('next', {
+    dependencies: { '@swc/helpers': '1.0.0', 'styled-jsx': '1.0.0' },
+    optionalDependencies: { '@next/swc-linux-x64-gnu': '1.0.0', '@next/swc-darwin-arm64': '1.0.0', sharp: '1.0.0' },
+  }),
+  'node_modules/next/image.js': "module.exports = require('./dist/client/image.js')\n",
+  'node_modules/next/dist/bin/next': "#!/usr/bin/env node\nrequire('../cli/next-build.js')\n",
+  'node_modules/next/dist/cli/next-build.js': "require('../build/swc.js')\n",
+  'node_modules/next/dist/build/swc.js': "for (const triple of ['linux-x64-gnu', 'darwin-arm64']) { try { require(`@next/swc-${triple}`) } catch {} }\ntry { require('@next/swc-darwin-arm64') } catch {}\n",
+  'node_modules/next/dist/client/image.js': "const helper = require('@swc/helpers/_/_interop_require_default')\nmodule.exports = helper\n",
+  'node_modules/next/dist/server/image-optimizer.js': "module.exports = () => require('sharp')\n",
+  'node_modules/next/dist/compiled/turbopack-only.js': "require('next/dist/compiled/unaliased')\n",
+  'node_modules/next/dist/client/image.js.map': '{}\n',
+  'node_modules/next/font/google/target.css': '/* read by path */\n',
+  'node_modules/next/node_modules/nested/package.json': pkg('nested'),
+  'node_modules/next/dist/.env.example': 'KEY=\n',
+  // Its dependencies, which Turbopack resolves into by fields Node's resolution doesn't take.
+  'node_modules/@swc/helpers/package.json': pkg('@swc/helpers'),
+  'node_modules/@swc/helpers/_/_interop_require_default/package.json': json({ main: '../../cjs/_interop_require_default.cjs', module: '../../esm/_interop_require_default.js' }),
+  'node_modules/@swc/helpers/cjs/_interop_require_default.cjs': 'module.exports = (x) => x\n',
+  'node_modules/@swc/helpers/esm/_interop_require_default.js': 'export default (x) => x\n',
+  'node_modules/styled-jsx/package.json': pkg('styled-jsx'),
+  'node_modules/styled-jsx/index.js': 'module.exports = {}\n',
+  // Turbopack, built per platform; this install's alone is there.
+  'node_modules/@next/swc-linux-x64-gnu/package.json': pkg('@next/swc-linux-x64-gnu', { ...LINUX_X64, main: 'next-swc.linux-x64-gnu.node' }),
+  'node_modules/@next/swc-linux-x64-gnu/next-swc.linux-x64-gnu.node': 'ELF',
+  // sharp finds its build, and that build libvips, by names it computes.
+  'node_modules/sharp/package.json': pkg('sharp', { main: 'lib/index.js', optionalDependencies: { '@img/sharp-linux-x64': '1.0.0', '@img/sharp-win32-x64': '1.0.0' } }),
+  'node_modules/sharp/lib/index.js': "try { require('@img/sharp-win32-x64/sharp.node') } catch {}\nmodule.exports = require(`@img/sharp-${process.platform}-${process.arch}/sharp.node`)\n",
+  'node_modules/@img/sharp-linux-x64/package.json': pkg('@img/sharp-linux-x64', { ...LINUX_X64, optionalDependencies: { '@img/sharp-libvips-linux-x64': '1.0.0' } }),
+  'node_modules/@img/sharp-linux-x64/lib/sharp-linux-x64.node': 'ELF',
+  'node_modules/@img/sharp-libvips-linux-x64/package.json': pkg('@img/sharp-libvips-linux-x64', LINUX_X64),
+  'node_modules/@img/sharp-libvips-linux-x64/lib/libvips-cpp.so.42': 'ELF',
+  'node_modules/@img/sharp-libvips-linux-x64/lib/index.js': "module.exports = __dirname\n",
+  // The PostCSS plugin the config names, with its own per-platform build and a bundled dependency.
+  'node_modules/css-plugin/package.json': pkg('css-plugin', { main: 'index.js', bundledDependencies: ['inner'], optionalDependencies: { 'css-native-linux-x64': '1.0.0' } }),
+  'node_modules/css-plugin/index.js': "try { require('inner') } catch {}\nmodule.exports = require(`css-native-${process.platform}-${process.arch}`)\n",
+  'node_modules/css-plugin/node_modules/inner/package.json': pkg('inner'),
+  'node_modules/css-plugin/node_modules/inner/index.js': 'module.exports = 1\n',
+  'node_modules/css-native-linux-x64/package.json': pkg('css-native-linux-x64', { ...LINUX_X64, main: 'binding.node' }),
+  'node_modules/css-native-linux-x64/binding.node': 'ELF',
+  'node_modules/disabled-plugin/package.json': pkg('disabled-plugin'),
+  'node_modules/disabled-plugin/index.js': 'module.exports = {}\n',
+  // What Next's TypeScript setup checks for, and the CLI it runs by default.
+  'node_modules/typescript/package.json': pkg('typescript', { bin: { tsc: './bin/tsc', tsserver: './bin/tsserver' } }),
+  'node_modules/typescript/bin/tsc': "#!/usr/bin/env node\nrequire('../lib/tsc.js')\n",
+  'node_modules/typescript/bin/tsserver': "#!/usr/bin/env node\nrequire('../lib/tsserver.js')\n",
+  'node_modules/typescript/lib/tsc.js': "module.exports = require('./_tsc.js')\n",
+  'node_modules/typescript/lib/_tsc.js': 'module.exports = {}\n',
+  'node_modules/typescript/lib/tsserver.js': 'module.exports = {}\n',
+  'node_modules/typescript/lib/typescript.js': 'module.exports = {}\n',
+  'node_modules/typescript/lib/lib.dom.d.ts': 'declare var x: number\n',
+  'node_modules/@types/react/package.json': pkg('@types/react'),
+  'node_modules/@types/react/index.d.ts': 'export {}\n',
+  'node_modules/@types/react/global.d.ts': 'export {}\n',
+  'node_modules/@types/node/package.json': pkg('@types/node'),
+  'node_modules/@types/node/index.d.ts': 'export {}\n',
+}
+
+// The app's own build: its entries, what they import, and its package.json.
+const APP_FILES = ['app/globals.css', 'app/layout.tsx', 'app/page.tsx', 'next.config.mjs', 'package.json']
+
+test('next: true carries what next build and next start read besides the app\'s imports', withTmp(async (t, tmp) => {
+  writeTree(tmp, app)
+  const plain = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true })
+  const plainFiles = [...plain.sources.keys()]
+  t.assert.deepStrictEqual(plainFiles.filter((file) => !file.startsWith('node_modules/')).toSorted(), APP_FILES.filter((file) => file !== 'package.json'))
+  const warnings = []
+  t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')))
+  const bundle = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })
+  const files = new Set(bundle.sources.keys())
+  const carried = (list) => list.filter((file) => !files.has(file))
+  // The configs Next and its loaders find by name, the tsconfig's chain, and the files Next finds the root by.
+  t.assert.deepStrictEqual(carried([...APP_FILES, '.browserslistrc', 'postcss.config.mjs', 'tsconfig.json', 'tsconfig.base.json']), [])
+  // Next whole, its maps and its own node_modules aside, and its dependencies whole.
+  t.assert.deepStrictEqual(carried([
+    'node_modules/next/package.json', 'node_modules/next/dist/bin/next', 'node_modules/next/dist/cli/next-build.js', 'node_modules/next/dist/build/swc.js',
+    'node_modules/next/dist/compiled/turbopack-only.js', 'node_modules/next/font/google/target.css', 'node_modules/next/dist/server/image-optimizer.js',
+    'node_modules/@swc/helpers/esm/_interop_require_default.js', 'node_modules/@swc/helpers/cjs/_interop_require_default.cjs',
+    'node_modules/@swc/helpers/_/_interop_require_default/package.json', 'node_modules/styled-jsx/index.js',
+  ]), [])
+  t.assert.equal(files.has('node_modules/next/dist/client/image.js.map'), false)
+  t.assert.equal(files.has('node_modules/next/node_modules/nested/package.json'), false)
+  t.assert.equal(files.has('node_modules/next/dist/.env.example'), false)
+  // Each reached package's per-platform builds, theirs too: Turbopack, sharp's, and libvips, which sharp's loads.
+  t.assert.deepStrictEqual(carried([
+    'node_modules/@next/swc-linux-x64-gnu/next-swc.linux-x64-gnu.node', 'node_modules/@next/swc-linux-x64-gnu/package.json',
+    'node_modules/sharp/lib/index.js', 'node_modules/@img/sharp-linux-x64/lib/sharp-linux-x64.node',
+    'node_modules/@img/sharp-libvips-linux-x64/lib/libvips-cpp.so.42', 'node_modules/@img/sharp-libvips-linux-x64/lib/index.js',
+  ]), [])
+  // The PostCSS plugin the config names, but not one it turns off, and its platform's build; not its bundled dependency.
+  t.assert.deepStrictEqual(carried(['node_modules/css-plugin/index.js', 'node_modules/css-native-linux-x64/binding.node']), [])
+  t.assert.equal(files.has('node_modules/disabled-plugin/index.js'), false)
+  t.assert.equal(files.has('node_modules/css-plugin/node_modules/inner/index.js'), false)
+  // What Next's TypeScript setup checks for, and the CLI as it runs: no other declaration, nor tsserver.
+  t.assert.deepStrictEqual(carried([
+    'node_modules/typescript/package.json', 'node_modules/typescript/lib/typescript.js', 'node_modules/typescript/bin/tsc',
+    'node_modules/typescript/lib/tsc.js', 'node_modules/typescript/lib/_tsc.js',
+    'node_modules/@types/react/package.json', 'node_modules/@types/react/index.d.ts', 'node_modules/@types/node/index.d.ts',
+  ]), [])
+  for (const file of ['node_modules/typescript/lib/lib.dom.d.ts', 'node_modules/typescript/bin/tsserver', 'node_modules/typescript/lib/tsserver.js', 'node_modules/@types/react/global.d.ts']) {
+    t.assert.equal(files.has(file), false, file)
+  }
+  // The app's entries are its own; the toolchain's files are no entries.
+  t.assert.deepStrictEqual([...bundle.entries].toSorted(), [...plain.entries].toSorted())
+  // Other platforms' builds and bundled dependencies, which this install hasn't, are no misses.
+  t.assert.deepStrictEqual(warnings, [])
+}))
+
+test('next: true takes an app\'s tsconfigPath, and the PostCSS plugins its package.json names', withTmp(async (t, tmp) => {
+  writeTree(tmp, {
+    ...app,
+    'package.json': pkg('web', { private: true, postcss: { plugins: { 'css-plugin': {} } } }),
+    'postcss.config.mjs': undefined,
+    'next.config.mjs': "export default { typescript: { tsconfigPath: 'tsconfig.build.json' } }\n",
+    'tsconfig.build.json': json({ extends: './tsconfig.json' }),
+  })
+  const bundle = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })
+  const files = new Set(bundle.sources.keys())
+  for (const file of ['tsconfig.build.json', 'tsconfig.json', 'tsconfig.base.json', 'node_modules/css-plugin/index.js']) t.assert.ok(files.has(file), file)
+}))
+
+test('next: true warns of a plugin a config names that isn\'t installed, and refuses what it can\'t read', withTmp(async (t, tmp) => {
+  writeTree(tmp, app)
+  const warnings = []
+  t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')))
+  writeTree(tmp, { 'postcss.config.mjs': "export default { plugins: ['css-plugin', 'not-installed'] }\n" })
+  await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })
+  t.assert.deepStrictEqual(warnings, ["[stasis] postcss.config.mjs names not-installed, which isn't installed for it; --next carries nothing of it"])
+  const build = (files) => {
+    writeTree(tmp, { ...app, ...files })
+    return buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })
+  }
+  await t.assert.rejects(build({ 'next.config.mjs': 'const path = process.env.TSCONFIG\nexport default { typescript: { tsconfigPath: path } }\n' }), /sets typescript\.tsconfigPath other than as a string/u)
+  await t.assert.rejects(build({ '.postcssrc.yaml': 'plugins:\n  css-plugin: {}\n' }), /is YAML, whose plugins aren't read/u)
+}))
+
+test('next: true takes a next.config.* entry, a full-scope build, and Next installed for the app', withTmp(async (t, tmp) => {
+  writeTree(tmp, { ...app, 'lib/cli.ts': 'export {}\n' })
+  await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['lib/cli.ts'], next: true }), /--next takes a next\.config\.\* entry, which none of the entries is/u)
+  await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['next.config.mjs'], next: true, scope: 'node_modules' }), /--next can't be combined with --scope=node_modules/u)
+  await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['next.config.mjs'], next: true, mainFields: ['main'] }), /--next can't be combined with --mainFields/u)
+  await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['next.config.mjs'], next: true, metro: true, platforms: ['ios'] }), /--next can't be combined with --metro/u)
+  rmSync(join(tmp, 'node_modules/next'), { recursive: true })
+  writeTree(tmp, { 'app/page.tsx': 'export default function Page() { return null }\n' })
+  await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true }), /next\.config\.mjs: --next takes the next package that builds the app, and none is installed for it/u)
+}))
+
+test('stasis bundle takes --next, and next from stasis.config.json\'s entries', withTmp(async (t, tmp) => {
+  writeTree(tmp, app)
+  const flag = await runCli(['bundle', '--next', '--typescript', '--output=flag.br', 'next.config.mjs'], tmp)
+  t.assert.equal(flag.status, 0, flag.stderr)
+  t.assert.ok(readBundle(join(tmp, 'flag.br')).sources.has('node_modules/@img/sharp-libvips-linux-x64/lib/libvips-cpp.so.42'))
+  writeTree(tmp, { 'stasis.config.json': json({ entries: { 'next.config.mjs': { typescript: true, next: true } } }) })
+  const r = await runCli(['bundle', '--output=web.br'], tmp)
+  t.assert.equal(r.status, 0, r.stderr)
+  t.assert.ok(readBundle(join(tmp, 'web.br')).sources.has('node_modules/next/dist/bin/next'))
+}))
