@@ -548,6 +548,33 @@ test('node_modules-scope bundle excludes a workspace source symlinked into node_
   t.assert.equal(parsed.sources, undefined, 'node_modules scope writes no sources')
 })
 
+test("a file at a link's path is the package's holding that path, where its target's doesn't, in the format Node loads its target in", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'stasis-link-'))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  const write = (rel, text) => {
+    mkdirSync(dirname(join(tmp, rel)), { recursive: true })
+    writeFileSync(join(tmp, rel), text)
+  }
+  write('package.json', JSON.stringify({ name: 'root', version: '1.0.0' }))
+  write('node_modules/nice/package.json', JSON.stringify({ name: 'nice', version: '2.0.0' }))
+  write('node_modules/nice/index.js', 'module.exports = 2\n')
+  write('app/package.json', JSON.stringify({ name: 'app', version: '1.0.0', type: 'module' }))
+  write('app/index.js', 'export default 1\n')
+  write('lib/package.json', JSON.stringify({ name: 'lib', version: '1.0.0' }))
+  write('shared.js', 'module.exports = 3\n')
+  mkdirSync(join(tmp, 'src'))
+  // Into an installed package, and into a sibling package of the project's: neither holds the link.
+  symlinkSync(join('..', 'node_modules', 'nice', 'index.js'), join(tmp, 'src', 'nice.js'))
+  symlinkSync(join('app', 'index.js'), join(tmp, 'entry.js'))
+  // Out of a package, to a file of the root's, which holds the link: its package still.
+  symlinkSync(join('..', 'shared.js'), join(tmp, 'lib', 'shared.js'))
+  const st = new State(tmp, { lock: 'replace', bundle: 'replace', env: {}, claim: false })
+  for (const rel of ['src/nice.js', 'entry.js', 'lib/shared.js']) st.addFile(pathToFileURL(join(tmp, rel)).toString())
+  t.assert.deepStrictEqual([...st.modules.keys()], ['.'])
+  t.assert.deepStrictEqual(Object.keys(st.modules.get('.').files).toSorted(), ['entry.js', 'lib/shared.js', 'src/nice.js'])
+  t.assert.deepStrictEqual(['src/nice.js', 'entry.js'].map((file) => st.formats.get(file)), ['commonjs', 'module'])
+})
+
 test('inNodeModules classifies a real dependency in, a symlinked workspace source out', (t) => {
   const tmp = workspaceLinkTree(t, { scope: 'node_modules' })
   const st = new State(tmp, { bundle: 'add' })
