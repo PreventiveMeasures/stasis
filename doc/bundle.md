@@ -35,7 +35,7 @@ For Solidity, PHP, Bash, Rust and TEAL, see [Other languages](#other-languages).
 | `--resources=png,svg` | Carry reached non-code files as resources instead of failing on them, see [Resources and manifests](#resources-and-manifests). |
 | `--define=K=V` | A global's value in the build (`__DEV__=false`); repeatable. See [Defines](#defines---define). |
 | `--package-json` | Also bundle each bundled module's `package.json`, see [Resources and manifests](#resources-and-manifests). |
-| `--next` | With a `next.config.*` entry: also carry what `next build` and `next start` read besides the app's imports (Next, its per-platform builds, its configs), see [Next.js toolchain](#nextjs-toolchain---next). Not with `--metro`, `--mainFields` or `--scope=node_modules`. |
+| `--next` | With a `next.config.*` entry: also carry what `next build` and `next start` read besides the app's imports (Next, its per-platform builds, its configs, what Turbopack resolves of the app), see [Next.js toolchain](#nextjs-toolchain---next). Not with `--metro`, `--mainFields` or `--scope=node_modules`. |
 | `--brotli-quality=0..11` | Compression level, default `6`. |
 
 `stasis.config.json` also sets:
@@ -311,8 +311,9 @@ stasis bundle --typescript --resources=svg,woff2 apps/web/next.config.ts
 
 Imports resolve by the build's options, not as Next's compiler does: not
 through its aliases (an `app`'s React is Next's own copy), nor under
-`react-server` for server components. Stylesheets are followed as code (see
-[Stylesheets](#stylesheets-css)); images and fonts need
+`react-server` for server components ([`--next`](#nextjs-toolchain---next) also
+carries the files Turbopack resolves them to). Stylesheets are followed as code
+(see [Stylesheets](#stylesheets-css)); images and fonts need
 [`--resources`](#resources-and-manifests); `@/` and `#/` resolve through
 `tsconfig.json` `paths` with [`--typescript`](#typescript---typescript); Next's
 build-time `process.env.NODE_ENV` and `process.env.NEXT_RUNTIME` (`"nodejs"`
@@ -347,6 +348,38 @@ nothing installed:
 - **What Node loads from there**: each JS file of those packages is scanned as
   Node runs it (under `require` and `import`), and what it reaches carried:
   `sharp`, `semver`, `react-dom`'s server builds.
+- **What Turbopack resolves of the app**: the app's entries (the config aside)
+  are scanned again as each of Turbopack's contexts resolves them (Next 16's
+  `next-core`), and what they reach is carried: `tslib`'s `tslib.es6.mjs`
+  (`module`), `detect-node-es`'s `es5/browser.js` (the `browser` field),
+  `@solana/kit`'s `index.browser.*` (`browser`), `server-only`'s `empty.js`
+  (`react-server`).
+
+  | Context | Conditions | Fields, after `exports` |
+  | - | - | - |
+  | Client | `browser` | `browser`, `module`, `main` |
+  | Server (Node) | `node` | `module`, `main` |
+  | Server components (Node) | `node`, `react-server` | `module`, `main` |
+  | Edge | `edge-light`, `browser` | `browser`, `module`, `main` |
+  | Edge server components | `edge-light`, `browser`, `react-server` | `browser`, `module`, `main` |
+
+  Each also asserts `import` or `require` by the edge, as Node does, `default`,
+  `module`, and the mode's condition: `production`, as `next build` runs, or
+  `development` where the build's [define](#defines---define) of
+  `process.env.NODE_ENV` is `"development"` (`next dev`'s), given in
+  `stasis.config.json` at its root or in the entry's options. No other
+  condition matches (`next-js`, which Next adds with `cacheComponents`, isn't
+  taken). Where `browser` is a field, its object form redirects files, as
+  `--mainFields` takes it. An extensionless path probes `.tsx`, `.ts`, `.jsx`,
+  `.js`, `.mjs` and `.json` from the app's files, `.js` and `.json` from a
+  `node_modules`, as Next's default `turbopack.resolveExtensions` does. These
+  are fixed: `--mainFields` is refused with `--next`, and `--conditions` adds
+  to Node's resolution alone. The files are carried, not their edges: Turbopack
+  reads them itself, and no run of Node resolves as it does, so
+  `stasis run --bundle=load` lands where Node would. A resolution to a file the
+  bundle can't carry (an image without its `--resources` entry) fails the
+  build; a miss, a parse error and a file outside the root that no static
+  import chain needs are Node's scan's to report.
 - **Per-platform builds**: each package reached, by the app or by Next, whose
   `optionalDependencies` hold installed packages with an `os`, `cpu` or `libc`
   is carried with those packages whole, theirs in turn: Turbopack
@@ -410,8 +443,8 @@ code runs under Node too, so it keeps `bundle`. A package with files of both
 (Next, for one) is both consumers' in `stasis audit`, and so is its
 `package.json`. A deployment runs:
 
-- The app's graph: its entries, what they import, and the `package.json` that
-  `next start` reads.
+- The app's graph: its entries, what they import (as Node resolves it and as
+  Turbopack does), and the `package.json` that `next start` reads.
 - Next's own code, but what only its build, its dev server and its tooling run,
   of what a deployment doesn't reach: its build (`dist/build`, Turbopack's
   loaders and webpack's), its CLI's other commands, `next export`, its
@@ -498,6 +531,34 @@ only one of a file's `require()` and `import()` leaves the root, the other's
 edge is kept. An import inside the root for one `--platforms` target and
 outside it for another fails the build.
 
+### Resolved and named files
+
+Code names some files to load or read without importing them. A string
+literal's are followed:
+
+- `require.resolve('x')` resolves as `require('x')` does, its target bundled
+  (and scanned) and its edge recorded under `require()`'s conditions, as a run
+  records the resolution `require.resolve()` gives: `@tailwindcss/node`'s
+  `require.resolve('@tailwindcss/node/esm-cache-loader')`, which it registers as
+  a loader. A miss is a warning, as `require.resolve()` throws where it's
+  called. One given `paths` looks elsewhere and is not followed.
+- A require that `createRequire()` makes resolves as a `require()`, and its
+  `.resolve()` as `require.resolve()`, called directly
+  (`createRequire(import.meta.url).resolve('x')`) or through the name it's
+  assigned to (`let e = F.createRequire(import.meta.url); e.resolve('x')`). The
+  name is taken by the function declaring it: one it also binds otherwise
+  there (a parameter, another `let`) names no require, nor does a parameter of
+  that name in a function within.
+- `new URL('./x.wasm', import.meta.url)` bundles the file the URL names, its
+  query and fragment aside: JS, TS, JSON or CSS scanned as a module is (a
+  worker's `new URL('./worker.js', import.meta.url)`), anything else as a
+  [resource](#resources-and-manifests) needing no `--resources` entry. No edge
+  is recorded, as no import resolves to it. A directory (`'./'`, `'.'`), a path
+  from the root, another scheme and a URL naming no file name nothing, without
+  a warning.
+- Under `--metro` none of these is followed (but `require('x')` where
+  `const require = createRequire(…)`, as any `require()` is).
+
 ### Conditions
 
 The conditions each mode asserts for `exports` and `imports` maps (`default`
@@ -507,6 +568,7 @@ always matches):
 | - | - |
 | Node (default) | `node`, `import` or `require`, `module-sync`, `node-addons`, then `--conditions` |
 | `--mainFields` | `import` or `require`, `module`, then `--conditions` |
+| `--next`, beside Node's | `import` or `require`, `module`, the mode's, and each Turbopack context's (see [`--next`](#nextjs-toolchain---next)) |
 | `--metro`, `--metro --metro-resolver` | `import` or `require`, `react-native`, and `browser` on `web` |
 
 Resolving as Node, `import` or `require` follows the edge (`import`,
@@ -539,9 +601,10 @@ but not bundled (where Metro and webpack would fail the build).
 
 ### Native addons
 
-A `require()` that resolves, as Node resolves it, to a native addon (a `.node`
-file) bundles the addon as a [resource](#resources-and-manifests) needing no
-`--resources` entry: one named whole (`require('./addon.node')`), and the
+A `require()` (or `require.resolve()`) that resolves, as Node resolves it, to
+a native addon (a `.node` file) bundles the addon as a
+[resource](#resources-and-manifests) needing no `--resources` entry: one named
+whole (`require('./addon.node')`), and the
 `main` of a package, as napi-rs lays out each platform's binary
 (`require('@swc/core-linux-x64-gnu')`, whose `main` is
 `swc.linux-x64-gnu.node`). The other platforms' packages aren't installed, so
