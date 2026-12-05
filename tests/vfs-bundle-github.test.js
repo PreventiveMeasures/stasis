@@ -357,6 +357,42 @@ test("buildGitHubBundle maps a workspace package's unbuilt tsc outputs to their 
   t.assert.deepStrictEqual(await suggestedEntries({ vfs: vfsOf(unbuiltSibling), cwd: 'packages/dep', typescript: true }), ['src/index.ts', 'src/foo.ts'])
 })
 
+test("buildGitHubBundle resolves a package's import of its own name through its exports, to the sources of unbuilt outputs", async (t) => {
+  // pnpm links dep into app's node_modules only: from its own files, dep is found by its name alone.
+  const files = { ...unbuiltSibling, 'packages/dep/src/index.ts': "import { foo } from 'dep/foo'\nexport const x: number = foo\nconsole.log('self-loaded', x)\n" }
+  const sources = ['packages/app/src/entry.ts', 'packages/dep/src/index.ts', 'packages/dep/src/foo.ts']
+  await Promise.all([{}, { lazy: false }, { mainFields: ['main'] }, { metro: true, platforms: ['ios'] }].map(async (options) => {
+    const { bundle } = await build({ client: fakeClient(files), entries: ['packages/app/src/entry.ts'], typescript: true, ...options })
+    t.assert.deepStrictEqual([...bundle.sources.keys()], sources, JSON.stringify(options))
+    const [resolutions] = bundle.imports.values()
+    t.assert.deepStrictEqual(Object.fromEntries(resolutions.get('packages/dep/src/index.ts')), { 'dep/foo': 'packages/dep/src/foo.ts' }, JSON.stringify(options))
+  }))
+  // From the package's own directory, and without typescript: broken at load, so built with it.
+  const [own] = await Promise.all([{}, { lazy: false }, { mainFields: ['main'] }].map(async (options) => {
+    const { bundle } = await build({ client: fakeClient(files), directory: 'packages/dep', entries: ['src/index.ts'], ...options })
+    t.assert.deepStrictEqual([...bundle.sources.keys()], ['src/index.ts', 'src/foo.ts'], JSON.stringify(options))
+    return bundle
+  }))
+  // It runs from the bundle alone, in a checkout of the package holding no outputs.
+  const tmp = await mkdtemp(join(tmpdir(), 'stasis-github-self-'))
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  await writeFile(join(tmp, 'package.json'), files['packages/dep/package.json'])
+  await writeFile(join(tmp, 'dep.br'), await bundleFileBytes(own))
+  const { EXODUS_STASIS_LOCK: _l, EXODUS_STASIS_SCOPE: _s, EXODUS_STASIS_BUNDLE: _b, EXODUS_STASIS_BUNDLE_FILE: _bf, ...env } = process.env
+  const child = spawn(process.execPath, [join(here, '..', 'stasis', 'bin', 'stasis.js'), 'run', '--lock=none', '--bundle=load', '--bundle-file=dep.br', 'src/index.ts'], { cwd: tmp, env })
+  const stdout = []
+  const stderr = []
+  child.stdout.on('data', (chunk) => stdout.push(chunk))
+  child.stderr.on('data', (chunk) => stderr.push(chunk))
+  const [status] = await once(child, 'close')
+  t.assert.equal(status, 0, `stderr: ${Buffer.concat(stderr).toString('utf8')}`)
+  t.assert.equal(Buffer.concat(stdout).toString('utf8'), 'self-loaded 2\n')
+  // Outputs it holds resolve as Node resolves them, typescript or not.
+  const built = { ...files, 'packages/dep/dist/index.js': "export { foo as x } from 'dep/foo'\n", 'packages/dep/dist/foo.js': 'export const foo = 2\n' }
+  const { bundle } = await build({ client: fakeClient(built), directory: 'packages/dep', entries: ['dist/index.js'] })
+  t.assert.deepStrictEqual([...bundle.sources.keys()], ['dist/index.js', 'dist/foo.js'])
+})
+
 // An extensionless import below an entry that imports `./a/c.ts`, which the entries don't tell.
 const tscBelowEntry = {
   'package.json': json({ name: 'p', version: '1.0.0', type: 'module' }),

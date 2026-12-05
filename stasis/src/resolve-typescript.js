@@ -76,6 +76,16 @@ function* packageDirs(dir) {
   }
 }
 
+// A bare `spec` naming the importer's own package, as Node, tsc, esbuild and webpack 5 take one before node_modules: by
+// the `name` of the package.json nearest the importer's real path (never one out of node_modules), only with `exports`.
+export function ownPackage(parentFile, spec, host = diskHost, read = readManifest) {
+  const pkgDir = packageDirs(dirname(realpathOr(parentFile, host))).find((dir) => isFile(join(dir, 'package.json'), host))
+  const pkg = pkgDir === undefined ? null : read(join(pkgDir, 'package.json'), host)
+  const name = pkg?.name
+  if (pkg?.exports == null || typeof name !== 'string' || (spec !== name && !spec.startsWith(`${name}/`))) return null
+  return { pkgDir, pkg, subpath: `.${spec.slice(name.length)}` }
+}
+
 // A `.d.ts` is erased at runtime: no resolution lands on one.
 export const isSourceFile = (path, host = diskHost) => !isTypeDeclaration(path) && isFile(path, host)
 const firstSource = (candidates, host) => candidates.find((path) => isSourceFile(path, host)) ?? null
@@ -366,6 +376,10 @@ function typescriptTarget(parentFile, spec, { conditions, paths, host }) {
       if (hit) return hit
     }
   }
+  // tsc's self-name: a miss there still looks in node_modules.
+  const own = ownPackage(parentFile, spec, host)
+  const ownHit = own === null ? null : typescriptExportsTarget(own.pkgDir, own.pkg.exports, own.subpath, { conditions, outputs, host })
+  if (ownHit) return ownHit
   const loc = locatePackage(dirname(parentFile), spec, host)
   if (!loc) return null
   const pkg = readManifest(join(loc.pkgDir, 'package.json'), host) ?? {}

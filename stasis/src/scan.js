@@ -9,7 +9,7 @@ import { excludedText } from '@exodus/stasis-core/policy'
 import { classifyExtension, classifyFormat, JS_EXTENSIONS, nestedMap, relativeEscapes, stylesheetFormat, upsert } from '@exodus/stasis-core/util'
 import { CSS_KINDS, createCssResolver, cssRequests, cssSpecifiers } from './css.js'
 import { resolveConditions } from './resolve-fields.js'
-import { inNodeModules, isPathRequest, locatePackage, outsideNodeModules, realpathOr, resolveTypescriptFallback, typescriptAliasTargets, typescriptSource } from './resolve-typescript.js'
+import { inNodeModules, isPathRequest, locatePackage, outsideNodeModules, ownPackage, realpathOr, resolveTypescriptFallback, typescriptAliasTargets, typescriptSource } from './resolve-typescript.js'
 import { RELATIVE_REQUEST } from './resolve-node.js'
 import { branchFolder, parseDefine } from './define.js'
 import { diskHost } from '@exodus/stasis-core/host'
@@ -366,9 +366,7 @@ export class Scan {
       return found !== null && this.excludes(join(found.pkgDir, 'package.json'), { installed: true }) !== undefined
     })
     if (!excluded) return undefined
-    const own = this.host.findPackageJSON(parentFile)
-    const pkg = own && readJson(own, this.host)
-    return pkg?.name === name && pkg.exports !== undefined ? undefined : EXCLUDED_REASON
+    return ownPackage(parentFile, spec, this.host, readJson) === null ? EXCLUDED_REASON : undefined
   }
 
   // As Node loads it: under the format its name and package declare, or for a typeless .js/.ts the one Node detects.

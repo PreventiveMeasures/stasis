@@ -395,6 +395,21 @@ test('an unresolvable specifier returns null', (t) => {
   t.assert.equal(rel(mk()(entry, 'no-such-package')), null)
 })
 
+test('a package imports its own name through its own exports, linked into no node_modules (--mainFields)', (t) => {
+  // As Node, esbuild and webpack 5 resolve a self-reference: before node_modules, by the nearest
+  // package.json's name, only through its exports.
+  const self = join(fx, 'packages', 'selfpkg', 'index.js')
+  for (const resolver of [mk(), mk({ mainFields: ['main'] })]) {
+    t.assert.equal(rel(resolver(self, 'selfpkg/feature')), 'packages/selfpkg/feature.js')
+    t.assert.equal(rel(resolver(self, 'selfpkg')), 'packages/selfpkg/index.js')
+    // A subpath the exports don't list: Node's ERR_PACKAGE_PATH_NOT_EXPORTED, never a file probe.
+    t.assert.equal(rel(resolver(self, 'selfpkg/feature.js')), null)
+  }
+  // Another package's file can't, nor can a package without exports (the fixture's root).
+  t.assert.equal(rel(mk()(entry, 'selfpkg/feature')), null)
+  t.assert.equal(rel(mk()(entry, 'resolve-fields-fixture/src/Button.js')), null)
+})
+
 test('locatePackage matches the node_modules segment exactly, not a *-node_modules suffix', (t) => {
   // An importer inside `my-node_modules/` must still find deps in its own
   // `my-node_modules/node_modules/` -- the walk skips a directory only when its last
@@ -454,6 +469,27 @@ test("typescript: a package's entry fields naming unbuilt outputs outside it lan
   const from = join(tmp, 'entry.ts')
   t.assert.equal(relTo(tmp, createFieldResolver({ mainFields: ['react-native', 'main'], typescript: true })(from, 'shared')), 'packages/shared/src/index.native.ts')
   t.assert.equal(relTo(tmp, createFieldResolver({ mainFields: ['main'], typescript: true })(from, 'shared')), 'packages/shared/src/index.ts')
+}))
+
+test("typescript: a package importing its own name lands on the source of the unbuilt output its exports name, as tsc's self-name", withTsTmp((t, tmp) => {
+  // Linked into no node_modules, as pnpm leaves a workspace package: only its own name finds it.
+  const dir = join(tmp, 'packages', 'selfts')
+  mkdirSync(join(dir, 'src', 'deep'), { recursive: true })
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@s/selfts', type: 'module', exports: { '.': './dist/index.js', './util': { import: './dist/util.js' } } }))
+  writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { outDir: 'dist', rootDir: 'src' } }))
+  for (const file of ['index.ts', 'util.ts', 'deep/x.ts']) writeFileSync(join(dir, 'src', file), 'export const x: number = 1\n')
+  const from = join(dir, 'src', 'deep', 'x.ts')
+  const conditions = new Set(['import', 'default'])
+  for (const resolve of [
+    (spec) => relative(tmp, resolveTypescriptFallback(from, spec, { conditions })),
+    (spec) => relTo(tmp, createFieldResolver({ conditions: [...conditions], mainFields: ['main'], typescript: true })(from, spec)),
+  ]) {
+    t.assert.equal(resolve('@s/selfts'), 'packages/selfts/src/index.ts')
+    t.assert.equal(resolve('@s/selfts/util'), 'packages/selfts/src/util.ts')
+  }
+  t.assert.equal(resolveTypescriptFallback(from, '@s/selfts/util', { conditions: new Set(['require']) }), null, 'only through a branch its conditions take')
+  t.assert.equal(resolveTypescriptFallback(from, '@s/selfts/dist/util.js', { conditions }), null, 'only through its exports')
+  t.assert.equal(resolveTypescriptFallback(join(tmp, 'entry.ts'), '@s/selfts/util', { conditions }), null, "only from the package's own files")
 }))
 
 test("typescript: an unbuilt output's source whose real path lies in node_modules is no target", withTsTmp((t, tmp) => {
