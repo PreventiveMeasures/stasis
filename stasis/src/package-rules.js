@@ -2,7 +2,7 @@ import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { readJson } from '@exodus/stasis-core/bundle-util'
-import { CONFIG_FILE, JS_EXTENSIONS, classifyFormat, memoized, toPosix } from '@exodus/stasis-core/util'
+import { CONFIG_FILE, JS_EXTENSIONS, classifyFormat, isPathWithin, memoized, toPosix } from '@exodus/stasis-core/util'
 import { WRAPPERS } from './define.js'
 import { ancestors } from './loaders/paths.js'
 import { isFile, realpathOr } from './resolve-typescript.js'
@@ -130,7 +130,7 @@ const drizzleOrm = {
     const folders = new Map()
     let set = false
     for (const file of files) {
-      if (!JS_EXTENSIONS.has(extname(file)) || file.includes(`${sep}node_modules${sep}`)) continue
+      if (!JS_EXTENSIONS.has(extname(file))) continue
       const source = host.readFile(file).toString('utf8')
       if (!source.includes(FOLDER_KEY)) continue
       // A relative path is from the directory of the file's package, where its scripts run.
@@ -158,11 +158,14 @@ export function packageReads(files, { host, baseDir, within, excludes }) {
   const shown = (path) => toPosix(relative(baseDir, path))
   const carried = new Map()
   for (const rule of RULES) {
-    const reads = (file) => rule.readers.some((reader) => file.endsWith(sep + reader) && nameAt(file.slice(0, -reader.length - 1)) === rule.name)
-    if (!files.some(reads)) continue
+    const dirOf = (file) => rule.readers.map((reader) => file.endsWith(sep + reader) && file.slice(0, -reader.length - 1)).find((dir) => dir && nameAt(dir) === rule.name)
+    const dirs = [...new Set(files.map(dirOf).filter(Boolean))]
+    if (dirs.length === 0) continue
+    // The package's own files only pass the app's settings on.
+    const sources = files.filter((file) => !dirs.some((dir) => isPathWithin(dir, file)))
     const warn = (message) => console.warn(`[stasis] ${rule.name}: ${message}`)
     const outside = []
-    for (const path of rule.reads(files, { host, nameAt, warn, shown })) {
+    for (const path of rule.reads(sources, { host, nameAt, warn, shown })) {
       const real = realpathOr(path, host, null)
       if (real === null || files.includes(real) || excludes?.(real) !== undefined) continue
       if (within(real)) carried.set(real, classifyFormat(real) === 'json' ? { format: 'json' } : { resource: true })

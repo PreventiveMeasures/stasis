@@ -21,7 +21,7 @@ const drizzle = (dir) => ({
   }),
   [`${dir}/migrator.js`]: 'export const readMigrationFiles = (config) => config.migrationsFolder\n',
   [`${dir}/migrator.cjs`]: 'exports.readMigrationFiles = (config) => config.migrationsFolder\n',
-  [`${dir}/node-postgres/migrator.js`]: "export { readMigrationFiles as migrate } from '../migrator.js'\n",
+  [`${dir}/node-postgres/migrator.js`]: "import { readMigrationFiles } from '../migrator.js'\nexport const migrate = (config) => readMigrationFiles({ migrationsFolder: config.migrationsFolder })\n",
   [`${dir}/node-postgres/migrator.cjs`]: "exports.migrate = require('../migrator.cjs').readMigrationFiles\n",
   [`${dir}/expo-sqlite/migrator.js`]: 'export const migrate = () => {}\n',
 })
@@ -89,14 +89,17 @@ test('stasis bundle follows the ways a migrationsFolder is spelled', withTmp(asy
 }))
 
 test('stasis bundle takes a relative migrationsFolder from the package that sets it', withTmp(async (t, tmp) => {
-  const files = {
-    'packages/shared/package.json': json({ name: 'shared', version: '1.0.0', type: 'module' }),
-    'packages/shared/src/db.js': `${MIGRATE}export const migrateAll = () => migrate({ migrationsFolder: './drizzle' })\n`,
-    ...journalled('packages/shared/drizzle'),
+  // A workspace package imported by path, and an installed one.
+  for (const [i, [dir, spec]] of [['packages/shared', '../packages/shared/src/db.js'], ['node_modules/shared', 'shared/src/db.js']].entries()) {
+    const files = {
+      [`${dir}/package.json`]: json({ name: 'shared', version: '1.0.0', type: 'module' }),
+      [`${dir}/src/db.js`]: `${MIGRATE}export const migrateAll = () => migrate({ migrationsFolder: './drizzle' })\n`,
+      ...journalled(`${dir}/drizzle`),
+    }
+    // eslint-disable-next-line no-await-in-loop -- one build at a time, its warnings its own
+    const { warnings, carried } = await built(join(tmp, String(i)), `import { migrateAll } from '${spec}'\nmigrateAll()\n`, { files, migrations: {} })
+    t.assert.deepStrictEqual([warnings, carried(`${dir}/drizzle`)], [[], JOURNALLED], dir)
   }
-  const { warnings, carried } = await built(tmp, "import { migrateAll } from '../packages/shared/src/db.js'\nmigrateAll()\n", { files, migrations: {} })
-  t.assert.deepStrictEqual(warnings, [])
-  t.assert.deepStrictEqual(carried('packages/shared/drizzle'), JOURNALLED)
 }))
 
 test('stasis bundle warns where it can\'t tell what drizzle reads', withTmp(async (t, tmp) => {
