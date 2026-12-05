@@ -26,6 +26,8 @@ const JSX_EXTS = new Set(['.js', '.cjs', '.mjs'])
 const TS_EXTS = new Set(['.ts', '.cts', '.mts', '.tsx'])
 
 const SUFFIXED_KINDS = new Set(['import', 'export-from'])
+// Node instantiates `./dep.mjs?a` apart from `./dep.mjs`, which --bundle=load would serve as one instance.
+const SUFFIXED_MODULE = 'a query or fragment on a JS or JSON module, which Node loads as a module of its own'
 
 const EXCLUDED_REASON = 'excluded by excludeModules'
 // Those of the css-loader resolver resolving a stylesheet's edge.
@@ -181,8 +183,9 @@ export class Scan {
   entries = new Set()
 
   // `resolve` answers builtins too. `babel`: Babel (Metro) erases an import listing types alone, unless keepsTypeImports.
-  // `suffixes`: a static import that misses resolves again without its query or fragment (withoutSuffix); Metro never does.
-  // Not a require() or import(), whose miss only warns: a runtime's own (Prisma's edge `./x.wasm?module`) stays one.
+  // `suffixes`: a static import that misses resolves again without its query or fragment (withoutSuffix), unless onto a
+  // module Node would load apart (SUFFIXED_MODULE); Metro never does. Not a require() or import(), whose miss only warns:
+  // a runtime's own (Prisma's edge `./x.wasm?module`) stays one.
   constructor({ conditions = [], resolve = null, jsx = false, flow = false, typescript = false, typescriptPaths = null, typescriptResolve = null, resources = new Set(), define, babel = false, keepsTypeImports = null, suffixes = true, host = diskHost, memo = null, missTargets = false, excludes = null } = {}) {
     this.extraConditions = [...conditions]
     this.customResolve = resolve
@@ -325,7 +328,7 @@ export class Scan {
       if (this.excludes?.(resolved.path) !== undefined) return null
       return isPath && outsideNodeModules(typescriptSource(resolved.path, this.host), this.host) !== null ? false : null
     }
-    if (this.#typescriptCandidate(file, spec, conditions) !== null) return true
+    if (this.#typescriptCandidate(file, spec, conditions, given) !== null) return true
     return isPath ? false : null
   }
 
@@ -357,15 +360,22 @@ export class Scan {
     if (bare === null) return { spec: given, resolved }
     const retried = this.#resolveSpec(file, bare, conditions)
     // `fs?raw` is no file, so no builtin either.
-    return retried.builtin ? { spec: given, resolved } : { spec: bare, resolved: retried }
+    if (retried.builtin) return { spec: given, resolved }
+    if (retried.path !== undefined && RESOLVABLE_EXTS.has(extname(retried.path))) return { spec: given, resolved: { reason: SUFFIXED_MODULE, target: () => undefined } }
+    return { spec: bare, resolved: retried }
   }
 
-  // A hint for the unresolved report only, never an edge.
-  #typescriptCandidate(parentFile, spec, conditions) {
+  // A hint for the unresolved report only, never an edge. None where `spec` is `given` without its suffix and lands on a
+  // module, which --typescript would refuse too (SUFFIXED_MODULE).
+  #typescriptCandidate(parentFile, spec, conditions, given = spec) {
     if (this.typescript) return null
-    if (this.customResolve) return this.typescriptResolve?.(parentFile, spec, conditions)?.url ?? null
-    const hit = this.#typescriptResolve(parentFile, spec, conditions)
-    return hit == null ? null : pathToFileURL(hit).toString()
+    let url = null
+    if (this.customResolve) url = this.typescriptResolve?.(parentFile, spec, conditions)?.url ?? null
+    else {
+      const hit = this.#typescriptResolve(parentFile, spec, conditions)
+      if (hit != null) url = pathToFileURL(hit).toString()
+    }
+    return url !== null && spec !== given && RESOLVABLE_EXTS.has(extname(fileURLToPath(url))) ? null : url
   }
 
   #missTargets(parentFile, spec, target) {
@@ -546,7 +556,7 @@ export class Scan {
     }
     // `spec`: the one that missed, without a suffix where it has one.
     const addUnresolved = (s, spec, { reason, target }, conditions) => {
-      const typescriptURL = this.#typescriptCandidate(file, spec, conditions)
+      const typescriptURL = this.#typescriptCandidate(file, spec, conditions, s.spec)
       const targets = this.missTargets ? this.#missTargets(file, spec, target()) : []
       addMiss(s, reason, { ...(typescriptURL ? { typescriptURL } : {}), ...(targets.length > 0 ? { targets } : {}) })
     }

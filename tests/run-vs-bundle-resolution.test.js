@@ -16,9 +16,9 @@
 //      exist only in the runtime capture. Not pinned yet: how --bundle=load reacts (resolve
 //      error, unattested-load error, or even success for resolve-only edges) varies across
 //      the supported Node floor (24.14/26.0 vs latest).
-//   E. ?query/#fragment relative imports: plain node runs them, and so does --bundle=load
-//      of `stasis bundle`'s artifact, which resolves a static one as Vite does (FIXED);
-//      `stasis run`, and a --lock=frozen run of it, die on a State.absolute round-trip assert.
+//   E. ?query/#fragment relative imports: plain node runs them, each URL a module of its own;
+//      `stasis run` dies on a State.absolute round-trip assert, `stasis bundle` fails closed
+//      (it resolves a static one only onto a file no module is made of, as svgr's `?react`).
 //
 // Only a real (disk) run under --lock=frozen / --bundle=frozen catches class A;
 // --bundle=load alone executes it silently. DIVERGENCE assertions pin current behavior --
@@ -387,7 +387,7 @@ console.log('ok')
 
   // --- Class E: URL-flavored relative specifiers ---
 
-  test('DIVERGENCE E: ?query and #fragment relative imports run under plain node and --bundle=load; stasis run asserts', withTmp(async (t, tmp) => {
+  test('DIVERGENCE E: ?query and #fragment relative imports run under plain node; stasis run asserts, stasis bundle fails closed', withTmp(async (t, tmp) => {
     const cases = [
       ['query.mjs', `import { q } from './q/mod.mjs?v=1'\nconsole.log(q)\n`, 'query:MOD\n'],
       ['fragment.mjs', `import { q } from './q/mod.mjs#frag'\nconsole.log(q)\n`, 'query:MOD\n'],
@@ -402,18 +402,11 @@ console.log('ok')
       t.assert.notEqual(run.status, 0, entry)
       t.assert.match(run.stderr, /ERR_ASSERTION/u, entry)
 
-      // The static build lands on the file before the suffix, keyed as written, and runs it as plain node does.
+      // Static build fails closed: --bundle=load would serve q/mod.mjs as one module, where Node makes one per URL.
       const build = await stasisBundle(dirs.bundle, entry)
-      t.assert.equal(build.status, 0, `${entry}: ${build.stderr}`)
-      const spec = source.match(/from '([^']+)'/u)[1]
-      t.assert.equal(soleTarget(t, flattenLock(join(dirs.bundle, 'static.lock.json')), `${entry} :: ${spec}`), 'q/mod.mjs')
-      t.assert.equal((await bundleLoad(dirs.bundle, entry)).stdout, out, entry)
-
-      // A real run held to that lockfile asserts as `stasis run` does.
-      installStaticLock(dirs)
-      const frozen = await frozenRun(dirs.frozen, entry)
-      t.assert.notEqual(frozen.status, 0, entry)
-      t.assert.match(frozen.stderr, /ERR_ASSERTION/u, entry)
+      t.assert.notEqual(build.status, 0, entry)
+      t.assert.match(build.stderr, /JS bundle would be broken at load time/u, entry)
+      t.assert.match(build.stderr, /a query or fragment on a JS or JSON module, which Node loads as a module of its own/u, entry)
     }
   }))
 
