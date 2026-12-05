@@ -10,7 +10,7 @@ import { foundrySourceDir } from '../loaders/foundry.js'
 import { nextConfigIn } from '../next-entries.js'
 import { resolveConditions } from '../resolve-fields.js'
 import { resolveTypescriptFallback, typescriptExportsTarget } from '../resolve-typescript.js'
-import { checkKind, checkLazy, checkVersion, packageManagerOf, vfsHost } from './tree.js'
+import { checkKind, checkLazy, checkVersion, entryTrees, packageManagerOf, vfsHost } from './tree.js'
 
 const JS = /\.(?:[cm]?[jt]s|[jt]sx)$/u
 const NODE_CONDITIONS = [['require', 'node', 'node-addons', 'module-sync'], ['import', 'node', 'node-addons', 'module-sync']]
@@ -128,6 +128,9 @@ export function defaultEntries(name, host, dir, packageManagers, options) {
   checkVfsOptions(name, { ...options, entries: [kind.standIn], cwd: '/', host: EMPTY, fetched: false })
   return { entries: kind.entries(host, dir, options), none: kind.none }
 }
+
+// Where no lockfile installs dir, the tree of each lockfile installing an entry given, else one its config names.
+export const entriesTrees = (name, host, dir, options, where = name) => entryTrees(where, host, dir, () => options.entries ?? configuredBuilds(name, { cwd: dir, host, options })?.entries, { os: options.os })
 
 export function checkAhead(name, packageManager, options) {
   checkVersion(name, { packageManager, ...options })

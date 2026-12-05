@@ -138,7 +138,8 @@ stasis bundle --deptree --lockfile=stasis.lock.json src/index.js
   `package-lock.json` and `soldeer.lock` installs the cwd; none, more than one,
   or the other language's (a `soldeer.lock` for JS entries) is refused. The
   config's [`lockfiles`](github-bundle.md#several-lockfiles-lockfiles) replace
-  it.
+  it; where none installs the cwd, those
+  [installing the entries](github-bundle.md#the-entries-lockfiles) do.
 - Nothing may be installed where a tree installs (each of the lockfile's
   projects' `node_modules`, or Soldeer's `dependencies`), not even a link.
   Every refusal comes before anything is fetched.

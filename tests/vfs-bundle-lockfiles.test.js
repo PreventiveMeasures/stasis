@@ -340,6 +340,80 @@ test("buildGitHubBundle lays out a tree of each lockfile stasis.config.json name
   t.assert.deepStrictEqual(none.calls.map(([method]) => method), ['getRepoHead', 'compareCommits', 'listRepoDir', 'listRepoDir', 'listRepoDir', 'getRepoTarball'])
 })
 
+// tools/ of TWO, below a root package.json that no lockfile installs.
+const TOOLS = { 'package.json': manifest('root'), ...Object.fromEntries(Object.entries(TWO).filter(([path]) => path.startsWith('tools/'))) }
+const APP = under('app', { 'package.json': manifest('app', ['used']), 'pnpm-lock.yaml': pnpmLock({ '.': ['used'] }), 'a.js': "require('used')\n" })
+
+test('buildVfsBundle lays out, where no lockfile installs the directory, a tree of each lockfile installing an entry', async (t) => {
+  const files = configured(TOOLS, { entries: { 'tools/cli.js': {} } })
+  const built = await buildVfsBundle({ vfs: vfsOf(files), cache: store() })
+  t.assert.deepStrictEqual([...built.bundle.sources.keys()].toSorted(), ['tools/cli.js', 'tools/node_modules/tool/index.js'])
+  t.assert.deepStrictEqual(built.packageManagers, ['npm'])
+  t.assert.equal(built.root, '/')
+  // As stasis.config.json's lockfiles naming it lays it out.
+  const named = await buildVfsBundle({ vfs: vfsOf(configured(TOOLS, { entries: { 'tools/cli.js': {} }, lockfiles: ['tools/package-lock.json'] })), cache: store() })
+  t.assert.equal(built.bundle.serialize(), named.bundle.serialize())
+  t.assert.equal(built.lockfile.serialize(), named.lockfile.serialize())
+  // The entries given too, without a stasis.config.json; one tree of a lockfile installing several.
+  const given = await buildVfsBundle({ vfs: vfsOf({ ...TOOLS, 'tools/more.js': '' }), cache: store(), entries: ['tools/cli.js', 'tools/more.js'] })
+  t.assert.deepStrictEqual([...given.bundle.sources.keys()].toSorted(), ['tools/cli.js', 'tools/more.js', 'tools/node_modules/tool/index.js'])
+  t.assert.deepStrictEqual(given.packageManagers, ['npm'])
+  // A tree of each, in the order of the entries.
+  const both = await buildVfsBundle({ vfs: vfsOf(configured({ ...TOOLS, ...APP }, { entries: { 'tools/cli.js': {}, 'app/a.js': {} } })), cache: store() })
+  t.assert.deepStrictEqual(both.packageManagers, ['npm', 'pnpm'])
+  t.assert.ok(both.bundle.sources.has('app/node_modules/.pnpm/used@1.0.0/node_modules/used/index.js'))
+  t.assert.ok(both.bundle.sources.has('tools/node_modules/tool/index.js'))
+  t.assert.deepStrictEqual(await suggestedEntries({ vfs: vfsOf(files) }), ['tools/cli.js'])
+  // An entry none installs is refused, as the directory is: the directory's own entry, or one below it.
+  const refusal = (dir) => new RegExp(`^Error: buildVfsBundle: no packageManager given, and none of pnpm-lock\\.yaml, yarn\\.lock, package-lock\\.json, soldeer\\.lock installs ${dir}$`, 'u')
+  await t.assert.rejects(buildVfsBundle({ vfs: vfsOf({ ...TOOLS, 'lib/x.js': '' }), cache: store(), entries: ['tools/cli.js', 'lib/x.js'] }), refusal('/lib'))
+  await t.assert.rejects(buildVfsBundle({ vfs: vfsOf({ ...TOOLS, 'x.js': '' }), cache: store(), entries: ['tools/cli.js', 'x.js'] }), refusal('/'))
+  // A package manager given is the directory's, laid out from there.
+  await t.assert.rejects(buildVfsBundle({ vfs: vfsOf(files), cache: store(), packageManager: 'npm' }), /^Error: no package-lock\.json found in \/ or any parent directory$/u)
+  // An entry in a package of its own the lockfile above doesn't install is refused, as that directory is; one in
+  // a project of the lockfile's (a workspace member) is not.
+  const nested = { ...TOOLS, ...APP, 'app/nested/package.json': manifest('nested'), 'app/nested/x.js': '' }
+  const outside = /^Error: \/app\/pnpm-lock\.yaml does not install \/app\/nested: it is none of the lockfile's projects$/u
+  await t.assert.rejects(buildVfsBundle({ vfs: vfsOf(nested), cache: store(), entries: ['tools/cli.js', 'app/nested/x.js'] }), outside)
+  await t.assert.rejects(buildVfsBundle({ vfs: vfsOf(nested), cache: store(), cwd: '/app/nested', entries: ['x.js'] }), outside)
+  const member = { ...nested, 'app/pnpm-workspace.yaml': 'packages:\n  - nested\n', 'app/pnpm-lock.yaml': pnpmLock({ '.': ['used'], nested: [] }) }
+  const within = await buildVfsBundle({ vfs: vfsOf(member), cache: store(), entries: ['app/nested/x.js'] })
+  t.assert.deepStrictEqual([...within.bundle.entries], ['app/nested/x.js'])
+})
+
+test('buildGitHubBundle lays out, where no lockfile installs the repo root, the lockfile installing the entry its stasis.config.json names', async (t) => {
+  const files = configured(TOOLS, { entries: { 'tools/cli.js': {} } })
+  const client = fakeClient(files)
+  const built = await buildGitHubBundle({ github: GITHUB, sha: SHA, client, cache: store() })
+  t.assert.deepStrictEqual([...built.bundle.sources.keys()].toSorted(), ['tools/cli.js', 'tools/node_modules/tool/index.js'])
+  t.assert.deepStrictEqual({ ...built.bundle.repo }, { github: GITHUB, directory: '', commit: SHA })
+  t.assert.equal(built.packageManager, 'npm')
+  t.assert.deepStrictEqual(client.calls.map(([method]) => method), ['getRepoHead', 'compareCommits', 'listRepoDir', 'getRepoTarball'])
+  t.assert.deepStrictEqual(await suggestedEntries({ github: GITHUB, sha: SHA, client: fakeClient(files) }), ['tools/cli.js'])
+  // Given below the directory, with nothing listed: the tree tells.
+  const given = await buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient(TOOLS), cache: store(), entries: ['tools/cli.js'] })
+  t.assert.deepStrictEqual([...given.bundle.sources.keys()].toSorted(), ['tools/cli.js', 'tools/node_modules/tool/index.js'])
+  // With no package.json beside it, the stasis.config.json is refused, as `stasis bundle` and `stasis run` refuse it.
+  const { 'package.json': _, ...bare } = files
+  await t.assert.rejects(buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient(bare), cache: store() }), /^Error: Unexpected stasis config without package\.json$/u)
+})
+
+test("buildVfsBundle and buildGitHubBundle lay out, where no lockfile installs the directory, the lockfile installing an entry's link's target", async (t) => {
+  const files = { 'package.json': manifest('root'), ...APP, 'entry.js': { symlink: 'app/a.js' } }
+  const sources = ['app/node_modules/.pnpm/used@1.0.0/node_modules/used/index.js', 'entry.js']
+  const check = ({ bundle, packageManagers }) => {
+    t.assert.deepStrictEqual([...bundle.entries], ['entry.js'])
+    t.assert.deepStrictEqual([...bundle.sources.keys()].toSorted(), sources)
+    t.assert.deepStrictEqual(packageManagers, ['pnpm'])
+  }
+  check(await buildVfsBundle({ vfs: vfsOf(files), cache: store(), entries: ['entry.js'] }))
+  // Given, the listing showing it a link: it may lead below, where no listing shows a lockfile.
+  check(await buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient(files), cache: store(), entries: ['entry.js'] }))
+  check(await buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient(configured(files, { entries: { 'entry.js': {} } })), cache: store() }))
+  // A file there, no link, is refused from the listing, as the directory is.
+  await t.assert.rejects(buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient({ ...files, 'entry.js': '' }), cache: store(), entries: ['entry.js'] }), new RegExp(`^Error: buildGitHubBundle: ${GITHUB}@${SHA}: no packageManager given, and none of pnpm-lock\\.yaml, yarn\\.lock, package-lock\\.json, soldeer\\.lock installs /$`, 'u'))
+})
+
 test("stasis bundle --deptree lays out the lockfiles stasis.config.json names, of which detection can't tell one", withTmp(async (t, tmp) => {
   const files = {
     'package.json': manifest('p'),
@@ -365,4 +439,13 @@ test("stasis bundle --deptree lays out the lockfiles stasis.config.json names, o
   const bundle = await buildCommandBundle({ cwd: tmp, deptree: true, entries })
   t.assert.deepStrictEqual([...bundle.entries].toSorted(), ['src/a.js', 'tools/cli.js'])
   t.assert.ok(bundle.sources.has('src/b.js'))
+}))
+
+test('stasis bundle --deptree lays out, where no lockfile installs the directory, the lockfile installing the entry', withTmp(async (t, tmp) => {
+  for (const [rel, text] of Object.entries({ ...TOOLS, 'tools/package.json': manifest('tools'), 'tools/package-lock.json': npmLock('tools', []), 'tools/cli.js': '' })) {
+    mkdirSync(dirname(join(tmp, rel)), { recursive: true })
+    writeFileSync(join(tmp, rel), text)
+  }
+  const bundle = await buildCommandBundle({ cwd: tmp, deptree: true, entries: ['tools/cli.js'] })
+  t.assert.deepStrictEqual([...bundle.entries], ['tools/cli.js'])
 }))

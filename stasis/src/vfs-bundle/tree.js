@@ -241,12 +241,36 @@ export const NODE_MODULES_MANAGERS = PACKAGE_MANAGER_NAMES.filter((name) => PACK
 
 const NOT_GIVEN = 'no packageManager given'
 
-export function detectPackageManager(name, host, cwd, { names = PACKAGE_MANAGER_NAMES, os, why = NOT_GIVEN } = {}) {
+const installers = (host, real, names, os) => names.map((pm) => [pm, rootOf(host, PACKAGE_MANAGERS[pm], real, os)]).filter(([, root]) => root !== null)
+
+function installer(name, host, cwd, { names = PACKAGE_MANAGER_NAMES, os, why = NOT_GIVEN } = {}) {
   const real = host.realpath(cwd)
-  const found = names.map((pm) => [pm, rootOf(host, PACKAGE_MANAGERS[pm], real, os)]).filter(([, root]) => root !== null)
-  if (found.length === 1) return found[0][0]
+  const found = installers(host, real, names, os)
+  if (found.length === 1) return found[0]
   if (found.length === 0) throw noLockfile(name, real, names, why)
   throw new Error(`${name}: ${why}, and more than one lockfile installs ${real}: ${found.map(([pm, root]) => `${join(root, lockfileOf(pm))} (${pm})`).join(', ')}`)
+}
+
+export const detectPackageManager = (name, host, cwd, options) => installer(name, host, cwd, options)[0]
+
+// Where no lockfile installs cwd, the tree of each lockfile installing an entry, as stasis.config.json's lockfiles
+// would name it, with the directories it is to install; else undefined. An entry is installed as the nearest
+// directory at or above it that is there.
+export function entryTrees(name, host, cwd, entriesOf, { os, why } = {}) {
+  const real = host.realpath(cwd)
+  const entries = installers(host, real, PACKAGE_MANAGER_NAMES, os).length > 0 ? undefined : entriesOf?.()
+  if (!entries?.length) return undefined
+  const trees = new Map()
+  for (const entry of entries) {
+    // Where the build reads it: a link's target, as the scanner follows it.
+    const at = posix.resolve(real, entry)
+    const dir = host.realpath(ancestors(host.stat(at) === null ? at : host.realpath(at)).find((up) => host.stat(up)?.isDirectory()))
+    const [packageManager, root] = installer(name, host, dir, { os, why })
+    const path = posix.relative(real, join(root, lockfileOf(packageManager)))
+    if (!trees.has(path)) trees.set(path, { packageManager, cwd: root, path, installing: new Set() })
+    trees.get(path).installing.add(dir)
+  }
+  return [...trees.values()]
 }
 
 export const noLockfile = (name, place, names = PACKAGE_MANAGER_NAMES, why = NOT_GIVEN) => new Error(`${name}: ${why}, and none of ${names.map(lockfileOf).join(', ')} installs ${place}`)
@@ -287,7 +311,7 @@ export function checkVfs(name, vfs) {
   if (missing) throw new TypeError(`${name}: vfs must be a @preventive/vfs Vfs holding the project`)
 }
 
-function planTree({ project, packageManager, cwd, packageManagerVersion, os, cpu, libc, lazy = false, refuseInstalled, path, client, cache, installDevDependencies = true }) {
+function planTree({ project, packageManager, cwd, installing = [], packageManagerVersion, os, cpu, libc, lazy = false, refuseInstalled, path, client, cache, installDevDependencies = true }) {
   const pm = PACKAGE_MANAGERS[packageManager]
   const found = pm.root(project, cwd, os)
   if (found === null) throw new Error(`no ${pm.lockfile} found in ${cwd} or any parent directory`)
@@ -304,7 +328,8 @@ function planTree({ project, packageManager, cwd, packageManagerVersion, os, cpu
   }
   const view = projectView(project, found)
   const projects = new Set(pm.projects(view, version, { os, cpu, libc }))
-  const other = pm.kind === 'js' ? outsider(project, found, cwd, projects) : null
+  // Each entry's directory too, where entryTrees laid the tree out for them.
+  const other = pm.kind === 'js' ? [cwd, ...installing].map((dir) => outsider(project, found, dir, projects)).find((dir) => dir !== null) ?? null : null
   if (other !== null) throw new Error(`${file} does not install ${other}: it is none of the lockfile's projects`)
   const there = refuseInstalled ? [...projects].map((dir) => join(found, dir, pm.installs)).find((at) => lexists(at, project)) : undefined
   if (there !== undefined) throw new Error(`${there} is there already, and the tree is laid out from ${file} alone, over nothing installed: remove it first`)

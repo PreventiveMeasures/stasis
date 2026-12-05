@@ -1,7 +1,7 @@
 import { posix } from 'node:path'
 
 import { configuredLockfiles, installsDevDependencies } from './cmd/bundle.js'
-import { checkAhead, defaultEntries } from './vfs-bundle/entries.js'
+import { checkAhead, defaultEntries, entriesTrees } from './vfs-bundle/entries.js'
 import { suggestedRepoEntries } from './vfs-bundle/github.js'
 import { NODE_MODULES_MANAGERS, checkTree, checkVfs, detectPackageManager, loadTree, lockfilesManagers, packageManagerFor, vfsHost } from './vfs-bundle/tree.js'
 
@@ -42,7 +42,9 @@ export async function suggestedEntries({ vfs, cwd = '/', packageManager, conditi
   const at = posix.resolve('/', cwd)
   // As the build lays them out: a tree of each lockfile stasis.config.json names, none detected.
   const lockfiles = packageManager === undefined ? configuredLockfiles(name, at, host) : undefined
-  const one = lockfiles === undefined ? packageManager ?? detectPackageManager(name, host, at, { os }) : undefined
+  // Where none installs `at`, a tree of each installing an entry its config names.
+  const trees = lockfiles === undefined && packageManager === undefined ? entriesTrees(name, host, at, { ...resolution, os }) : undefined
+  const one = lockfiles === undefined && trees === undefined ? packageManager ?? detectPackageManager(name, host, at, { os }) : undefined
   checkAhead(name, one, resolution)
-  return defaultEntries(name, host, at, lockfiles === undefined ? [one] : lockfilesManagers(name, lockfiles), resolution).entries
+  return defaultEntries(name, host, at, trees?.map((tree) => tree.packageManager) ?? (lockfiles === undefined ? [one] : lockfilesManagers(name, lockfiles)), resolution).entries
 }
