@@ -428,7 +428,8 @@ const listed = (items, line = (s) => s) => {
   return items.slice(0, 10).map((x) => `  ${line(x)}`).join('\n') + more
 }
 
-function reportScanIssues(scanner, leftOut, { baseDir, generated, label = '', root }) {
+// `carried`: whether the bundle carries a file, the scan's own by default.
+function reportScanIssues(scanner, leftOut, { baseDir, generated, label = '', root, carried = (url) => scanner.files.has(url) }) {
   const where = label ? ` (${label})` : ''
   const show = (url) => displayPath(url, baseDir)
   const staticReachable = eagerlyLinked(scanner)
@@ -447,7 +448,7 @@ function reportScanIssues(scanner, leftOut, { baseDir, generated, label = '', ro
   for (const byParent of scanner.imports.values()) {
     for (const [parentURL, specMap] of byParent) {
       for (const [spec, childURL] of specMap) {
-        if (!scanner.files.has(childURL)) fatal.push(`${spec} from ${show(parentURL)} resolves to ${show(childURL)}, which a source bundle can't carry`)
+        if (!carried(childURL)) fatal.push(`${spec} from ${show(parentURL)} resolves to ${show(childURL)}, which a source bundle can't carry`)
       }
     }
   }
@@ -511,9 +512,11 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   const { scanner, leftOut } = withinRoot(scanned, (url) => isPathWithin(state.root, fileURLToPath(url)), (url) => {
     throw new Error(`buildJsBundle: ${relative(baseDir, fileURLToPath(url))} is outside the project root${root}`)
   })
-  reportScanIssues(scanner, leftOut, { baseDir, generated, root })
-  // Its toolchain's graph beside the app's, which takes a file of both, and its edges.
-  const traced = next ? nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typescriptOptions, memo }) : { scanned: [], files: [] }
+  // Its toolchain's graph beside the app's, which takes a file of both, and its edges. Once it's traced, what the app
+  // reaches of a package it carries whole is carried, though no resource of the app's (a native addon of Next's sharp).
+  // Its misses there are the toolchain's to quiet.
+  const traced = next ? nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typescriptOptions, memo }) : { scanned: [], files: [], carried: () => false, quiet: () => false }
+  reportScanIssues(...heardOf(scanner, leftOut, traced.quiet), { baseDir, generated, root, carried: (url) => scanner.files.has(url) || traced.carried(url) })
   const scans = [...traced.scanned, { scanner, leftOut, reasonOf: () => 'bundle' }]
   for (const { scanner: { files }, reasonOf } of scans) {
     for (const [url, info] of files) {
@@ -564,16 +567,22 @@ function nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typesc
     throw new Error(`buildJsBundle: ${relative(baseDir, fileURLToPath(url))}, of ${label}, is outside the project root${root}`)
   }
   const { scanner: toolchain, leftOut } = withinRoot(traced.scanner, within, outside)
-  const heard = { ...toolchain, unresolved: toolchain.unresolved.filter((u) => !traced.quiet(u)), parseErrors: toolchain.parseErrors.filter((p) => !traced.quiet({ parentURL: p.url })) }
-  reportScanIssues(heard, leftOut.filter((u) => !traced.quiet(u)), { baseDir, label, root })
+  reportScanIssues(...heardOf(toolchain, leftOut, traced.quiet), { baseDir, label, root })
   const urls = traced.files.map((file) => pathToFileURL(file).toString())
   const astray = urls.find((url) => !within(url))
   if (astray !== undefined) outside(astray)
   const reasonOf = (file) => (traced.deployed(file) ? 'bundle' : NEXT_BUILD)
   const files = traced.files.filter((_, i) => !scanner.files.has(urls[i])).map((file) => ({ file, kind: traced.kindOf(file), reason: reasonOf(file) }))
   const scanned = { scanner: { ...toolchain, files: new Map([...toolchain.files].filter(([url]) => !scanner.files.has(url))) }, leftOut, reasonOf: (url) => reasonOf(fileURLToPath(url)) }
-  return { scanned: [scanned], files }
+  const carried = new Set([...toolchain.files.keys(), ...urls])
+  return { scanned: [scanned], files, carried: (url) => carried.has(url), quiet: traced.quiet }
 }
+
+// A scan's misses, but those `quiet` takes for no miss.
+const heardOf = (scanner, leftOut, quiet) => [
+  { ...scanner, unresolved: scanner.unresolved.filter((u) => !quiet(u)), parseErrors: scanner.parseErrors.filter((p) => !quiet({ parentURL: p.url })) },
+  leftOut.filter((u) => !quiet(u)),
+]
 
 function rootedBy(dir, host = diskHost, hint = '') {
   const markers = ROOT_FILES.filter((name) => host.stat(join(dir, name)) !== null)
