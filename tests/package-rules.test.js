@@ -102,6 +102,8 @@ test('stasis bundle takes a relative migrationsFolder from the package that sets
 test('stasis bundle warns where it can\'t tell what drizzle reads', withTmp(async (t, tmp) => {
   const cases = [
     [migrating('process.env.MIGRATIONS', ''), "src/index.js sets its migrationsFolder by an expression stasis can't follow: add the migrations to stasis.config.json's extra"],
+    // The parameter shadows the const.
+    [`${MIGRATE}const folder = './drizzle'\nexport const run = (folder) => migrate({ migrationsFolder: folder })\n`, "src/index.js sets its migrationsFolder by an expression stasis can't follow: add the migrations to stasis.config.json's extra"],
     [`${MIGRATE}migrate(JSON.parse(process.argv[2]))\n`, "no bundled file sets the migrationsFolder its migrator reads: add the migrations to stasis.config.json's extra"],
     [migrating("'./migrations'", ''), 'migrations, the migrationsFolder src/index.js sets, holds no migrations'],
     [migrating("'../elsewhere'", ''), 'not carried, outside the project root: ../elsewhere/meta/_journal.json, ../elsewhere/0000_init.sql, ../elsewhere/0001_more.sql'],

@@ -56,6 +56,25 @@ function staticPath(node, file, cwd, consts, depth = 0) {
   }
 }
 
+const namesIn = (pattern) => {
+  switch (pattern?.type) {
+    case 'Identifier':
+      return [pattern.name]
+    case 'ObjectPattern':
+      return pattern.properties.flatMap((property) => namesIn(property.type === 'RestElement' ? property.argument : property.value))
+    case 'ArrayPattern':
+      return pattern.elements.flatMap(namesIn)
+    case 'AssignmentPattern':
+      return namesIn(pattern.left)
+    case 'RestElement':
+      return namesIn(pattern.argument)
+    case 'TSParameterProperty':
+      return namesIn(pattern.parameter)
+    default:
+      return []
+  }
+}
+
 function migrationsFolders(file, source, cwd) {
   let program
   try {
@@ -63,16 +82,27 @@ function migrationsFolders(file, source, cwd) {
   } catch {
     return [] // the scan reports it
   }
-  const consts = new Map()
+  // No scopes: a name is followed only where the file binds it once, by a `const`.
+  const bindings = new Map()
+  const inits = new Map()
+  const bind = (names) => names.forEach((name) => bindings.set(name, (bindings.get(name) ?? 0) + 1))
   const values = []
   walkAst(program, (node) => {
     if (node.type === 'ObjectPattern') return []
-    if (node.type === 'VariableDeclaration' && node.kind === 'const') {
-      for (const { id, init } of node.declarations) if (id.type === 'Identifier') consts.set(id.name, consts.has(id.name) ? null : init)
+    if (node.type === 'VariableDeclaration') {
+      for (const { id, init } of node.declarations) {
+        bind(namesIn(id))
+        if (node.kind === 'const' && id.type === 'Identifier') inits.set(id.name, init)
+      }
     }
+    if (node.params) bind(node.params.flatMap(namesIn))
+    if (/Function|Class/u.test(node.type) && node.id) bind([node.id.name])
+    if (node.type === 'CatchClause') bind(namesIn(node.param))
+    if (node.type.startsWith('Import') && node.local) bind([node.local.name])
     if (node.type === 'Property' && !node.computed && (node.key.name ?? node.key.value) === FOLDER_KEY) values.push(node.value)
     return undefined
   })
+  const consts = new Map([...inits].filter(([name]) => bindings.get(name) === 1))
   return values.map((value) => {
     const path = staticPath(value, file, cwd, consts)
     return path === null ? null : resolve(cwd, path)
