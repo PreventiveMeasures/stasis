@@ -1550,11 +1550,12 @@ export async function buildVfsBundle({ lock, ...options } = {}) {
   return built
 }
 
-async function treeSpecs(name, project, cwd, { packageManager, packageManagerVersion, os, why, entries }) {
+// `entriesOf` is read only where no lockfile installs cwd: a tree of each lockfile installing one of them.
+async function treeSpecs(name, project, cwd, { packageManager, packageManagerVersion, os, why, entriesOf }) {
   const { checkVersion, entryTrees, lockfileSpecs, packageManagerFor } = await import('../vfs-bundle/tree.js')
   const lockfiles = configuredLockfiles(name, cwd, project)
   if (lockfiles === undefined) {
-    const trees = packageManager === undefined && packageManagerVersion === undefined ? entryTrees(name, project, cwd, () => entries, { os, why }) : undefined
+    const trees = packageManager === undefined && packageManagerVersion === undefined ? entryTrees(name, project, cwd, entriesOf, { os, why }) : undefined
     return trees ?? [{ packageManager: packageManagerFor(name, project, cwd, { packageManager, packageManagerVersion, os, why }), cwd, packageManagerVersion }]
   }
   if (packageManager !== undefined) throw new Error(`${name}: packageManager is given, and ${CONFIG_FILE}'s lockfiles names the lockfiles to lay out`)
@@ -1582,7 +1583,9 @@ export async function prismaClientsOf({ vfs, cwd = '/', packageManager, client, 
   const { loadGenerator, schemaProjects } = await import('../vfs-bundle/prisma.js')
   const project = vfsHost(vfs)
   cwd = project.realpath(posix.resolve('/', cwd))
-  const specs = (await treeSpecs(name, project, cwd, { packageManager })).filter((spec) => packageManagerOf(name, spec.packageManager).kind === 'js')
+  // The trees the build lays out of the config's entries, which a build given none takes.
+  const entriesOf = () => configuredBuilds(name, { cwd, host: project })?.entries
+  const specs = (await treeSpecs(name, project, cwd, { packageManager, entriesOf })).filter((spec) => packageManagerOf(name, spec.packageManager).kind === 'js')
   await layLazily(name, project, cwd, specs)
   if (!plannedTrees({ project, specs }).some(({ root, projects }) => schemaProjects(project, root, projects).size > 0)) return []
   loadGenerator()
@@ -1602,8 +1605,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   const configured = plan === undefined ? configuredBuilds(name, { cwd, host: project, entries: options.entries, options }) : null
   const { builds: planned, bundleExtra } = plan ?? { builds: configured?.builds ?? [withConfigDefine(name, options, { cwd, host: project })], bundleExtra: configured !== null }
   if (planned.length === 0) throw new Error(`${name}: no entries given, and ${CONFIG_FILE}'s entries name none`)
-  // Where no lockfile installs cwd, those installing the entries.
-  const specs = await treeSpecs(name, project, cwd, { packageManager, packageManagerVersion, os, why, entries: planned.flatMap((build) => build.entries ?? []) })
+  const specs = await treeSpecs(name, project, cwd, { packageManager, packageManagerVersion, os, why, entriesOf: () => planned.flatMap((build) => build.entries ?? []) })
   const packageManagers = specs.map((spec) => spec.packageManager)
   const pms = packageManagers.map((one) => packageManagerOf(name, one))
   if (lazy) for (const one of packageManagers) checkLazy(name, one)

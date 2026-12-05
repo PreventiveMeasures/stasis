@@ -1682,6 +1682,19 @@ test('validate: a github-bundle\'s Prisma Client, which its repository doesn\'t 
   t.assert.deepStrictEqual(other.problems, [{ path: 'src/generated/prisma/internal/query_compiler_fast_bg.js', kind: 'differs', of: 'own', reason: 'generated' }])
 }))
 
+test("validate: a github-bundle of the tree its stasis.config.json's entry is installed by, no lockfile installing the root, generates its Prisma Client from that tree", withTmp(async (t, tmp) => {
+  t.mock.method(console, 'warn', () => {})
+  const repo = {
+    'package.json': json({ name: 'root', version: '1.0.0', private: true }),
+    'stasis.config.json': json({ entries: { 'app/index.ts': {} } }),
+    ...Object.fromEntries(Object.entries(PRISMA_REPO).map(([path, text]) => [`app/${path}`, text])),
+  }
+  await githubBundleCommand({ cwd: tmp, github: 'org/repo', sha: commit, client: fakeClient(repo), output: 'root.stasis.code.br' })
+  const report = await validate(join(tmp, 'root.stasis.code.br'), { client: repoClient(repo) })
+  t.assert.deepStrictEqual([report.status, report.problems, report.generatedError, report.own.directory], ['valid', [], undefined, ''])
+  t.assert.deepStrictEqual(report.generated.map((client) => [client.output, client.schema]), [['app/src/generated/prisma', 'app/prisma/schema.prisma']])
+}))
+
 // ms's record of the patch it was installed with (of `hash`, MS_PATCH's), its files patched.
 const recordedMs = (hash = sha256(MS_PATCH), more = {}) => ({ name: 'ms', version: '2.1.3', patch: { integrity: patchIntegrity(hash) }, files: { 'index.js': 'one\nTWO\nthree\n', 'package.json': MS['package.json'] }, ...more })
 const OTHER_PATCH = sha256('another patch\n')

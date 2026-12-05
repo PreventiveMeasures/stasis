@@ -149,6 +149,8 @@ one in a package of its own that is none of its lockfile's projects.
 `--package-manager` names the directory's package manager, so it lays out none
 of these. A `stasis.config.json` with no `package.json` beside it is still
 refused, as `stasis bundle` and `stasis run` refuse it.
+[`stasis validate`](validate.md#generated-prisma-clients) lays out the trees of
+the config's entries likewise to generate the bundle's Prisma Clients.
 
 ### devDependencies (`installDevDependencies`)
 
