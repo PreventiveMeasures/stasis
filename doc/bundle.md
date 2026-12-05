@@ -380,7 +380,8 @@ nothing installed:
   bundle can't carry (an image without its `--resources` entry) fails the
   build; a miss, a parse error and a file outside the root that no static
   import chain needs are Node's scan's to report.
-- **Per-platform builds**: each package reached, by the app or by Next, whose
+- **Per-platform builds**: each package reached, by the app (as Node or
+  Turbopack resolves it) or by Next, whose
   `optionalDependencies` hold installed packages with an `os`, `cpu` or `libc`
   is carried with those packages whole, theirs in turn: Turbopack
   (`@next/swc-*`), `sharp`'s build and the libvips it loads, `lightningcss`'s

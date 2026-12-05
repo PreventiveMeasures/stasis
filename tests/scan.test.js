@@ -2156,7 +2156,7 @@ test('stasis bundle of module-sync package executes the same code as plain Node'
     'static bundle must execute the same branch as plain Node; module-sync mismatch would print "IMPORT"')
 }))
 
-const edgesOf = (result, tmp, file) => result.toRelative(tmp).files.get(file).edges.map(({ kind, spec, child, asset, created }) => ({ kind, spec, ...(child && { child }), ...(asset && { asset }), ...(created && { created }) }))
+const edgesOf = (result, tmp, file) => result.toRelative(tmp).files.get(file).edges.map(({ kind, spec, child, asset }) => ({ kind, spec, ...(child && { child }), ...(asset && { asset }) }))
 
 test('scan follows require.resolve() of a literal as a require()\'s resolution, and a createRequire()d require\'s', withTmp((t, tmp) => {
   writeTree(tmp, {
@@ -2181,9 +2181,9 @@ test('scan follows require.resolve() of a literal as a require()\'s resolution, 
   t.assert.deepStrictEqual(edgesOf(result, tmp, 'node_modules/tw/index.js'), [{ kind: 'require-resolve', spec: 'tw/loader', child: 'node_modules/tw/loader.mjs' }])
   t.assert.deepStrictEqual(edgesOf(result, tmp, 'node_modules/tw/index.mjs'), [
     { kind: 'import', spec: 'node:module' },
-    { kind: 'require-resolve', spec: 'tw/loader', child: 'node_modules/tw/loader.mjs', created: true },
-    { kind: 'require', spec: './dep.cjs', child: 'node_modules/tw/dep.cjs', created: true },
-    { kind: 'require-resolve', spec: './other.cjs', child: 'node_modules/tw/other.cjs', created: true },
+    { kind: 'require-resolve', spec: 'tw/loader', child: 'node_modules/tw/loader.mjs' },
+    { kind: 'require', spec: './dep.cjs', child: 'node_modules/tw/dep.cjs' },
+    { kind: 'require-resolve', spec: './other.cjs', child: 'node_modules/tw/other.cjs' },
   ])
   // Keyed as a run records a require.resolve(): by require()'s conditions.
   t.assert.deepStrictEqual(Object.fromEntries(result.toRelative(tmp).imports.get('require, node, node-addons, module-sync').get('node_modules/tw/index.mjs')), {

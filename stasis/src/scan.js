@@ -104,9 +104,9 @@ const loadsPrebuilds = ({ callee, arguments: args }) =>
 // What code names to load or read without importing it: `require.resolve('x')`, its resolution recorded as a require()'s
 // is (a run observes it), and `new URL('./x.wasm', import.meta.url)`, the file it names carried whole, as a bundler
 // takes it for an asset. Neither one's miss is a load-time failure.
-export const RESOLVE_KIND = 'require-resolve'
+const RESOLVE_KIND = 'require-resolve'
 export const URL_KIND = 'url'
-export const REQUIRE_KINDS = new Set(['require', RESOLVE_KIND])
+const REQUIRE_KINDS = new Set(['require', RESOLVE_KIND])
 
 const unwrapped = (node) => {
   while (WRAPPERS.has(node?.type)) node = node.expression
@@ -120,7 +120,6 @@ export const isImportMeta = (node, name) => {
   return node?.type === 'MemberExpression' && propertyNamed(node, name) && node.object.type === 'MetaProperty' &&
     isNamed(node.object.meta, 'import') && isNamed(node.object.property, 'meta')
 }
-const isImportMetaUrl = (node) => isImportMeta(node, 'url')
 
 // Of `createRequire(…)`, `<ns>.createRequire(…)` or `(0, <ns>.createRequire)(…)` as a bundler's output calls it:
 // 'own' given the module itself (`import.meta.url`, `import.meta.filename`, `__filename`), which a scan resolves
@@ -132,7 +131,7 @@ function createdRequire(node) {
   if (callee.type === 'SequenceExpression') callee = unwrapped(callee.expressions.at(-1))
   if (!isNamed(callee, 'createRequire') && !propertyNamed(callee, 'createRequire')) return null
   const [base] = node.arguments
-  return isImportMetaUrl(base) || isImportMeta(base, 'filename') || isNamed(unwrapped(base), '__filename') ? 'own' : 'foreign'
+  return isImportMeta(base, 'url') || isImportMeta(base, 'filename') || isNamed(unwrapped(base), '__filename') ? 'own' : 'foreign'
 }
 
 // A file beside the module or below its parent directories, never a directory, the root, another host or a scheme's.
@@ -154,36 +153,31 @@ export function patternNames(node, names = []) {
 // The calls through a name a createRequire() call of the module's own binds (`const r = createRequire(import.meta.url)`,
 // or minified, `let e=F.createRequire(import.meta.url)`): `r('x')` a require()'s, `r.resolve('x')` a
 // require.resolve()'s; null for a `require.resolve('x')` through one of another base, which resolves elsewhere. By the
-// function declaring the name, its blocks one scope: one declaring it otherwise too binds nothing taken for it.
+// function declaring the name, its blocks one scope: one declaring it otherwise too binds nothing taken for it (null).
 function createdRequireCalls(program) {
   const scopes = new Map()
   const declare = (scope, name, bound) => {
     const names = nestedMap(scopes, scope)
-    names.set(name, names.has(name) && names.get(name) !== bound ? 'other' : bound)
+    names.set(name, names.has(name) && names.get(name) !== bound ? null : bound)
   }
-  const declarations = (node, scope) => {
-    if (Array.isArray(node)) {
-      for (const child of node) declarations(child, scope)
-      return
-    }
-    if (!node || typeof node !== 'object' || typeof node.type !== 'string' || node.declare === true) return
-    if (FUNCTIONS.has(node.type)) {
-      if (node.type === 'FunctionDeclaration' && node.id) declare(scope, node.id.name, 'other')
+  const declarations = (root, scope) => walkAst(root, (node) => {
+    if (node.declare === true) return []
+    if (node !== root && FUNCTIONS.has(node.type)) {
+      if (node.type === 'FunctionDeclaration' && node.id) declare(scope, node.id.name, null)
       // A function expression's own name is bound within it.
-      if (node.type !== 'FunctionDeclaration' && node.id) declare(node, node.id.name, 'other')
-      for (const param of node.params) for (const name of patternNames(param)) declare(node, name, 'other')
-      declarations(node.params, node)
-      declarations(node.body, node)
-      return
+      if (node.type !== 'FunctionDeclaration' && node.id) declare(node, node.id.name, null)
+      for (const param of node.params) for (const name of patternNames(param)) declare(node, name, null)
+      declarations([node.params, node.body], node)
+      return []
     }
     if (node.type === 'VariableDeclarator') {
       const created = node.id.type === 'Identifier' ? createdRequire(node.init) : null
-      for (const name of patternNames(node.id)) declare(scope, name, created ?? 'other')
-    } else if (node.type === 'ClassDeclaration' && node.id) declare(scope, node.id.name, 'other')
-    else if (node.type === 'CatchClause') for (const name of patternNames(node.param)) declare(scope, name, 'other')
-    else if (node.type === 'ImportSpecifier' || node.type === 'ImportDefaultSpecifier' || node.type === 'ImportNamespaceSpecifier') declare(scope, node.local.name, 'other')
-    for (const key of Object.keys(node)) if (!SKIP_KEYS.has(key)) declarations(node[key], scope)
-  }
+      for (const name of patternNames(node.id)) declare(scope, name, created)
+    } else if (node.type === 'ClassDeclaration' && node.id) declare(scope, node.id.name, null)
+    else if (node.type === 'CatchClause') for (const name of patternNames(node.param)) declare(scope, name, null)
+    else if (node.type === 'ImportSpecifier' || node.type === 'ImportDefaultSpecifier' || node.type === 'ImportNamespaceSpecifier') declare(scope, node.local.name, null)
+    return undefined
+  }, SKIP_KEYS)
   declarations(program, program)
   const calls = new Map()
   const boundTo = (name, chain) => {
@@ -193,14 +187,12 @@ function createdRequireCalls(program) {
     }
     return undefined
   }
-  const visit = (node, chain) => {
-    if (Array.isArray(node)) {
-      for (const child of node) visit(child, chain)
-      return
+  const visit = (root, chain) => walkAst(root, (node) => {
+    if (node !== root && FUNCTIONS.has(node.type)) {
+      visit(node, [...chain, node])
+      return []
     }
-    if (!node || typeof node !== 'object' || typeof node.type !== 'string') return
-    if (FUNCTIONS.has(node.type)) chain = [...chain, node]
-    else if (node.type === 'CallExpression') {
+    if (node.type === 'CallExpression') {
       const callee = unwrapped(node.callee)
       const resolves = propertyNamed(callee, 'resolve')
       const through = unwrapped(resolves ? callee.object : callee)
@@ -208,31 +200,32 @@ function createdRequireCalls(program) {
       if (bound === 'own') calls.set(node, resolves ? RESOLVE_KIND : 'require')
       else if (bound === 'foreign' && resolves && isNamed(through, 'require')) calls.set(node, null)
     }
-    for (const key of Object.keys(node)) if (!SKIP_KEYS.has(key)) visit(node[key], chain)
-  }
+    return undefined
+  }, SKIP_KEYS)
   visit(program, [program])
   return calls
 }
 
 const NO_CHILD_KEYS = new Set(['type', 'loc', 'range', 'start', 'end'])
 
-// Where `fn` returns a list, that is walked in place of the node's children.
-export function walkAst(node, fn) {
+// Where `fn` returns a list, that is walked in place of the node's children; `skip`: the keys holding none.
+export function walkAst(node, fn, skip = NO_CHILD_KEYS) {
   if (Array.isArray(node)) {
-    for (const child of node) walkAst(child, fn)
+    for (const child of node) walkAst(child, fn, skip)
     return
   }
   if (!node || typeof node !== 'object' || typeof node.type !== 'string') return
   const children = fn(node)
-  if (children !== undefined) return walkAst(children, fn)
-  for (const key of Object.keys(node)) if (!NO_CHILD_KEYS.has(key)) walkAst(node[key], fn)
+  if (children !== undefined) return walkAst(children, fn, skip)
+  for (const key of Object.keys(node)) if (!skip.has(key)) walkAst(node[key], fn, skip)
 }
 
 // Off the AST, as type erasure drops a type-only statement (`import { type A }` still loads); oxc's records can't tell.
-// `createsRequire`: whether the source spells `createRequire` at all, or no call can be made through one.
-function collectSpecifiers(program, defines = new Map(), typesOnly = () => false, createsRequire = true) {
+// `references`: RESOLVE_KIND's and URL_KIND's specifiers, and a createRequire()d require's; `createsRequire`: whether
+// the source spells `createRequire` at all, or no call can be made through one.
+function collectSpecifiers(program, defines, typesOnly, references, createsRequire) {
   const specs = []
-  const created = createsRequire ? createdRequireCalls(program) : new Map()
+  const created = references && createsRequire ? createdRequireCalls(program) : new Map()
   for (const node of program.body) {
     if (node.type === 'ImportDeclaration') {
       if (node.importKind !== 'type' && !typesOnly(node)) specs.push({ kind: 'import', spec: node.source.value })
@@ -257,16 +250,16 @@ function collectSpecifiers(program, defines = new Map(), typesOnly = () => false
       if (callee.type === 'Identifier' && callee.name === 'require' && args.length >= 1) pushSpec('require', args[0])
       // Beside the edge of its own require(), which the walk reaches inside it.
       else if (loadsPrebuilds(node)) specs.push({ kind: 'require', spec: NODE_GYP_BUILD, prebuilds: true })
-      else {
+      else if (references) {
         // A literal alone: what else they name is no edge. A require.resolve() given `paths` looks elsewhere.
         const resolves = propertyNamed(unwrapped(callee), 'resolve') && isNamed(unwrapped(unwrapped(callee).object), 'require')
         const kind = resolves ? (created.get(node) === null ? undefined : RESOLVE_KIND) : created.get(node)
         const spec = literalSpec(args[0])
-        if (kind !== undefined && spec !== null && (kind === 'require' || args.length === 1)) specs.push({ kind, spec, ...(!resolves && { created: true }) })
+        if (kind !== undefined && spec !== null && (kind === 'require' || args.length === 1)) specs.push({ kind, spec })
       }
-    } else if (node.type === 'NewExpression') {
+    } else if (references && node.type === 'NewExpression') {
       const { callee, arguments: args } = node
-      const spec = args.length === 2 && isNamed(unwrapped(callee), 'URL') && isImportMetaUrl(args[1]) ? literalSpec(args[0]) : null
+      const spec = args.length === 2 && isNamed(unwrapped(callee), 'URL') && isImportMeta(args[1], 'url') ? literalSpec(args[0]) : null
       if (fileUrlSpec(spec)) specs.push({ kind: URL_KIND, spec })
     } else if (node.type === 'ImportExpression') {
       pushSpec('dynamic-import', node.source)
@@ -339,6 +332,8 @@ export class Scan {
 
   // What an edge names to carry whole, whatever `resources` says: a native addon, a URL's file.
   #leaves = new Set()
+  // A custom resolver's conditions, by the format (or kind) they're taken by: one Set each, as no edge changes them.
+  #bundlerConditions = new Map()
 
   #cssResolver
 
@@ -473,9 +468,12 @@ export class Scan {
       : new Set(['node', 'import', 'module-sync', 'node-addons', ...this.extraConditions])
   }
 
-  // What a custom resolver is given for an edge of `kind` in a file of `format`.
-  #bundlerConditions(kind, format) {
-    return new Set(resolveConditions(this.edgeConditions ? (REQUIRE_KINDS.has(kind) ? 'commonjs' : 'module') : format, this.extraConditions))
+  // An edge of `kind` in a file of `format`: Node's by the edge's kind; a custom resolver's by the file's format, as
+  // esbuild, webpack and Metro don't split per edge, or by the kind under `edgeConditions`, as Turbopack does.
+  #conditionsOf(kind, format) {
+    if (!this.customResolve) return this.#nodeConditions(kind)
+    const by = this.edgeConditions ? (REQUIRE_KINDS.has(kind) ? 'commonjs' : 'module') : format
+    return upsert(this.#bundlerConditions, by, () => new Set(resolveConditions(by, this.extraConditions)))
   }
 
   // Only once Node's resolution missed, so it never rewrites a successful one; realpathed, as every edge is.
@@ -486,7 +484,8 @@ export class Scan {
 
   #specifiersOf(file, result) {
     const typesErased = () => result.strippedSource !== null || !this.keepsTypeImports?.(file)
-    return collectSpecifiers(result.parsed.program, this.defines, this.babel ? (node) => listsTypesOnly(node, result) && typesErased() : undefined, result.source?.includes('createRequire') ?? true)
+    const typesOnly = this.babel ? (node) => listsTypesOnly(node, result) && typesErased() : () => false
+    return collectSpecifiers(result.parsed.program, this.defines, typesOnly, this.references, result.source.includes('createRequire'))
   }
 
   // True: an import tells --typescript and none refuses it; false: one refuses it or an entry doesn't parse; null: none.
@@ -507,7 +506,7 @@ export class Scan {
 
   // False for a path landing nowhere either way, or on a JS output beside its TS source (an in-place tsc build).
   #importTell(file, format, { kind, spec: given }) {
-    const conditions = this.customResolve ? this.#bundlerConditions(kind, format) : this.#nodeConditions(kind)
+    const conditions = this.#conditionsOf(kind, format)
     const { spec, resolved } = this.#resolveEdge(file, given, conditions)
     if (resolved.builtin || resolved.empty || resolved.excluded !== undefined) return null
     const isPath = isPathRequest(spec)
@@ -704,14 +703,12 @@ export class Scan {
 
     let { specs } = result
     if (specs === undefined) {
-      const kept = this.memo !== null || this.parses !== null
-      const touches = kept ? this.host.touches?.() : undefined
+      const touches = this.host.touches?.()
       specs = this.#specifiersOf(file, result)
-      if (kept && this.host.touches?.() === touches) scanned.parse = { format, errors, specs }
+      if (this.host.touches?.() === touches) scanned.parse = { format, errors, specs }
     }
     if (this.parses !== null && scanned.parse.specs !== undefined) this.parses.set(url, scanned.parse)
 
-    const formatConditions = this.customResolve && !this.edgeConditions ? new Set(resolveConditions(format, this.extraConditions)) : null
     const edges = []
     const addMiss = (s, reason, hints) => {
       edges.push({ ...s, error: reason })
@@ -808,7 +805,6 @@ export class Scan {
         addPrebuilds()
         continue
       }
-      if (!this.references && (s.created || s.kind === RESOLVE_KIND || s.kind === URL_KIND)) continue
       if (s.kind === URL_KIND) {
         addAsset(s)
         continue
@@ -820,8 +816,8 @@ export class Scan {
         continue
       }
       // The edge kind picks Node's resolution context, not the parent's format: a createRequire()d require() in ESM
-      // resolves under require conditions. A custom resolver keeps the format's: bundlers don't split per edge.
-      const conditions = formatConditions ?? (this.customResolve ? this.#bundlerConditions(s.kind) : this.#nodeConditions(s.kind))
+      // resolves under require conditions.
+      const conditions = this.#conditionsOf(s.kind, format)
       // Keyed by the specifier as written (`./logo.svg?react`) whichever resolved.
       const { spec, resolved } = this.#resolveEdge(file, s.spec, conditions)
       // An `empty` edge is recorded but neither queued nor counted as unresolved.

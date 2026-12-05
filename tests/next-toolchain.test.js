@@ -380,7 +380,12 @@ const turbopackResolved = {
   'node_modules/tslib/tslib.es6.js': 'export const __assign = Object.assign\n',
   'node_modules/detect-node-es/package.json': pkg('detect-node-es', { main: 'es5/node.js', browser: 'es5/browser.js' }),
   'node_modules/detect-node-es/es5/node.js': 'exports.hasDocument = false\n',
-  'node_modules/detect-node-es/es5/browser.js': 'exports.hasDocument = true\n',
+  'node_modules/detect-node-es/es5/browser.js': "require('browser-codec')\nexports.hasDocument = true\n",
+  // Reached by the client's resolution alone, with its own per-platform build.
+  'node_modules/browser-codec/package.json': pkg('browser-codec', { main: 'index.js', optionalDependencies: { 'browser-codec-linux-x64': '1.0.0' } }),
+  'node_modules/browser-codec/index.js': 'module.exports = {}\n',
+  'node_modules/browser-codec-linux-x64/package.json': pkg('browser-codec-linux-x64', { ...LINUX_X64, main: 'codec.node' }),
+  'node_modules/browser-codec-linux-x64/codec.node': 'ELF',
   'node_modules/@noble/hashes/package.json': pkg('@noble/hashes', { exports: { './crypto': { node: { import: './esm/cryptoNode.js', default: './cryptoNode.js' }, import: './esm/crypto.js', default: './crypto.js' } } }),
   'node_modules/@noble/hashes/esm/cryptoNode.js': 'export const randomBytes = 1\n',
   'node_modules/@noble/hashes/esm/crypto.js': 'export const randomBytes = 2\n',
@@ -423,6 +428,8 @@ test('next: true carries what Turbopack resolves of the app\'s dependencies, as 
     'node_modules/tslib/tslib.es6.mjs',
     // The client's `browser` field, and its non-`node` branch of `exports`.
     'node_modules/detect-node-es/es5/browser.js', 'node_modules/@noble/hashes/esm/crypto.js',
+    // What it reaches, with that package's per-platform build, as Next's rule takes each package reached.
+    'node_modules/browser-codec/index.js', 'node_modules/browser-codec-linux-x64/codec.node',
     // A directory's `module` field.
     'node_modules/react-remove-scroll-bar/dist/es2015/constants.js',
     // `browser`, through each package it reaches.
@@ -450,19 +457,19 @@ test('next: true carries what Turbopack resolves of the app\'s dependencies, as 
 test('next: true takes the mode from stasis.config.json\'s define, at its root or an entry\'s', withTmp(async (t, tmp) => {
   writeTree(tmp, { ...app, ...turbopackResolved })
   const modeOf = (bundle) => ['dev', 'prod'].filter((name) => bundle.sources.has(`node_modules/mode-lib/${name}.mjs`))
+  const entry = { typescript: true, next: true }
   const development = 'process.env.NODE_ENV="development"'
-  writeTree(tmp, { 'stasis.config.json': json({ define: [development], entries: { 'next.config.mjs': { typescript: true, next: true } } }) })
-  const root = await runCli(['bundle', '--output=root.br'], tmp)
-  t.assert.equal(root.status, 0, root.stderr)
-  t.assert.deepStrictEqual(modeOf(readBundle(join(tmp, 'root.br'))), ['dev'])
-  writeTree(tmp, { 'stasis.config.json': json({ entries: { 'next.config.mjs': { typescript: true, next: true, define: development } } }) })
-  const leaf = await runCli(['bundle', '--output=leaf.br'], tmp)
-  t.assert.equal(leaf.status, 0, leaf.stderr)
-  t.assert.deepStrictEqual(modeOf(readBundle(join(tmp, 'leaf.br'))), ['dev'])
-  writeTree(tmp, { 'stasis.config.json': json({ entries: { 'next.config.mjs': { typescript: true, next: true } } }) })
-  const production = await runCli(['bundle', '--output=production.br'], tmp)
-  t.assert.equal(production.status, 0, production.stderr)
-  t.assert.deepStrictEqual(modeOf(readBundle(join(tmp, 'production.br'))), ['prod'])
+  for (const [name, config, mode] of [
+    ['root', { define: [development], entries: { 'next.config.mjs': entry } }, 'dev'],
+    ['leaf', { entries: { 'next.config.mjs': { ...entry, define: development } } }, 'dev'],
+    ['production', { entries: { 'next.config.mjs': entry } }, 'prod'],
+  ]) {
+    writeTree(tmp, { 'stasis.config.json': json(config) })
+    // eslint-disable-next-line no-await-in-loop -- one stasis.config.json at a time
+    const run = await runCli(['bundle', `--output=${name}.br`], tmp)
+    t.assert.equal(run.status, 0, run.stderr)
+    t.assert.deepStrictEqual(modeOf(readBundle(join(tmp, `${name}.br`))), [mode], name)
+  }
 }))
 
 test('next: true carries the module a config\'s plugin resolves by require.resolve() to register', withTmp(async (t, tmp) => {
