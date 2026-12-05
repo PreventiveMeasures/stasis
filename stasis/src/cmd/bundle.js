@@ -957,8 +957,23 @@ function refuseRestricted(files, restrict, host) {
 }
 
 const JSX_FILE_EXTS = new Set(['.jsx', '.tsx'])
-// metro-config's default `asyncRequireModulePath`, which Metro adds to a build with an `import()`.
+// metro-config's default `asyncRequireModulePath`, which Metro adds to a build with an `import()`, and its module system.
 const ASYNC_REQUIRE = 'metro-runtime/src/modules/asyncRequire.js'
+const MODULE_SYSTEM = 'metro-runtime/src/polyfills/require.js'
+// What requires metro-runtime's (metro-config) and lists React Native's polyfills (its Metro config), through what
+// brings each in: pnpm links them beside those alone.
+const METRO_RUNTIME_VIA = [['metro'], ['@react-native/metro-config', 'metro-config'], ['react-native', '@react-native/community-cli-plugin', 'metro-config']]
+const JS_POLYFILLS_VIA = [['@react-native/metro-config'], ['react-native']]
+
+// As Metro requires it: from the project, else from the first package of `vias` installed.
+function metroRequire(baseDir, spec, host, vias) {
+  for (const via of [[], ...vias]) {
+    const from = via.length === 0 ? baseDir : packageDirFrom(baseDir, via.at(-1), host, via.slice(0, -1))
+    const file = from === undefined ? undefined : requireFrom(from, spec, host)
+    if (file !== undefined) return file
+  }
+  return undefined
+}
 
 // Kept across a lazy tree's rounds only where `read()` read no package not unpacked yet.
 const keptAcross = (label, host, memo) => untouchedMemo(host.touches, memo ? { across: nestedMap(memo, label) } : { cache: false })
@@ -983,18 +998,13 @@ function metroInsertedFiles(files, { assets, baseDir, babelled, dynamicImports, 
     for (const dir of helpersDirs) {
       for (const ent of host.readdir(dir)) if (ent.isFile() && ent.name.endsWith('.js')) inserted.add(join(dir, ent.name))
     }
-    const metroRuntime = packageDirFrom(baseDir, 'metro-runtime', host) ?? packageDirFrom(baseDir, 'metro-runtime', host, ['metro'])
-    const moduleSystem = metroRuntime === undefined ? undefined : join(metroRuntime, 'src/polyfills/require.js')
-    if (moduleSystem !== undefined && host.stat(moduleSystem)?.isFile()) inserted.add(moduleSystem)
-    const polyfills = packageDirFrom(baseDir, '@react-native/js-polyfills', host) ?? packageDirFrom(baseDir, '@react-native/js-polyfills', host, ['react-native'])
-    if (polyfills !== undefined && host.stat(join(polyfills, 'index.js'))?.isFile()) {
-      for (const [, file] of requireResolutions(join(polyfills, 'index.js'), host)) inserted.add(file)
-    }
+    const moduleSystem = metroRequire(baseDir, MODULE_SYSTEM, host, METRO_RUNTIME_VIA)
+    if (moduleSystem !== undefined) inserted.add(moduleSystem)
+    const polyfills = metroRequire(baseDir, '@react-native/js-polyfills', host, JS_POLYFILLS_VIA)
+    if (polyfills !== undefined) for (const [, file] of requireResolutions(polyfills, host)) inserted.add(file)
   }
-  // From the project, else through Metro, beside which a pnpm install links metro-runtime.
   if (dynamicImports) {
-    const metroDir = packageDirFrom(baseDir, 'metro', host)
-    const file = requireFrom(baseDir, ASYNC_REQUIRE, host) ?? (metroDir === undefined ? undefined : requireFrom(metroDir, ASYNC_REQUIRE, host))
+    const file = metroRequire(baseDir, ASYNC_REQUIRE, host, METRO_RUNTIME_VIA)
     if (file !== undefined) inserted.add(file)
   }
   for (const runtime of resolvedFrom(jsx ? files : files.filter((file) => JSX_FILE_EXTS.has(extname(file))), 'react/jsx-runtime')) inserted.add(runtime)

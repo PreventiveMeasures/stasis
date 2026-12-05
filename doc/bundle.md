@@ -783,14 +783,20 @@ The static build carries those files too, as Metro's code, each scanned for its
 own imports:
 
 - under `--babel` or `--babel-aliases`: every `@babel/runtime/helpers/*.js` of
-  each `@babel/runtime` a bundled file finds, `metro-runtime`, and the
-  polyfills `@react-native/js-polyfills`' `index.js` lists (read, never run);
-- with an `import()`: `metro-runtime/src/modules/asyncRequire.js`, resolved
-  from the project, else from Metro's package, never outside the project root;
+  each `@babel/runtime` a bundled file finds, `metro-runtime`'s module system
+  (`src/polyfills/require.js`), and the polyfills `@react-native/js-polyfills`'
+  `index.js` lists (read, never run);
+- with an `import()`: `metro-runtime/src/modules/asyncRequire.js`;
 - with JSX: `react/jsx-runtime`;
 - with an asset: `react-native/Libraries/Image/AssetRegistry`, resolved from
   its directory with no Babel alias (a project's own `assetRegistryPath` isn't
   read).
+
+`metro-runtime` and `@react-native/js-polyfills` resolve from the project,
+else as Metro requires them: through `metro`, `@react-native/metro-config` (and
+its `metro-config`) or React Native's CLI, beside which alone pnpm links them.
+None is taken from outside the project root. Like the app's own code, they are
+`bundle:metro`'s: they run in the app.
 
 `--babel-aliases=aliases.json` takes the aliases from a JSON file of the
 project instead, running nothing (the Babel config is still carried): the
