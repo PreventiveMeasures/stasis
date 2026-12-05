@@ -32,7 +32,7 @@ For Solidity, PHP, Bash, Rust and TEAL, see [Other languages](#other-languages).
 | `--flow` | Strip Flow types, see [JSX and Flow](#jsx-and-flow). |
 | `--typescript` | Resolve TypeScript sources the way tsc does, see [TypeScript](#typescript---typescript). |
 | `--tsconfig=path` | With `--typescript`: the tsconfig whose `compilerOptions.paths` aliases apply. |
-| `--resources=png,svg` | Carry reached non-code files as resources instead of failing on them, see [Resources and manifests](#resources-and-manifests). |
+| `--resources=png,svg` | Carry reached non-code files as resources instead of failing on them; replaces `stasis.config.json`'s `resources`. See [Resources and manifests](#resources-and-manifests). |
 | `--define=K=V` | A global's value in the build (`__DEV__=false`); repeatable. See [Defines](#defines---define). |
 | `--package-json` | Also bundle each bundled module's `package.json`, see [Resources and manifests](#resources-and-manifests). |
 | `--next` | With a `next.config.*` entry: also carry what `next build` and `next start` read besides the app's imports (Next, its per-platform builds, its configs), see [Next.js toolchain](#nextjs-toolchain---next). Not with `--metro`, `--mainFields` or `--scope=node_modules`. |
@@ -214,8 +214,9 @@ flags. `stasis build` reads an entry's `jsx`, `flow`, `define` and
   built with the flags exactly as without the config.
 - Entries with different options or languages (JS and `.sol`) are built apart
   and merged as `--add` merges; their paths must be relative to the same root.
-- The config's `extra` is added once, by the config's `resources` (an entry's
-  `resources` applies to its graph only).
+- The config's `resources` applies to every entry's graph, except where an
+  entry sets its own, which replaces it for that graph only. The config's
+  `extra` is added once, by the config's `resources`.
 - An entry's `allowedPaths`, `disallowedPaths`, `allowedModules` and
   `disallowedModules` (see
   [Allowed and disallowed paths and modules](file-formats.md#allowed-and-disallowed-paths-and-modules))
@@ -1029,9 +1030,10 @@ stylesheet [is code](#stylesheets-css)) fails the build unless `--resources`
 names its bare extension or extensionless filename (`png,svg,LICENSE`); it is
 then carried as a resource with its import edges (see
 [build](build.md#non-code-assets---resources) and
-[file formats](file-formats.md#resources-in-the-bundle)). With `--mainFields`
-or `--metro`, the list defaults to the cwd's `stasis.config.json` `resources`,
-which `--resources` replaces.
+[file formats](file-formats.md#resources-in-the-bundle)). The list defaults to
+the `resources` of [`stasis.config.json`](file-formats.md#stasisconfigjson):
+the one at the bundle's root, as `stasis run` reads it, or the cwd's under
+`--mainFields`/`--metro`. `--resources` replaces it rather than adding to it.
 
 `--package-json` also bundles each bundled module's `package.json`, and a
 nearer one inside a bundled file's package (an `esm/package.json`'s

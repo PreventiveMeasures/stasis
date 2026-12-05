@@ -491,11 +491,14 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   const baseDir = resolve(cwd)
   const absEntries = entries.map((e) => resolve(baseDir, e))
   const scanConditions = cleanConditions(conditions)
-  const resourceSet = parseResourcesOption('buildJsBundle', resources)
+  const given = resources === undefined ? undefined : parseResourcesOption('buildJsBundle', resources)
   // bundle:'replace' reads no stasis.code.br on disk; lock:'ignore' leaves the lockfile to heldToLockfile;
   // never written, the State claims nothing, and assertPolicies checks the bundle. Before the scan, for excludeModules.
   const stateOptions = { bundle: 'replace', lock: 'ignore', ownLock: true, ...(scope && { scope }), host, claim: false, checkPolicy: false }
   let state = new State(baseDir, { ...stateOptions, env })
+  // --resources replaces the allowlist of the stasis.config.json at the root, as stasis run reads it. A State
+  // re-rooted below holds none: it roots only where this one found no stasis file.
+  const resourceSet = given ?? state.config.resources
   const excludes = moduleExcluder([state.config.policy, policy], state.root, host)
   const scanOptions = { conditions: scanConditions, jsx, flow, define, host, excludes }
   const typescriptOptions = typescriptOf(typescript, absEntries, (typescriptPaths) => [{ ...scanOptions, typescriptPaths }], { baseDir, tsconfig, host, env })
@@ -549,7 +552,7 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
       }
     }
   }
-  if (extra) state.includeExtra({ outputs: outputsAt(state.root), resources: resources === undefined ? undefined : resourceSet })
+  if (extra) state.includeExtra({ outputs: outputsAt(state.root), resources: resourceSet })
   // Turbopack and Node resolve each package by its manifest.
   if (packageJSON || next || state.config.packageJSON) state.includePackageJson()
   return state

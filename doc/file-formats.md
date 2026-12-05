@@ -28,6 +28,7 @@ writing an artifact or reading one).
 | `fs` | `"sync"`, `"async"` | unset | `EXODUS_STASIS_FS` |
 | `brotliQuality` | integer `0`–`11` | `6` | `EXODUS_STASIS_BROTLI_QUALITY` |
 | `format` | `"br"`, `"tgz"`: the bundle's, a `stasis.code.br` or a [`.stasis.tgz`](#stasistgz); `bundleFile`, `--format` and `--output` must agree | the bundle there (see [Discovery](#discovery)) | `EXODUS_STASIS_FORMAT` |
+| `resources` | array of bare extensions and extensionless filenames (`["png", "svg", "LICENSE"]`) | unset: no non-code file | `EXODUS_STASIS_RESOURCES` (comma-separated) |
 | `extra` | array of paths and glob patterns | unset | none |
 | `entries` | object of each entry's `stasis bundle` options, by its path or a glob pattern (see [Entry options](bundle.md#entry-options-stasisconfigjson)) | unset | none |
 | `define` | `"K=V"` or an array of them: every JS entry's `--define`s; no entry may then set its own `define` (see [Defines](bundle.md#defines---define)) | unset | none |
@@ -74,6 +75,22 @@ module's `package.json` and the nearest one above each bundled file (an
 writing a bundle (`bundle = add | replace`). `stasis bundle` reads it from the
 `stasis.config.json` at the bundle's root (the cwd's under
 `--mainFields`/`--metro`) for every JS build; other languages ignore it.
+
+`resources` (`--resources`) lists the non-code files a lockfile or bundle may
+carry, as resources, by bare extension or extensionless filename (a leading `.`
+and letter case ignored). A code extension is refused, and a dotted name
+(`data.bin`) too: name its extension instead. A non-code file it doesn't name
+is refused:
+
+```json
+{ "resources": ["png", "svg", "ttf", "LICENSE"] }
+```
+
+| Command | Holds to `resources` |
+| --- | --- |
+| `stasis bundle` | each non-code file a JS graph reaches, which fails the build where not named (see [Resources and manifests](bundle.md#resources-and-manifests)). Read from the `stasis.config.json` at the bundle's root (the cwd's under `--mainFields`/`--metro`) for every JS build, and replaced by `--resources`, or by an entry's own `resources` for its graph (see [Entry options](bundle.md#entry-options-stasisconfigjson)). Other languages' graphs ignore it. |
+| `stasis run` | what a `--fs` capture reads; `--resources` and `EXODUS_STASIS_RESOURCES` must match it |
+| `stasis add`, `extra` | each file they add (see below) |
 
 `extra` names files the import graph never reaches, to attest anyway:
 

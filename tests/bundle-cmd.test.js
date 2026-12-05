@@ -4473,11 +4473,11 @@ const writeAssets = (tmp) => {
   writeFileSync(join(tmp, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>\n')
 }
 
-test('buildBundle --mainFields/--metro take --resources, else the cwd\'s stasis.config.json resources', withTmp(async (t, tmp) => {
+test('buildBundle takes --resources, else stasis.config.json\'s resources, through a State or the field resolver', withTmp(async (t, tmp) => {
   jsProject(tmp, { 'index.js': "import logo from './logo.png'\nimport icon from './icon.svg'\nexport const assets = [logo, icon]\n" })
   writeAssets(tmp)
   writeFileSync(join(tmp, 'stasis.config.json'), JSON.stringify({ resources: ['png', 'svg'] }))
-  await Promise.all([{ mainFields: ['main'] }, { metro: true, platforms: ['ios', 'android'] }].map(async (options) => {
+  await Promise.all([{}, { mainFields: ['main'] }, { metro: true, platforms: ['ios', 'android'] }].map(async (options) => {
     const bundle = await buildBundle({ cwd: tmp, entries: ['index.js'], ...options })
     t.assert.deepStrictEqual([...bundle.sources.keys()].toSorted(), ['icon.svg', 'index.js', 'logo.png'])
     t.assert.equal(bundle.formats.get('logo.png'), 'resource:base64')
@@ -4493,12 +4493,29 @@ test('buildBundle --mainFields/--metro take --resources, else the cwd\'s stasis.
   }))
   // The config's allowlist is checked as --resources is.
   writeFileSync(join(tmp, 'stasis.config.json'), JSON.stringify({ resources: ['js'] }))
-  await t.assert.rejects(
-    () => buildBundle({ cwd: tmp, entries: ['index.js'], mainFields: ['main'] }),
-    /^Error: stasis\.config\.json: resources entry 'js' is a code extension/,
-  )
+  for (const options of [{}, { mainFields: ['main'] }]) {
+    // eslint-disable-next-line no-await-in-loop -- each reads the same stasis.config.json
+    await t.assert.rejects(
+      () => buildBundle({ cwd: tmp, entries: ['index.js'], ...options }),
+      /^Error: stasis\.config\.json: resources entry 'js' is a code extension/,
+      JSON.stringify(options),
+    )
+  }
   writeFileSync(join(tmp, 'stasis.config.json'), '{"resources":')
   await t.assert.rejects(() => buildBundle({ cwd: tmp, entries: ['index.js'], mainFields: ['main'] }), /^Error: buildBundle: stasis\.config\.json is not valid JSON$/)
+}))
+
+test('buildBundle through a State takes the resources of the stasis.config.json at its root, as stasis run does', withTmp(async (t, tmp) => {
+  jsProject(tmp, {})
+  mkdirSync(join(tmp, 'src'))
+  writeFileSync(join(tmp, 'src', 'index.js'), "import logo from './logo.png'\nexport const app = logo\n")
+  writeFileSync(join(tmp, 'src', 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  writeFileSync(join(tmp, 'stasis.config.json'), JSON.stringify({ resources: ['png'] }))
+  const bundle = await buildBundle({ cwd: join(tmp, 'src'), entries: ['index.js'] })
+  t.assert.deepStrictEqual([...bundle.sources.keys()].toSorted(), ['src/index.js', 'src/logo.png'])
+  t.assert.equal(bundle.formats.get('src/logo.png'), 'resource:base64')
+  // --mainFields reads the cwd's, which has none.
+  await t.assert.rejects(() => buildBundle({ cwd: join(tmp, 'src'), entries: ['index.js'], mainFields: ['main'] }), /which a source bundle can't carry/)
 }))
 
 // --- --babel: the aliases of the project's babel-plugin-module-resolver ---------------------
@@ -5712,6 +5729,29 @@ cliTest('CLI: bundle (plain, no --metro) --resources carries a reached asset', w
   const bundle = Bundle.parse(brotliDecompressSync(readFileSync(outPath)).toString('utf8'))
   t.assert.deepStrictEqual([...bundle.sources.keys()].toSorted(), ['index.js', 'logo.png'])
   t.assert.equal(bundle.formats.get('logo.png'), 'resource:base64')
+}))
+
+cliTest('CLI: stasis bundle takes resources from stasis.config.json, for its entries\' builds too, an entry\'s own replacing it', withTmp(async (t, tmp) => {
+  jsProject(tmp, { 'index.js': "import logo from './logo.png'\nexport const app = logo\n" })
+  writeAssets(tmp)
+  const outPath = join(tmp, 'out.br')
+  const entries = (options) => ({ entries: { 'index.js': options } })
+  for (const [config, args] of [[{}, ['index.js']], [entries({}), []], [entries({ mainFields: 'main' }), []]]) {
+    const what = JSON.stringify(config)
+    writeFileSync(join(tmp, 'stasis.config.json'), JSON.stringify({ resources: ['png'], ...config }))
+    // eslint-disable-next-line no-await-in-loop -- each build reads the stasis.config.json just written
+    const r = await runCli(['bundle', `--output=${outPath}`, ...args], { cwd: tmp })
+    t.assert.equal(r.status, 0, `${what}: ${r.stderr}`)
+    const bundle = Bundle.parse(brotliDecompressSync(readFileSync(outPath)).toString('utf8'))
+    t.assert.equal(bundle.formats.get('logo.png'), 'resource:base64', what)
+  }
+  for (const options of [{ resources: ['svg'] }, { resources: ['svg'], mainFields: 'main' }]) {
+    writeFileSync(join(tmp, 'stasis.config.json'), JSON.stringify({ resources: ['png'], ...entries(options) }))
+    // eslint-disable-next-line no-await-in-loop -- each build reads the stasis.config.json just written
+    const r = await runCli(['bundle', `--output=${outPath}`], { cwd: tmp })
+    t.assert.notEqual(r.status, 0, JSON.stringify(options))
+    t.assert.match(r.stderr, /logo\.png, which a source bundle can't carry/)
+  }
 }))
 
 // Vite's svgr `?react` (and its own `?url`, `?raw`), which Node's resolution of a path never drops.
