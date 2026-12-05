@@ -1373,8 +1373,8 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     workspaceVersion: rootPkg.version ?? '0.0.0', conditionKey: '*', host, packageOf, consumer: metro ? 'bundle:metro' : 'bundle',
     consumerFiles: [...sources.keys()].filter((rel) => !configOnly.has(rel)),
   })
-  // What the configs reach is the bundler's, not the app's: `bundle`, as a Node build's files are.
-  const bundle = configReached.size === 0 ? assembled : assembled.withReason('bundle', [...configReached])
+  // What the configs reach is the Metro build's, not the app's: `bundle:metro:build`.
+  const bundle = configReached.size === 0 ? assembled : assembled.withReason('bundle:metro:build', [...configReached])
   stageTimes.carrying += performance.now() - carryingAt
   return { bundle, lockfile: deferredLockfile(bundle), stateBuilt: false, root: baseDir }
 }

@@ -469,8 +469,10 @@ repeatable and comma-separated (`web` too). Not with `--conditions` or
 
 - Its files are attributed to the `bundle:metro` consumer in the bundle's
   `reason` map (`stasis audit --reason=bundle:metro`; other builds use
-  `bundle`); what only the project's configs reach (below), to `bundle`; a
-  file both reach, to both.
+  `bundle`); what only the project's configs and Metro's toolchain reach
+  (below), the Metro build's own dependencies, to `bundle:metro:build`
+  (`stasis audit --reason=bundle:metro:build`, or `--reason=build`); a file
+  both reach, to both.
 - Its code is `generic-javascript` (`.js`, `.jsx`) or `generic-typescript`
   (`.ts`, `.tsx`), which `stasis run --bundle=load` refuses to run under Node,
   except that a file whose name gives its format keeps it (`.json`, `.mjs`,

@@ -15,16 +15,17 @@ With no file, it audits the bundle a bare `stasis bundle` would write of the
 `entries` of [`stasis.config.json`](file-formats.md#stasisconfigjson) (see
 [Entry options](bundle.md#entry-options-stasisconfigjson)): built the same way,
 refusals included, but not compressed or written; the build's warnings are
-printed only if it fails. Its consumers are `bundle`, `metro` (for `bundle:metro`, see below)
-and `extra` (the config's `extra` files). The package manager's lockfile is
-also checked, for [malware only](#malware-in-any-dependency).
+printed only if it fails. Its consumers are `bundle`, `metro` (for `bundle:metro`, see below),
+`bundle:metro:build` (what a `--metro` build's configs and toolchain reach) and
+`extra` (the config's `extra` files). The package manager's lockfile is also
+checked, for [malware only](#malware-in-any-dependency).
 
 | Flag | Meaning |
 | - | - |
 | `--why` | Per advisory, the cross-module import chains that pull the package in. See [Import chains](#import-chains---why). |
 | `--why-deep` | Like `--why`, but also keeps chains whose tail is already listed. |
 | `--why-full` | Spell every chain out, with no `...` collapse. With `--why-deep`, the complete raw listing. |
-| `--reason=consumer` | Audit only the packages that consumer (`run`, `metro`, `bundle:metro`, ...) recorded: no other is scanned, counted, listed as not audited, or sent to OSV or a repository, and `--why` shows only its chains. npm's [malware advisories](#malware-in-any-dependency) for other npm dependencies are still reported. A consumer no input records is refused before any query, naming those recorded; a lockfile records none. |
+| `--reason=consumer` | Audit only the packages that consumer (`run`, `metro`, `bundle:metro`, ...) recorded; `--reason=build`, those `build` or any `*:build` consumer (`bundle:metro:build`) recorded: no other is scanned, counted, listed as not audited, or sent to OSV or a repository, and `--why` shows only its chains. npm's [malware advisories](#malware-in-any-dependency) for other npm dependencies are still reported. A consumer no input records is refused before any query, naming those recorded; a lockfile records none. |
 | `--no-repo-advisories` | Don't query each package's GitHub repository for advisories (the default when `GITHUB_TOKEN` is set). See [Repository advisories](#repository-advisories). |
 | `--repo-advisories` | Query them, as by default, but fail without `GITHUB_TOKEN` instead of continuing without them. |
 
@@ -57,15 +58,18 @@ Scanned 42 packages: 3 alerts (1 critical, 1 low, 1 unrated)
 - `reason`, where the artifacts record provenance, names the bundle consumers
   that recorded the package (`run`, `metro`, `esbuild`, ..., `bundle` for
   `stasis bundle`, `bundle:metro` for the sources `stasis bundle --metro`
-  bundles, though what its configs reach is `bundle`'s), and with `--why`, how.
-  Where no input records `metro` (a build Metro ran), `bundle:metro` is shown
-  as `metro` throughout, and `--reason` takes either name.
+  bundles, `bundle:metro:build` for what its configs and toolchain reach), and
+  with `--why`, how. Where no input records `metro` (a build Metro ran),
+  `bundle:metro` is shown as `metro` throughout, and `--reason` takes either
+  name.
 - `severity` is `malware`, above critical whatever the source rates it, for an
   OSV `MAL-` record (by id or alias), CWE-506, or the word "malware" in the
   title. Those rows, and their count, come first
   (`5 alerts (3 malware, 1 critical, 1 moderate)`).
 - Under `--reason`, the summary says whose packages were scanned
-  (`Scanned 12 packages recorded by run: ...`).
+  (`Scanned 12 packages recorded by run: ...`), and the `reason` column and
+  `--why`'s chains leave out the consumer it names. Under `--reason=build`, a
+  `*:build` consumer is still named (`bundle:metro:build: metro -> ...`).
 
 In a terminal the table is fitted to its width, and each id is preceded by its
 source's icon, a sixel image where the terminal draws them, else an emoji:
