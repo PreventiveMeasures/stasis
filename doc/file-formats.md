@@ -71,8 +71,10 @@ Composition rules:
 are the same at any quality, and read-only bundle modes ignore it.
 
 `packageJSON` (`--package-json`) also bundles, and attests, each bundled
-module's `package.json` and the nearest one above each bundled file (an
-`esm/package.json`), even if the run or scan never reached it, only while
+module's `package.json`, the nearest one above each bundled file (an
+`esm/package.json`) and, in `stasis bundle`, that of a directory an import
+names whose fields pick a bundled file (`pkg/constants/package.json`), even if
+the run or scan never reached it, only while
 writing a bundle (`bundle = add | replace`). `stasis bundle` reads it from the
 `stasis.config.json` at the bundle's root (the cwd's under
 `--mainFields`/`--metro`) for every JS build; other languages ignore it.

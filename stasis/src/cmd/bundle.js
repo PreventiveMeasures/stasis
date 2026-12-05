@@ -392,6 +392,13 @@ function linkedThrough(scanner, roots, follows) {
 
 const eagerlyLinked = (scanner) => linkedThrough(scanner, scanner.entries, (e) => STATIC_KINDS.has(e.kind))
 
+// By its URL, the package.json of each directory a scan's request named (`pkg/constants`), with the URLs of the files it
+// picked there: the scan's edges record one (Scan#directoryManifest).
+function redirectsOf(files, into = new Map()) {
+  for (const info of files.values()) for (const e of info.edges ?? []) if (e.manifest && e.child) upsert(into, e.manifest, () => []).push(e.child)
+  return into
+}
+
 function withinRoot(scanner, within, refuse) {
   const outside = eagerlyLinked(scanner).values().find((url) => scanner.files.has(url) && !within(url))
   if (outside !== undefined) refuse(outside)
@@ -520,7 +527,7 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   const { scanner, leftOut } = withinRoot(scanned, within, outsideRoot(baseDir, root))
   if (next && !state.config.full) throw new Error(`buildJsBundle: --next can't build a ${state.config.scope}-scope bundle`)
   // What `next build` compiles of the app, as Turbopack resolves it.
-  const compiled = next ? turbopackScans(absEntries.filter((file) => !isNextConfig(file)), { scanOptions: jsScanOptions, parses, memo, baseDir, root, within }) : { files: new Map(), contexts: [] }
+  const compiled = next ? turbopackScans(absEntries.filter((file) => !isNextConfig(file)), { scanOptions: jsScanOptions, parses, memo, baseDir, root, within }) : { files: new Map(), contexts: [], redirects: new Map() }
   const reached = new Set([...scanner.files.keys(), ...compiled.files.keys()])
   // Its toolchain's graph beside the app's, which takes a file of both, and its edges. Once it's traced, what the app
   // reaches of a package it carries whole is carried, though no resource of the app's (WASM or data a package of it reads).
@@ -566,8 +573,8 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
     }
   }
   if (extra) state.includeExtra({ outputs: outputsAt(state.root), resources: resourceSet })
-  // Turbopack and Node resolve each package by its manifest.
-  if (packageJSON || next || state.config.packageJSON) state.includePackageJson()
+  // Turbopack and Node resolve each package by its manifest, and a directory a request names by its own.
+  if (packageJSON || next || state.config.packageJSON) state.includePackageJson(scans.reduce((into, { scanner: { files } }) => redirectsOf(files, into), compiled.redirects))
   return state
 }
 
@@ -609,7 +616,8 @@ const TURBOPACK_FOREIGN_EXTENSIONS = ['js', 'json']
 // `next build`'s, but where the build's NODE_ENV is `next dev`'s.
 const nextMode = (define) => (define?.['process.env.NODE_ENV'] === 'development' ? 'development' : 'production')
 
-// The files the contexts reach, and each one's imports of a file it doesn't carry itself.
+// The files the contexts reach, each one's imports of a file it doesn't carry itself, and the directories' manifests
+// their requests resolved through.
 function turbopackScans(entries, { scanOptions, parses, memo, baseDir, root, within }) {
   const { define, typescript, typescriptPaths } = scanOptions
   // Each context stats, realpaths and reads what the others do.
@@ -621,6 +629,7 @@ function turbopackScans(entries, { scanOptions, parses, memo, baseDir, root, wit
   const mode = nextMode(define)
   const files = new Map()
   const contexts = []
+  const redirects = new Map()
   for (const { label, conditions, mainFields } of TURBOPACK_CONTEXTS) {
     const what = `Turbopack's ${label} resolution`
     const { extras, resolver } = fieldResolverFor(null, {
@@ -631,13 +640,14 @@ function turbopackScans(entries, { scanOptions, parses, memo, baseDir, root, wit
     assertUnpacked(memo, host)
     const { scanner } = withinRoot(scanned, within, outsideRoot(baseDir, root, what))
     for (const [url, info] of scanner.files) if (!files.has(url)) files.set(url, info)
+    redirectsOf(scanner.files, redirects)
     const imports = new Map()
     for (const [key, byParent] of scanner.imports) {
       for (const [parentURL, specs] of byParent) for (const [spec, child] of specs) if (!scanner.files.has(child)) nestedMap(nestedMap(imports, key), parentURL).set(spec, child)
     }
     contexts.push({ label: what, imports })
   }
-  return { files, contexts }
+  return { files, contexts, redirects }
 }
 
 // A lazy tree's round reads only the packages unpacked so far.
@@ -1134,6 +1144,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     return rel
   }
   const edges = new Map()
+  const redirects = new Map()
   let usesEmpty = false
   // What an excluded dependency holds is missing here too, as where it isn't installed.
   const present = (file) => excludes?.(file) === undefined
@@ -1191,6 +1202,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     const absorb = (roots) => {
       const { scanner, leftOut } = scanWithin(roots, scanOptions, platform ?? 'mainFields')
       leftOutEdges.push(...leftOut)
+      redirectsOf(scanner.files, redirects)
       for (const [url, info] of scanner.files) {
         const abs = pathOf(url)
         // Under --metro a code file has the format Metro builds it in, as the Metro plugin records it.
@@ -1277,6 +1289,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     }
     const traceNode = (roots) => {
       const { scanner, leftOut } = scanWithin(roots, { resources: resourceSet, host }, 'configs and toolchain')
+      redirectsOf(scanner.files, redirects)
       for (const [url, info] of scanner.files) {
         const abs = pathOf(url)
         if (!reached.has(abs)) configOnly.add(toRel(abs))
@@ -1474,7 +1487,8 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     }
   }
 
-  // And the nearer `{"type":"module"}` marker of a reached file, which Metro's resolver reads, as the State path does.
+  // And the nearer `{"type":"module"}` marker of a reached file, which Metro's resolver reads, and the manifest of a
+  // directory a request names, as the State path does.
   if (withManifests) {
     const exists = memoized((rel) => packageJSONStat(host, join(baseDir, rel))?.isFile() ?? false)
     const manifests = new Map()
@@ -1485,6 +1499,10 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
       for (const manifest of [moduleFileKey(pkgDir, 'package.json'), scopeManifestOf(rel, pkgDir, exists)]) {
         if (manifest !== undefined) upsert(manifests, manifest, () => []).push(rel)
       }
+    }
+    for (const [url, picked] of redirects) {
+      const rel = relWithin(pathOf(url))
+      if (rel !== null) upsert(manifests, rel, () => []).push(...picked.map((child) => toRel(pathOf(child))))
     }
     for (const [rel, of] of manifests) {
       if (sources.has(rel)) continue

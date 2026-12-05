@@ -1233,8 +1233,10 @@ export class State {
     throw new Error(`stasis: refusing to load the native addon ${file}: it is not the one the ${carried === undefined ? 'lockfile records' : 'bundle carries'}`)
   }
 
-  // Keyed on bundle membership, NOT this.hashes (lockfile-seeded, shared).
-  includePackageJson() {
+  // Keyed on bundle membership, NOT this.hashes (lockfile-seeded, shared). `redirects`: by its URL, the package.json of
+  // each directory a request names (`pkg/constants` of a package mapping no `exports`), with the URLs of the files it
+  // picked there; carried where one of those is.
+  includePackageJson(redirects = new Map()) {
     // Gathered first: addFile mutates this.modules.
     const realRoot = this.#host.realpath(this.root)
     const claims = this.#reasonClaims()
@@ -1249,7 +1251,15 @@ export class State {
         return null
       }
     }
-    const toAdd = []
+    // By path, each manifest to add with the files it serves.
+    const served = new Map()
+    const serve = (rel, of, buf) => {
+      if (this.#bundled(rel)) return
+      const known = served.get(rel)
+      if (known !== undefined) return void known.of.push(...of)
+      buf ??= read(rel)?.buf
+      if (buf !== undefined) served.set(rel, { buf, of: [...of] })
+    }
     for (const [dir, module] of this.modules) {
       const own = moduleFileKey(dir, 'package.json')
       // Under bundle=add a dep may have drifted, and #locateModule would crash on it.
@@ -1261,15 +1271,15 @@ export class State {
         const nearest = this.#bundled(file) ? scopeManifestOf(file, dir, exists) : undefined
         if (nearest !== undefined) upsert(scopes, nearest, () => []).push(file)
       }
-      for (const [rel, of] of scopes) {
-        if (this.#bundled(rel)) continue
-        const buf = rel === own ? manifest.buf : read(rel)?.buf
-        if (buf === undefined) continue
-        // Derived BEFORE the adds below, so one fold's manifest can't count as another bucket's consumer evidence.
-        const consumers = [...claims].filter(([, claimed]) => of.some((file) => claimed.has(file))).map(([who]) => who)
-        toAdd.push({ rel, buf, consumers })
-      }
+      for (const [rel, of] of scopes) serve(rel, of, rel === own ? manifest.buf : undefined)
     }
+    for (const [url, picked] of redirects) {
+      const rel = this.#canonicalFileMaybe(url)
+      const of = picked.map((child) => this.#canonicalFileMaybe(child)).filter((file) => file !== undefined && this.#bundled(file))
+      if (rel !== undefined && of.length > 0) serve(rel, of)
+    }
+    // Derived BEFORE the adds below, so one fold's manifest can't count as another bucket's consumer evidence.
+    const toAdd = [...served].map(([rel, { buf, of }]) => ({ rel, buf, consumers: [...claims].filter(([, claimed]) => of.some((file) => claimed.has(file))).map(([who]) => who) }))
     for (const { rel, buf, consumers } of toAdd) {
       this.addFile(this.#urlOf(rel), { source: buf, reason: null })
       for (const who of consumers) this.#recordReason(who, rel)

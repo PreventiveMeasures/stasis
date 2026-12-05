@@ -7222,6 +7222,38 @@ test('buildBundle with packageJSON includes the nearest package.json of each bun
   }
 }))
 
+test('buildBundle with packageJSON includes the package.json of a directory a request resolves through, and no other', withTmp(async (t, tmp) => {
+  // A package mapping no `exports` (react-remove-scroll-bar) serves `dep/constants` by `constants/package.json`, which
+  // is above no file it picks: a resolution of the bundle's files reads it again. Not one a file beside it wins over.
+  const manifest = (fields) => JSON.stringify(fields)
+  writeTree(tmp, {
+    'package.json': manifest({ name: 'app', version: '0.0.0' }),
+    'index.js': "require('dep/constants')\nrequire('dep/beside')\nrequire('./lib')\n",
+    'lib/package.json': manifest({ name: 'lib', main: '../build/lib.js' }),
+    'build/lib.js': '',
+    'node_modules/dep/package.json': manifest({ name: 'dep', version: '1.0.0' }),
+    'node_modules/dep/constants/package.json': manifest({ main: '../dist/es5/constants.js', module: '../dist/es2015/constants.js' }),
+    'node_modules/dep/dist/es5/constants.js': '',
+    'node_modules/dep/dist/es2015/constants.js': '',
+    'node_modules/dep/beside.js': '',
+    'node_modules/dep/beside/package.json': manifest({ main: '../dist/es5/beside.js' }),
+    'node_modules/dep/dist/es5/beside.js': '',
+    'node_modules/dep/component/package.json': manifest({ main: '../dist/es5/component.js' }),
+    'node_modules/dep/dist/es5/component.js': '',
+  })
+  for (const [options, picked] of [[{}, 'es5'], [{ mainFields: ['module', 'main'] }, 'es2015'], [{ metro: true, platforms: ['ios'] }, 'es5']]) {
+    const what = JSON.stringify(options)
+    // eslint-disable-next-line no-await-in-loop -- one build per resolution mode
+    const files = new Set((await buildBundle({ cwd: tmp, entries: ['index.js'], ...options, packageJSON: true })).sources.keys())
+    t.assert.ok(files.has(`node_modules/dep/dist/${picked}/constants.js`), what)
+    for (const file of ['node_modules/dep/constants/package.json', 'lib/package.json']) t.assert.ok(files.has(file), `${what}: ${file}`)
+    for (const file of ['node_modules/dep/beside/package.json', 'node_modules/dep/component/package.json']) t.assert.ok(!files.has(file), `${what}: ${file}`)
+    // eslint-disable-next-line no-await-in-loop -- one build per resolution mode
+    const without = new Set((await buildBundle({ cwd: tmp, entries: ['index.js'], ...options })).sources.keys())
+    t.assert.ok(!without.has('node_modules/dep/constants/package.json'), `${what}: off without packageJSON`)
+  }
+}))
+
 test('buildBundle (--metro) with packageJSON never bakes in an unparseable manifest', withTmp(async (t, tmp) => {
   // The resolved --package-json fold never bakes in unparseable 'json': its fold targets come from
   // findPackageMetadata over *reached* files, which skips malformed manifests, so a malformed manifest

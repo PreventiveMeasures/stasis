@@ -421,6 +421,8 @@ test('next: true carries what Turbopack resolves of the app\'s dependencies, as 
   // Node's own too, and the file a URL names, without --resources; not what neither resolves.
   for (const file of ['tslib/tslib.js', 'edge-lib/node.mjs', 'mode-lib/index.mjs', 'wasm-lib/wasm_lib_bg.wasm']) t.assert.ok(bundle.sources.has(`node_modules/${file}`), file)
   t.assert.ok(!bundle.sources.has('node_modules/mode-lib/dev.mjs'))
+  // The manifest the directory's `module` field is read from, as `next build` reads it.
+  t.assert.ok(bundle.sources.has('node_modules/react-remove-scroll-bar/constants/package.json'))
   // Files alone: a run of Node resolves none of Turbopack's picks.
   const targets = new Set([...bundle.imports.values()].flatMap((byParent) => [...byParent.values()].flatMap((specs) => [...specs.values()])))
   for (const file of turbopack) t.assert.ok(!targets.has(file), `${file} is an import's`)

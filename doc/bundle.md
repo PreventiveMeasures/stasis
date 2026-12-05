@@ -1074,10 +1074,14 @@ the `resources` of [`stasis.config.json`](file-formats.md#stasisconfigjson):
 the one at the bundle's root, as `stasis run` reads it, or the cwd's under
 `--mainFields`/`--metro`. `--resources` replaces it rather than adding to it.
 
-`--package-json` also bundles each bundled module's `package.json`, and a
+`--package-json` also bundles each bundled module's `package.json`, a
 nearer one inside a bundled file's package (an `esm/package.json`'s
-`{"type":"module"}`), reached or not, for `stasis run --bundle=load` and
-`stasis prune` to read. `"packageJSON": true` in
+`{"type":"module"}`), and that of a directory an import names whose fields
+pick a bundled file (`react-remove-scroll-bar/constants`, a package mapping no
+`exports`, by `constants/package.json`'s `main`), reached or not, for
+`stasis run --bundle=load`, `stasis prune` and a build's own resolution
+(`next build`'s under [`--next`](#nextjs-toolchain---next)) to read; not one no import
+goes through. `"packageJSON": true` in
 [`stasis.config.json`](file-formats.md#stasisconfigjson) sets it for every JS
 build.
 
