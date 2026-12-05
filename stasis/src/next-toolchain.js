@@ -31,6 +31,42 @@ const TYPESCRIPT_SETUP = [['typescript', ['package.json', 'lib/typescript.js']],
 const TS_FILE = /\.(?:[cm]?ts|tsx)$/u
 const DECLARATION = /\.d\.[cm]?ts$/u
 
+// What a deployment of the app runs (doc/bundle.md#deployed-and-build-only-code), by Next's own trace of its server
+// (collect-build-traces.js), relative to Next's directory. Its roots: Next's server, as a standalone one starts too, and
+// the runtimes it loads; what `next start` runs (with what NEXT_BIN requires but the commands it runs); what `next build`
+// compiles into each route and the client (the route templates, client entries and polyfills, and the React Next
+// vendors, which it compiles the app's React from, either channel); and the externals a compiled route requires.
+const NEXT_BIN = 'dist/bin/next'
+const NEXT_COMMANDS = 'dist/cli'
+const DEPLOYED_ROOTS = [
+  /^dist\/server\/(?:next-server|next|require-hook|lib\/start-server)\.js$/u,
+  /^dist\/cli\/next-start\.js$/u,
+  /^dist\/compiled\/next-server\/[^/]+\.runtime\.prod\.js$/u,
+  /^dist\/server\/route-modules\/(?:app-page|pages)\/(?:module\.compiled|vendored\/contexts\/[^/]+)\.js$/u,
+  /^dist\/build\/templates\/[^/]+\.js$/u,
+  /^dist\/client\/(?:app-)?next(?:-turbopack)?\.js$/u,
+  /^dist\/build\/polyfills\/polyfill-(?:module|nomodule)\.js$/u,
+  /^dist\/compiled\/(?:react|react-dom|react-server-dom-turbopack|react-server-dom-webpack|scheduler)(?:-experimental)?\/[^/]+\.js$/u,
+  /^dist\/(?!esm\/).+\.external\.js$/u,
+]
+// Where it stops for every server (but the CLI's upgrade workflows, which `next start` sets up), and Next's dev server,
+// which `next dev` alone starts.
+const NOT_DEPLOYED = [
+  /^dist\/compiled\/next-server\/[^/]+\.dev\.js$/u,
+  /^dist\/compiled\/webpack\/[^/]+$/u,
+  /^dist\/server\/lib\/route-resolver/u,
+  /^dist\/server\/lib\/native-route[^/]*\.js$/u,
+  /^dist\/compiled\/@mswjs\/interceptors\/ClientRequest\/(?:LICENSE$|llhttp\/)/u,
+  /^dist\/pages\//u,
+  /^dist\/server\/dev\/next-dev-server\.js$/u,
+  /^dist\/server\/lib\/router-utils\/setup-dev-bundler\.js$/u,
+]
+const ESM_BUILD = 'dist/esm/'
+// React's development builds, installed or vendored by Next.
+const REACT_DEVELOPMENT = /\/(?:node_modules|dist\/compiled)\/(?:react|react-dom|react-dom-server-turbopack|react-server-dom-turbopack|react-server-dom-webpack|scheduler)(?:-experimental)?\/(?:.+\/)?[^/]+\.development\.js$/u
+// What Next's require hook resolves for the app's code, from Next.
+const REQUIRE_HOOK_OVERRIDES = ['styled-jsx', 'styled-jsx/style']
+
 // Every reached file that isn't code is carried as a resource: the toolchain's native addons, WASM and data.
 const ANY_RESOURCE = { has: () => true }
 
@@ -137,11 +173,14 @@ function binRequires(file, host) {
 }
 
 // What a Next app needs read besides its imports: `packages` carried whole, `roots` traced as Node code, `files` as
-// they are.
+// they are. `nexts`, each app's Next, and whether `next start` compiles its next.config (a next.config.ts) with Next's
+// SWC; `started`, the files of `files` `next start` reads.
 export function nextToolchain(name, apps, { host = diskHost, root, shown = (path) => path } = {}) {
   const packages = new Set()
   const roots = new Set()
   const files = new Set()
+  const nexts = []
+  const started = new Set()
   const carry = (file) => (isScript(file) ? roots : files).add(file)
   for (const { configFile, entries } of apps) {
     const dir = dirname(configFile)
@@ -151,6 +190,8 @@ export function nextToolchain(name, apps, { host = diskHost, root, shown = (path
     // With its dependencies, which Turbopack resolves Next's own files into by conditions and fields Node's don't take
     // (@swc/helpers' `module`, for one).
     packages.add(next)
+    const compiles = basename(configFile) === 'next.config.ts'
+    nexts.push({ dir: next, compiles })
     for (const dependency of Object.keys(readManifest(join(next, 'package.json'), host)?.dependencies ?? {})) {
       const pkgDir = installedDir(host, next, dependency)
       if (pkgDir !== null) packages.add(pkgDir)
@@ -163,7 +204,10 @@ export function nextToolchain(name, apps, { host = diskHost, root, shown = (path
       for (const plugin of postcssPlugins(label, file, host)) plugins.push([plugin, file])
     }
     const manifest = join(dir, 'package.json')
-    if (isFile(manifest, host)) for (const plugin of namedIn(readManifest(manifest, host)?.postcss ?? null, 'plugins')) plugins.push([plugin, manifest])
+    if (isFile(manifest, host)) {
+      started.add(manifest)
+      for (const plugin of namedIn(readManifest(manifest, host)?.postcss ?? null, 'plugins')) plugins.push([plugin, manifest])
+    }
     for (const file of existing(host, dir, BABEL_CONFIGS)) for (const named of babelNames(label, file, host)) plugins.push([named, file])
     for (const [plugin, from] of plugins) {
       const file = requireFrom(dirname(from), plugin, host)
@@ -172,6 +216,13 @@ export function nextToolchain(name, apps, { host = diskHost, root, shown = (path
     }
     const tsconfig = join(dir, tsconfigPathOf(label, configFile, host))
     if (isFile(tsconfig, host)) for (const file of tsconfigFiles(tsconfig, host)) files.add(file)
+    // Which it compiles next.config.ts by, whatever tsconfigPath says.
+    if (compiles && isFile(join(dir, 'tsconfig.json'), host)) {
+      for (const file of tsconfigFiles(join(dir, 'tsconfig.json'), host)) {
+        files.add(file)
+        started.add(file)
+      }
+    }
     // Next sets TypeScript up for an app with a tsconfig, or TypeScript among its files.
     if (isFile(tsconfig, host) || entries.some((entry) => TS_FILE.test(entry) && !DECLARATION.test(entry))) {
       for (const [pkg, names] of TYPESCRIPT_SETUP) {
@@ -188,7 +239,7 @@ export function nextToolchain(name, apps, { host = diskHost, root, shown = (path
       }
     }
   }
-  return { packages, roots, files }
+  return { packages, roots, files, nexts, started }
 }
 
 // Its files, `.map`s and the packages in its own node_modules aside; no link is followed.
@@ -216,13 +267,72 @@ function platformPackages(dir, host) {
   })
 }
 
+// What a deployment of the app runs, of what the scan reaches and `files`. Next's own code, by what reaches it from
+// DEPLOYED_ROOTS past none of NOT_DEPLOYED (its ESM build as its CommonJS one: Turbopack compiles the client from it);
+// anything else of Next by the package it ships in, its own or one it vendors, with code of that package deployed.
+// Every other package whole, React's development builds aside, where that code or the app's (`reached`) reaches it,
+// as a bundler resolves it by fields Node's resolution doesn't take; with it its per-platform builds, which Node loads
+// by names it computes, Next's own only where `next start` compiles the config with them. And `started`.
+function deployedOf(scanner, { nexts, started, reached, host, packageDir, platformsOf }) {
+  const code = new Set()
+  const queue = []
+  const nextOf = (path) => nexts.find(({ dir }) => isPathWithin(dir, path))?.dir
+  // A root, the app's own reaches included, is past the dead ends.
+  const visit = (url, root = false) => {
+    if (code.has(url) || !scanner.files.has(url)) return
+    const path = fileURLToPath(url)
+    const next = nextOf(path)
+    if (!root && (REACT_DEVELOPMENT.test(toPosix(path)) || (next !== undefined && NOT_DEPLOYED.some((re) => re.test(toPosix(relative(next, path))))))) return
+    code.add(url)
+    queue.push(url)
+  }
+  for (const url of reached) visit(url, true)
+  for (const url of scanner.files.keys()) {
+    const path = fileURLToPath(url)
+    const next = nextOf(path)
+    if (next !== undefined && DEPLOYED_ROOTS.some((re) => re.test(toPosix(relative(next, path))))) visit(url, true)
+  }
+  for (const { dir } of nexts) {
+    for (const spec of REQUIRE_HOOK_OVERRIDES) {
+      const file = requireFrom(dir, spec, host)
+      if (file !== undefined) visit(pathToFileURL(file).toString(), true)
+    }
+    const bin = join(dir, NEXT_BIN)
+    if (isFile(bin, host)) for (const file of binRequires(bin, host)) if (!isPathWithin(join(dir, NEXT_COMMANDS), file)) visit(pathToFileURL(file).toString(), true)
+  }
+  for (let i = 0; i < queue.length; i++) for (const { child } of scanner.files.get(queue[i]).edges) if (child !== undefined) visit(child)
+  const packages = new Set()
+  const deploy = (dir, platforms = true) => {
+    if (dir === null || packages.has(dir)) return
+    packages.add(dir)
+    if (platforms) for (const platform of platformsOf(dir)) deploy(platform)
+  }
+  for (const url of [...code, ...reached]) {
+    const dir = packageDir(fileURLToPath(url))
+    deploy(dir, !nexts.some((next) => next.dir === dir))
+  }
+  for (const { dir, compiles } of nexts) if (compiles) for (const platform of platformsOf(dir)) deploy(platform)
+  const scopeOf = memoized((dir) => (nexts.some((next) => next.dir === dir) || isFile(join(dir, 'package.json'), host) ? dir : scopeOf(dirname(dir))))
+  const scopes = new Set([...code].map((url) => fileURLToPath(url)).filter((path) => nextOf(path) !== undefined).map((path) => scopeOf(dirname(path))))
+  return (file) => {
+    const url = pathToFileURL(file).toString()
+    const next = nextOf(file)
+    if (next === undefined) return started.has(file) || (packages.has(packageDir(file)) && !REACT_DEVELOPMENT.test(toPosix(file)))
+    if (code.has(url)) return true
+    const info = scanner.files.get(url)
+    if (info === undefined || info.resource) return scopes.has(scopeOf(dirname(file)))
+    const rel = toPosix(relative(next, file))
+    return rel.startsWith(ESM_BUILD) && code.has(pathToFileURL(join(next, 'dist', rel.slice(ESM_BUILD.length))).toString())
+  }
+}
+
 // Traced by Node's resolution, a config's imports as the app's files resolve (`typescript`, `typescriptPaths`: a
 // TypeScript config's loader resolves its imports as TypeScript does); with what's carried whole, closed over the
 // per-platform packages of every package reached, the app's (`reached`) too. `present` drops what excludeModules
 // excludes.
 export function traceNextToolchain(name, entries, { host = diskHost, root, reached = [], excludes = null, typescript = false, typescriptPaths = null, memo = null, shown } = {}) {
   const apps = entries.filter(isNextConfig).map((configFile) => ({ configFile, entries: entries.filter((entry) => isPathWithin(dirname(configFile), entry)) }))
-  const { packages, roots, files } = nextToolchain(name, apps, { host, root, shown })
+  const { packages, roots, files, nexts, started } = nextToolchain(name, apps, { host, root, shown })
   const present = (path) => excludes?.(path, { installed: true }) === undefined
   const manifestOf = memoized((dir) => readManifest(join(dir, 'package.json'), host) ?? {})
   const packageDir = (file) => {
@@ -279,5 +389,6 @@ export function traceNextToolchain(name, entries, { host = diskHost, root, reach
     files: [...files].filter((file) => present(file) && !scanner.files.has(pathToFileURL(file).toString())).toSorted(),
     // As carried as they are: code by its name, else a resource.
     kindOf: (file) => (classifyFormat(file) === undefined ? { resource: true } : {}),
+    deployed: deployedOf(scanner, { nexts, started, reached, host, packageDir, platformsOf }),
   }
 }

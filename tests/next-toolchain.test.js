@@ -161,6 +161,83 @@ test('next: true carries what next build and next start read besides the app\'s 
   t.assert.deepStrictEqual(warnings, [])
 }))
 
+// What a deployment runs, besides the app's own graph: Next's server and what `next start` runs, the code `next build`
+// compiles into routes and the client, with what their code reaches; the rest is the build's.
+const deployment = {
+  'node_modules/next/dist/bin/next': "#!/usr/bin/env node\nrequire('../lib/picocolors.js')\nrequire('../cli/next-build.js')\n",
+  'node_modules/next/dist/lib/picocolors.js': 'module.exports = {}\n',
+  'node_modules/next/dist/server/next-server.js': "require('react-dom/server')\nmodule.exports = require('./image-optimizer.js')\n",
+  'node_modules/next/dist/server/next.js': "module.exports = (dev) => dev ? require('./dev/next-dev-server.js') : require('./next-server.js')\n",
+  'node_modules/next/dist/server/dev/next-dev-server.js': "require('../../build/swc.js')\n",
+  'node_modules/next/dist/build/templates/app-page.js': "require('../../server/app-render/entry-base.js')\n",
+  'node_modules/next/dist/server/app-render/entry-base.js': 'module.exports = {}\n',
+  'node_modules/next/dist/esm/client/image.js': 'export default 1\n',
+  'node_modules/next/dist/esm/build/swc.js': 'export default 1\n',
+  // What Next vendors: React, which Turbopack compiles the app's React from, and the build's webpack.
+  'node_modules/next/dist/compiled/react/package.json': json({ name: 'react-builtin' }),
+  'node_modules/next/dist/compiled/react/LICENSE': 'MIT\n',
+  'node_modules/next/dist/compiled/react/index.js': "module.exports = process.env.NODE_ENV === 'production' ? require('./cjs/react.production.js') : require('./cjs/react.development.js')\n",
+  'node_modules/next/dist/compiled/react/cjs/react.production.js': 'module.exports = {}\n',
+  'node_modules/next/dist/compiled/react/cjs/react.development.js': 'module.exports = {}\n',
+  'node_modules/next/dist/compiled/webpack/package.json': json({ name: 'webpack' }),
+  'node_modules/next/dist/compiled/webpack/bundle5.js': 'module.exports = {}\n',
+  'node_modules/react/package.json': pkg('react', { main: 'index.js' }),
+  'node_modules/react/index.js': "module.exports = require('./cjs/react.production.js')\n",
+  'node_modules/react/cjs/react.production.js': 'module.exports = {}\n',
+  'node_modules/react-dom/package.json': pkg('react-dom'),
+  'node_modules/react-dom/server.js': "module.exports = process.env.NODE_ENV === 'production' ? require('./cjs/server.production.js') : require('./cjs/server.development.js')\n",
+  'node_modules/react-dom/cjs/server.production.js': 'module.exports = {}\n',
+  'node_modules/react-dom/cjs/server.development.js': 'module.exports = {}\n',
+  'app/page.tsx': "import React from 'react'\nimport Image from 'next/image'\nexport default function Page() { return <Image src='/a.png' alt='' /> }\n",
+}
+
+const reasonsOf = (bundle) => {
+  const reasons = new Map()
+  for (const [consumer, files] of Object.entries(bundle.reason ?? {})) for (const file of files) reasons.set(file, [...(reasons.get(file) ?? []), consumer].toSorted())
+  return (file) => reasons.get(file)?.join(' ')
+}
+
+test('next: true tells what a deployment runs (bundle) from what only the build reads (bundle:next:build)', withTmp(async (t, tmp) => {
+  writeTree(tmp, { ...app, ...deployment })
+  const reason = reasonsOf(await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true }))
+  const deployed = [
+    // The app's graph, and the package.json `next start` reads.
+    'app/page.tsx', 'next.config.mjs', 'package.json', 'node_modules/next/dist/client/image.js', 'node_modules/react/index.js',
+    // Next's server and what it reaches, sharp's builds whole by the names it computes; what `next start` runs, the
+    // commands bin/next runs aside; a route template; the ESM build of what's deployed; Next's other files.
+    'node_modules/next/dist/server/next-server.js', 'node_modules/next/dist/server/image-optimizer.js', 'node_modules/sharp/lib/index.js',
+    'node_modules/@img/sharp-linux-x64/lib/sharp-linux-x64.node', 'node_modules/@img/sharp-libvips-linux-x64/lib/index.js',
+    'node_modules/next/dist/server/next.js', 'node_modules/next/dist/bin/next', 'node_modules/next/dist/lib/picocolors.js',
+    'node_modules/next/dist/build/templates/app-page.js', 'node_modules/next/dist/server/app-render/entry-base.js', 'node_modules/next/dist/esm/client/image.js',
+    'node_modules/next/font/google/target.css', 'node_modules/next/package.json', 'node_modules/next/dist/compiled/react/cjs/react.production.js',
+    'node_modules/next/dist/compiled/react/LICENSE', 'node_modules/next/dist/compiled/react/package.json',
+    // Every file of a package deployed code reaches, as a bundler resolves it; the require hook's styled-jsx.
+    'node_modules/@swc/helpers/esm/_interop_require_default.js', 'node_modules/styled-jsx/index.js', 'node_modules/react/cjs/react.production.js',
+    'node_modules/react-dom/cjs/server.production.js',
+  ]
+  const build = [
+    // Next's build and dev server, and its SWC; the configs, the PostCSS plugin and its build, TypeScript's setup.
+    'node_modules/next/dist/cli/next-build.js', 'node_modules/next/dist/build/swc.js', 'node_modules/next/dist/esm/build/swc.js',
+    'node_modules/next/dist/server/dev/next-dev-server.js', 'node_modules/next/dist/compiled/turbopack-only.js',
+    // What Next vendors for the build alone, all of it.
+    'node_modules/next/dist/compiled/webpack/bundle5.js', 'node_modules/next/dist/compiled/webpack/package.json',
+    'node_modules/@next/swc-linux-x64-gnu/next-swc.linux-x64-gnu.node', '.browserslistrc', 'postcss.config.mjs', 'tsconfig.json', 'tsconfig.base.json',
+    'node_modules/css-plugin/index.js', 'node_modules/css-native-linux-x64/binding.node', 'node_modules/typescript/bin/tsc', 'node_modules/@types/react/index.d.ts',
+    // React's development builds, installed or vendored.
+    'node_modules/react-dom/cjs/server.development.js', 'node_modules/next/dist/compiled/react/cjs/react.development.js',
+  ]
+  t.assert.deepStrictEqual(Object.fromEntries(deployed.map((file) => [file, reason(file)])), Object.fromEntries(deployed.map((file) => [file, 'bundle'])))
+  t.assert.deepStrictEqual(Object.fromEntries(build.map((file) => [file, reason(file)])), Object.fromEntries(build.map((file) => [file, 'bundle:next:build'])))
+  // A package.json is each consumer's whose file it scopes.
+  t.assert.equal(reason('node_modules/react-dom/package.json'), 'bundle bundle:next:build')
+  // `next start` compiles a next.config.ts with Next's SWC, reading the tsconfig as it does.
+  rmSync(join(tmp, 'next.config.mjs'))
+  writeTree(tmp, { 'next.config.ts': 'export default {}\n' })
+  const ts = reasonsOf(await buildBundle({ cwd: tmp, entries: ['next.config.ts'], typescript: true, next: true }))
+  for (const file of ['node_modules/@next/swc-linux-x64-gnu/next-swc.linux-x64-gnu.node', 'tsconfig.json', 'tsconfig.base.json']) t.assert.equal(ts(file), 'bundle', file)
+  t.assert.equal(ts('postcss.config.mjs'), 'bundle:next:build')
+}))
+
 test('next: true takes an app\'s tsconfigPath, and the PostCSS plugins its package.json names', withTmp(async (t, tmp) => {
   writeTree(tmp, {
     ...app,

@@ -394,6 +394,48 @@ package manager's links: an npm or Yarn `node_modules` tree resolves as
 `--next` needs a `next.config.*` among the entries, a full-scope build, and
 `next` installed for each app; it is refused otherwise.
 
+#### Deployed and build-only code
+
+The bundle's `reason` map tells what a deployment of the app runs from what
+only `next build` reads. What a deployment runs is attributed to `bundle`, as
+the app's own graph is; the rest `--next` carries, to `bundle:next:build`
+(`stasis audit --reason=bundle:next:build`, or `--reason=build`), as a
+[`--metro`](#metro---metro) build's own dependencies go to `bundle:metro:build`.
+Unlike `--metro`'s `bundle:metro` sources, deployed code runs under Node, so it
+keeps `bundle`. A package with files of both (Next, for one) is both
+consumers' in `stasis audit`, and so is its `package.json`. A deployment runs:
+
+- The app's graph: its entries, what they import, and the `package.json` that
+  `next start` reads.
+- Next's own code, as far as Node's resolution reaches it, statically, from
+  Next's server (`dist/server/next-server.js` and the `*.runtime.prod.js`
+  runtimes, as a standalone server starts too); what `next start` runs
+  (`bin/next`'s requires, but the commands it runs other than `next start`);
+  what `next build` compiles into each route and the client (the route
+  templates, client entries and polyfills, and the React Next vendors, which it
+  compiles the app's React from); the `*.external.js` modules a compiled route
+  requires; and what the app imports of Next. Next's ESM build counts as its
+  CommonJS one, which Turbopack compiles the client from. It stops where Next's
+  own trace of its server stops (`collect-build-traces.js`: the `.dev.js`
+  runtimes, `compiled/webpack`, `dist/pages`, ...) and at Next's dev server,
+  which `next dev` alone starts. Next's other files (data, styles, licenses, a
+  `package.json`) go with the package they ship in, Next or one it vendors
+  (`compiled/webpack`): deployed where code of it is.
+- Every other package that code or the app reaches, whole (a bundler resolves
+  it by fields Node's resolution doesn't take), with its per-platform builds;
+  React's development builds (installed or vendored) aside. Next's own
+  per-platform builds (`@next/swc-*`) are only a `next.config.ts`'s, which
+  `next start` compiles with them, reading the `tsconfig.json` (with each config
+  it `extends`) as it does.
+
+The rest is `bundle:next:build`: the rest of Next (its build, `compiled/webpack`,
+Babel, the dev server, ...), the configs and the plugins they name (PostCSS,
+Tailwind and its `oxide`, `lightningcss`, ...), TypeScript's setup, the root's
+files, and React's development builds. Reachability is static, so it errs
+toward deployed: what a deployed file requires on a path a deployment doesn't
+take counts as deployed (`caniuse-lite`, through the browserslist that Next's
+SWC options read).
+
 ## Resolution
 
 By default imports resolve as Node does: `exports`/`imports` with Node's

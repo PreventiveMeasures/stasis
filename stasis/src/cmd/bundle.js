@@ -514,11 +514,14 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   reportScanIssues(scanner, leftOut, { baseDir, generated, root })
   // Its toolchain's graph beside the app's, which takes a file of both, and its edges.
   const traced = next ? nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typescriptOptions, memo }) : { scanned: [], files: [] }
-  const scans = [...traced.scanned, { scanner, leftOut }]
-  for (const [url, info] of scans.flatMap((one) => [...one.scanner.files])) {
-    state.addFile(url, info.resource ? { resource: true, reason: 'bundle' } : { format: info.format, isEntry: scanner.entries.has(url), reason: 'bundle' })
+  const scans = [...traced.scanned, { scanner, leftOut, reasonOf: () => 'bundle' }]
+  for (const { scanner: { files }, reasonOf } of scans) {
+    for (const [url, info] of files) {
+      const reason = reasonOf(url)
+      state.addFile(url, info.resource ? { resource: true, reason } : { format: info.format, isEntry: scanner.entries.has(url), reason })
+    }
   }
-  for (const { file, kind } of traced.files) state.addFile(pathToFileURL(file).toString(), { ...kind, reason: 'bundle' })
+  for (const { file, kind, reason } of traced.files) state.addFile(pathToFileURL(file).toString(), { ...kind, reason })
   // Keyed '*' only where every context resolves alike and none misses, so no context is served another's file.
   const missed = new Set(scans.flatMap((one) => [...one.scanner.unresolved, ...one.leftOut]).filter((u) => u.spec !== undefined).map((u) => `${u.parentURL}\0${u.spec}`))
   const byParent = new Map()
@@ -545,7 +548,10 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   return state
 }
 
-// --next: what `next build` and `next start` read besides the app's imports, traced as Node runs it.
+// --next: what `next build` and `next start` read besides the app's imports, traced as Node runs it. What a deployment
+// runs is the app's as its imports are (`bundle`); what only the build reads, NEXT_BUILD's.
+const NEXT_BUILD = 'bundle:next:build'
+
 function nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typescriptOptions, memo }) {
   if (!state.config.full) throw new Error(`buildJsBundle: --next can't build a ${state.config.scope}-scope bundle`)
   const label = "Next's toolchain"
@@ -563,8 +569,10 @@ function nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typesc
   const urls = traced.files.map((file) => pathToFileURL(file).toString())
   const astray = urls.find((url) => !within(url))
   if (astray !== undefined) outside(astray)
-  const files = traced.files.filter((_, i) => !scanner.files.has(urls[i])).map((file) => ({ file, kind: traced.kindOf(file) }))
-  return { scanned: [{ scanner: { ...toolchain, files: new Map([...toolchain.files].filter(([url]) => !scanner.files.has(url))) }, leftOut }], files }
+  const reasonOf = (file) => (traced.deployed(file) ? 'bundle' : NEXT_BUILD)
+  const files = traced.files.filter((_, i) => !scanner.files.has(urls[i])).map((file) => ({ file, kind: traced.kindOf(file), reason: reasonOf(file) }))
+  const scanned = { scanner: { ...toolchain, files: new Map([...toolchain.files].filter(([url]) => !scanner.files.has(url))) }, leftOut, reasonOf: (url) => reasonOf(fileURLToPath(url)) }
+  return { scanned: [scanned], files }
 }
 
 function rootedBy(dir, host = diskHost, hint = '') {
