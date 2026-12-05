@@ -644,6 +644,20 @@ test("buildGitHubBundle takes stasis.config.json's entries without entries, each
   await t.assert.rejects(buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient({ ...foundry, 'stasis.config.json': json({ entries: {} }) }) }), /: no entries given, and the repo root has a stasis\.config\.json whose entries name none$/u)
 })
 
+test('buildGitHubBundle resolves a Vite app\'s svgr `?react` import to the file before the query', async (t) => {
+  const files = {
+    'package.json': json({ name: 'p', version: '1.0.0', type: 'module' }),
+    'pnpm-lock.yaml': lockfile('.'),
+    'src/main.jsx': "import Logo from './logo.svg?react'\nexport const App = () => <Logo />\n",
+    'src/logo.svg': '<svg/>\n',
+    'stasis.config.json': json({ entries: { 'src/main.jsx': { jsx: true, resources: ['svg'] } } }),
+  }
+  const { bundle } = await build({ client: fakeClient(files) })
+  t.assert.deepStrictEqual([...bundle.sources.keys()].toSorted(), ['src/logo.svg', 'src/main.jsx'])
+  t.assert.equal(bundle.formats.get('src/logo.svg'), 'resource')
+  t.assert.deepStrictEqual(bundle.imports.get('*').get('src/main.jsx'), new Map([['./logo.svg?react', 'src/logo.svg']]))
+})
+
 test("buildGitHubBundle takes a glob pattern in stasis.config.json's entries as the files of the repo it matches", async (t) => {
   const metro = { metro: true, platforms: ['ios', 'android'] }
   const repo = (entries = { 'apps/*/src/index.js': metro }) => ({

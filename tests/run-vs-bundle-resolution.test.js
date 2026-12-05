@@ -16,8 +16,9 @@
 //      exist only in the runtime capture. Not pinned yet: how --bundle=load reacts (resolve
 //      error, unattested-load error, or even success for resolve-only edges) varies across
 //      the supported Node floor (24.14/26.0 vs latest).
-//   E. ?query/#fragment relative imports: plain node runs them; `stasis run` dies on a
-//      State.absolute round-trip assert, `stasis bundle` fails closed.
+//   E. ?query/#fragment relative imports: plain node runs them, each URL a module of its own;
+//      `stasis run` dies on a State.absolute round-trip assert, `stasis bundle` fails closed
+//      (it resolves a static one only onto a file no module is made of, as svgr's `?react`).
 //
 // Only a real (disk) run under --lock=frozen / --bundle=frozen catches class A;
 // --bundle=load alone executes it silently. DIVERGENCE assertions pin current behavior --
@@ -401,10 +402,11 @@ console.log('ok')
       t.assert.notEqual(run.status, 0, entry)
       t.assert.match(run.stderr, /ERR_ASSERTION/u, entry)
 
-      // Static build fails closed.
+      // Static build fails closed: --bundle=load would serve q/mod.mjs as one module, where Node makes one per URL.
       const build = await stasisBundle(dirs.bundle, entry)
       t.assert.notEqual(build.status, 0, entry)
       t.assert.match(build.stderr, /JS bundle would be broken at load time/u, entry)
+      t.assert.match(build.stderr, /a query or fragment on a JS or JSON module, which Node loads as a module of its own/u, entry)
     }
   }))
 

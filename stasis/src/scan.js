@@ -25,6 +25,10 @@ const JSX_EXTS = new Set(['.js', '.cjs', '.mjs'])
 
 const TS_EXTS = new Set(['.ts', '.cts', '.mts', '.tsx'])
 
+const SUFFIXED_KINDS = new Set(['import', 'export-from'])
+// Node instantiates `./dep.mjs?a` apart from `./dep.mjs`, which --bundle=load would serve as one instance.
+const SUFFIXED_MODULE = 'a query or fragment on a JS or JSON module, which Node loads as a module of its own'
+
 const EXCLUDED_REASON = 'excluded by excludeModules'
 // Those of the css-loader resolver resolving a stylesheet's edge.
 const CSS_IMPORT_CONDITIONS = new Set(['style'])
@@ -53,6 +57,13 @@ export function literalSpec(node) {
   if (node.type === 'Literal' && typeof node.value === 'string') return node.value
   if (node.type === 'TemplateLiteral' && node.expressions.length === 0 && node.quasis.length === 1) return node.quasis[0].value.cooked
   return null
+}
+
+// The specifier without its query or fragment (`./logo.svg?react`, `./worker.js?worker&url`), as Vite, esbuild and
+// webpack resolve one; null where it has none. A leading `#` names an `imports` entry, no fragment.
+export function withoutSuffix(spec) {
+  const at = spec.slice(1).search(/[?#]/u)
+  return at === -1 ? null : spec.slice(0, at + 1)
 }
 
 // No path spells it.
@@ -172,11 +183,14 @@ export class Scan {
   entries = new Set()
 
   // `resolve` answers builtins too. `babel`: Babel (Metro) erases an import listing types alone, unless keepsTypeImports.
-  constructor({ conditions = [], resolve = null, jsx = false, flow = false, typescript = false, typescriptPaths = null, typescriptResolve = null, resources = new Set(), define, babel = false, keepsTypeImports = null, host = diskHost, memo = null, missTargets = false, excludes = null } = {}) {
+  // `suffixes`: a static import that misses resolves again without its query or fragment (withoutSuffix), unless onto a
+  // module Node would load apart (SUFFIXED_MODULE); Metro never does. Not a require() or import(), whose miss only warns:
+  // a runtime's own (Prisma's edge `./x.wasm?module`) stays one.
+  constructor({ conditions = [], resolve = null, jsx = false, flow = false, typescript = false, typescriptPaths = null, typescriptResolve = null, resources = new Set(), define, babel = false, keepsTypeImports = null, suffixes = true, host = diskHost, memo = null, missTargets = false, excludes = null } = {}) {
     this.extraConditions = [...conditions]
     this.customResolve = resolve
     this.defines = parseDefine('scan', define)
-    Object.assign(this, { typescriptResolve, jsx, flow, typescript, typescriptPaths, missTargets, resources, babel, keepsTypeImports, host, memo, excludes })
+    Object.assign(this, { typescriptResolve, jsx, flow, typescript, typescriptPaths, missTargets, resources, babel, keepsTypeImports, suffixes, host, memo, excludes })
     this.#types = hostMemo(host)
   }
 
@@ -305,36 +319,63 @@ export class Scan {
   }
 
   // False for a path landing nowhere either way, or on a JS output beside its TS source (an in-place tsc build).
-  #importTell(file, format, { kind, spec }) {
+  #importTell(file, format, { kind, spec: given }) {
     const conditions = this.customResolve ? new Set(resolveConditions(format, this.extraConditions)) : this.#nodeConditions(kind)
-    let path = null
-    if (this.customResolve) {
-      const r = this.customResolve(file, spec, conditions)
-      if (r?.builtin || r?.empty) return null
-      if (r?.url) path = fileURLToPath(r.url)
-    } else {
-      if (isBuiltin(spec) || this.#excludedPackage(file, spec) !== undefined) return null
-      try {
-        path = this.host.resolve(file, spec, conditions)
-      } catch {
-        // a miss
-      }
-    }
+    const { spec, resolved } = this.#resolveEdge(file, kind, given, conditions)
+    if (resolved.builtin || resolved.empty || resolved.excluded !== undefined) return null
     const isPath = isPathRequest(spec)
-    if (path !== null) {
-      if (this.excludes?.(path) !== undefined) return null
-      return isPath && outsideNodeModules(typescriptSource(path, this.host), this.host) !== null ? false : null
+    if (resolved.path !== undefined) {
+      if (this.excludes?.(resolved.path) !== undefined) return null
+      return isPath && outsideNodeModules(typescriptSource(resolved.path, this.host), this.host) !== null ? false : null
     }
-    if (this.#typescriptCandidate(file, spec, conditions) !== null) return true
+    if (this.#typescriptCandidate(file, spec, conditions, given) !== null) return true
     return isPath ? false : null
   }
 
-  // A hint for the unresolved report only, never an edge.
-  #typescriptCandidate(parentFile, spec, conditions) {
+  // One of { builtin }, { empty } (a browser/RN `false` redirect), { excluded }, { url, path }, or a miss's { reason, target }.
+  #resolveSpec(file, spec, conditions) {
+    if (this.customResolve) {
+      const r = this.customResolve(file, spec, conditions)
+      if (r?.builtin || r?.empty) return r
+      if (r?.url) return { url: r.url, path: fileURLToPath(r.url) }
+      return { reason: 'MODULE_NOT_FOUND', target: () => this.customResolve.missTargets?.(file, spec, conditions) }
+    }
+    if (isBuiltin(spec)) return { builtin: true }
+    const excluded = this.#excludedPackage(file, spec)
+    if (excluded !== undefined) return { excluded }
+    try {
+      const path = this.host.resolve(file, spec, conditions)
+      return { url: pathToFileURL(path).toString(), path }
+    } catch (cause) {
+      // The edge stays keyed by the original specifier; only the target is the mapped file.
+      const path = this.typescript ? this.#typescriptResolve(file, spec, conditions) : null
+      return path == null ? { reason: cause.code ?? cause.message, target: () => cause.target } : { url: pathToFileURL(path).toString(), path }
+    }
+  }
+
+  // `spec` is the one resolved: the given one, or where a static import's misses, the given one without its suffix.
+  #resolveEdge(file, kind, given, conditions) {
+    const resolved = this.#resolveSpec(file, given, conditions)
+    const bare = resolved.reason !== undefined && this.suffixes && SUFFIXED_KINDS.has(kind) ? withoutSuffix(given) : null
+    if (bare === null) return { spec: given, resolved }
+    const retried = this.#resolveSpec(file, bare, conditions)
+    // `fs?raw` is no file, so no builtin either.
+    if (retried.builtin) return { spec: given, resolved }
+    if (retried.path !== undefined && RESOLVABLE_EXTS.has(extname(retried.path))) return { spec: given, resolved: { reason: SUFFIXED_MODULE, target: () => undefined } }
+    return { spec: bare, resolved: retried }
+  }
+
+  // A hint for the unresolved report only, never an edge. None where `spec` is `given` without its suffix and lands on a
+  // module, which --typescript would refuse too (SUFFIXED_MODULE).
+  #typescriptCandidate(parentFile, spec, conditions, given = spec) {
     if (this.typescript) return null
-    if (this.customResolve) return this.typescriptResolve?.(parentFile, spec, conditions)?.url ?? null
-    const hit = this.#typescriptResolve(parentFile, spec, conditions)
-    return hit == null ? null : pathToFileURL(hit).toString()
+    let url = null
+    if (this.customResolve) url = this.typescriptResolve?.(parentFile, spec, conditions)?.url ?? null
+    else {
+      const hit = this.#typescriptResolve(parentFile, spec, conditions)
+      if (hit != null) url = pathToFileURL(hit).toString()
+    }
+    return url !== null && spec !== given && RESOLVABLE_EXTS.has(extname(fileURLToPath(url))) ? null : url
   }
 
   #missTargets(parentFile, spec, target) {
@@ -513,9 +554,10 @@ export class Scan {
       }
       return named
     }
-    const addUnresolved = (s, reason, conditions, targetOf) => {
-      const typescriptURL = this.#typescriptCandidate(file, s.spec, conditions)
-      const targets = this.missTargets ? this.#missTargets(file, s.spec, targetOf()) : []
+    // `spec`: the one that missed, without a suffix where it has one.
+    const addUnresolved = (s, spec, { reason, target }, conditions) => {
+      const typescriptURL = this.#typescriptCandidate(file, spec, conditions, s.spec)
+      const targets = this.missTargets ? this.#missTargets(file, spec, target()) : []
       addMiss(s, reason, { ...(typescriptURL ? { typescriptURL } : {}), ...(targets.length > 0 ? { targets } : {}) })
     }
 
@@ -537,36 +579,14 @@ export class Scan {
       // The edge kind picks Node's resolution context, not the parent's format: a createRequire()d require() in ESM
       // resolves under require conditions. A custom resolver keeps the format's: bundlers don't split per edge.
       const conditions = formatConditions ?? this.#nodeConditions(s.kind)
-      // An `empty` edge (a browser/RN `false` redirect) is recorded but neither queued nor counted as unresolved.
-      if (this.customResolve) {
-        const r = this.customResolve(file, s.spec, conditions)
-        if (r?.builtin) edges.push({ ...s, builtin: true })
-        else if (r?.empty) edges.push({ ...s, empty: true })
-        else if (r?.url) addChild(s, conditions, r.url, fileURLToPath(r.url))
-        else addUnresolved(s, 'MODULE_NOT_FOUND', conditions, () => this.customResolve.missTargets?.(file, s.spec, conditions))
-        continue
-      }
-      if (isBuiltin(s.spec)) {
-        edges.push({ ...s, builtin: true })
-        continue
-      }
-      const excluded = this.#excludedPackage(file, s.spec)
-      if (excluded !== undefined) {
-        addMiss(s, excluded)
-        continue
-      }
-      let childPath
-      try {
-        childPath = this.host.resolve(file, s.spec, conditions)
-      } catch (cause) {
-        // The edge stays keyed by the original specifier; only the target is the mapped file.
-        if (this.typescript) childPath = this.#typescriptResolve(file, s.spec, conditions)
-        if (childPath == null) {
-          addUnresolved(s, cause.code ?? cause.message, conditions, () => cause.target)
-          continue
-        }
-      }
-      addChild(s, conditions, pathToFileURL(childPath).toString(), childPath)
+      // Keyed by the specifier as written (`./logo.svg?react`) whichever resolved.
+      const { spec, resolved } = this.#resolveEdge(file, s.kind, s.spec, conditions)
+      // An `empty` edge is recorded but neither queued nor counted as unresolved.
+      if (resolved.builtin) edges.push({ ...s, builtin: true })
+      else if (resolved.empty) edges.push({ ...s, empty: true })
+      else if (resolved.excluded !== undefined) addMiss(s, resolved.excluded)
+      else if (resolved.url !== undefined) addChild(s, conditions, resolved.url, resolved.path)
+      else addUnresolved(s, spec, resolved, conditions)
     }
     return { ...scanned, file: parseError ? { format, edges, parseError } : { format, edges } }
   }
