@@ -5777,13 +5777,19 @@ cliTest('CLI: bundle carries the native addons a require() names by a path spell
   t.assert.match(fields.stderr, /require <dynamic> from index\.js \(dynamic\)/)
   t.assert.deepStrictEqual([...Bundle.parse(brotliDecompressSync(readFileSync(outPath)).toString('utf8')).sources.keys()], ['index.js'])
 
-  // One spelled whole is carried by --resources, as before.
+  // One spelled whole is carried as well, with no --resources either.
   const literal = await runCli(['bundle', `--output=${outPath}`, 'literal.js'], { cwd: tmp })
-  t.assert.notEqual(literal.status, 0)
-  t.assert.match(literal.stderr, /\.\/native\/lib_linux-x64_nodejs\.node from literal\.js resolves to native\/lib_linux-x64_nodejs\.node, which a source bundle can't carry/)
-  const allowed = await runCli(['bundle', '--resources=node', `--output=${outPath}`, 'literal.js', 'index.js'], { cwd: tmp })
+  t.assert.equal(literal.status, 0, `stderr: ${literal.stderr}`)
+  const spelled = Bundle.parse(brotliDecompressSync(readFileSync(outPath)).toString('utf8'))
+  t.assert.deepStrictEqual([...spelled.sources.keys()].toSorted(), ['literal.js', 'native/lib_linux-x64_nodejs.node'])
+  t.assert.equal(spelled.formats.get('native/lib_linux-x64_nodejs.node'), 'resource:base64')
+  // But for a browser or React Native target, by --resources alone.
+  const literalFields = await runCli(['bundle', '--mainFields=main', `--output=${outPath}`, 'literal.js'], { cwd: tmp })
+  t.assert.notEqual(literalFields.status, 0)
+  t.assert.match(literalFields.stderr, /\.\/native\/lib_linux-x64_nodejs\.node from literal\.js resolves to native\/lib_linux-x64_nodejs\.node, which a source bundle can't carry/)
+  const allowed = await runCli(['bundle', '--mainFields=main', '--resources=node', `--output=${outPath}`, 'literal.js'], { cwd: tmp })
   t.assert.equal(allowed.status, 0, `stderr: ${allowed.stderr}`)
-  t.assert.deepStrictEqual([...Bundle.parse(brotliDecompressSync(readFileSync(outPath)).toString('utf8')).sources.keys()].toSorted(), ['index.js', 'literal.js', ...natives])
+  t.assert.deepStrictEqual([...Bundle.parse(brotliDecompressSync(readFileSync(outPath)).toString('utf8')).sources.keys()].toSorted(), ['literal.js', 'native/lib_linux-x64_nodejs.node'])
 }))
 
 cliTest('CLI: bundle --resources rejects a code extension and non-JS bundles', async (t) => {

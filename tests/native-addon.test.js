@@ -281,6 +281,24 @@ describe('stasis run over a native addon stasis bundle carries (spawned, concurr
     }))
   }
 
+  // As napi-rs lays out a platform's binary (@swc/core-linux-x64-gnu): a package whose main is the addon.
+  for (const flags of [['--lock=frozen'], ['--bundle=load'], ['--lock=frozen', '--bundle=frozen']]) {
+    test(`run ${flags.join(' ')} loads the addon a package's main is, and refuses another in its place`, { skip }, withTmp(async (t, tmp) => {
+      project(tmp, { 'index.js': "console.log('loaded', typeof require('dep-native'))\n" })
+      const dep = join(tmp, 'node_modules', 'dep-native')
+      mkdirSync(dep, { recursive: true })
+      writeFileSync(join(dep, 'package.json'), JSON.stringify({ name: 'dep-native', version: '1.0.0', main: 'dep.node' }))
+      const own = 'node_modules/dep-native/dep.node'
+      writeFileSync(join(tmp, own), ADDON)
+
+      await attest(t, tmp, flags)
+      await loads(t, tmp, [...flags, 'index.js'])
+      swap(tmp, own)
+      const bundled = flags.some((flag) => flag.startsWith('--bundle='))
+      await refuses(t, tmp, [...flags, 'index.js'], bundled ? 'bundle carries' : 'lockfile records', '', own)
+    }))
+  }
+
   test('run in node_modules scope holds a dependency\'s addon, and not the project\'s own', { skip }, withTmp(async (t, tmp) => {
     project(tmp, { 'index.js': `${LOADS}console.log('dep', typeof require('dep'))\n` })
     const dep = join(tmp, 'node_modules', 'dep')

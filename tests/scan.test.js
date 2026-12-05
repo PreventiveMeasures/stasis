@@ -592,6 +592,33 @@ test('scan follows a native addon spelled in part only as Node resolves, in the 
   t.assert.deepStrictEqual(excluded.toRelative(tmp).unresolved, [{ parent: 'index.cjs', kind: 'require', spec: './native/lib_darwin.node', reason: 'excluded by excludeModules' }])
 }))
 
+test('scan carries the native addon a require() resolves to, spelled whole or as a package whose main is one', withTmp((t, tmp) => {
+  // As napi-rs lays out a platform's binary: a package of its own, whose main is the addon.
+  writeNatives(tmp, ['native/addon.node', 'node_modules/@swc/core-linux-x64-gnu/swc.linux-x64-gnu.node'])
+  writeFileSync(join(tmp, 'node_modules', '@swc', 'core-linux-x64-gnu', 'package.json'), JSON.stringify({ name: '@swc/core-linux-x64-gnu', version: '1.0.0', main: 'swc.linux-x64-gnu.node' }))
+  const entry = join(tmp, 'index.cjs')
+  writeFileSync(entry, "exports.own = require('./native/addon.node')\nexports.swc = require('@swc/core-linux-x64-gnu')\n")
+  const names = ['native/addon.node', 'node_modules/@swc/core-linux-x64-gnu/swc.linux-x64-gnu.node']
+  const edges = { './native/addon.node': names[0], '@swc/core-linux-x64-gnu': names[1] }
+
+  const result = scan([entry])
+  t.assert.deepStrictEqual(result.unresolved, [])
+  t.assert.deepStrictEqual(nativesOf(t, result, tmp, 'index.cjs'), { files: names, edges })
+  t.assert.deepStrictEqual(result.toRelative(tmp).files.get('index.cjs').edges.map(({ kind, spec, native }) => ({ kind, spec, native })),
+    Object.keys(edges).map((spec) => ({ kind: 'require', spec, native: true })))
+
+  // An import of one is no addon Node loads, nor is a browser or React Native target's: carried by `resources` alone.
+  const resolve = (file, spec) => ({ url: pathToFileURL(diskHost.resolve(file, spec, ['require'])).toString() })
+  for (const [source, options] of [["import './native/addon.node'\n", {}], ["require('./native/addon.node')\n", { resolve }]]) {
+    writeFileSync(entry, source)
+    const unasked = scan([entry], options).toRelative(tmp)
+    t.assert.deepStrictEqual([...unasked.files.keys()], ['index.cjs'], source)
+    t.assert.deepStrictEqual(Object.fromEntries(flattenImports(unasked.imports).get('index.cjs')), { './native/addon.node': names[0] }, source)
+    const asked = scan([entry], { ...options, resources: new Set(['node']) }).toRelative(tmp)
+    t.assert.deepStrictEqual(asked.files.get('native/addon.node'), { format: null, edges: [], resource: true }, source)
+  }
+}))
+
 test('scan follows a native addon spelled in part through a tree laid out in memory, as on disk', (t) => {
   const vfs = new Vfs()
   vfs.mkdir('/node_modules/dep/native', { recursive: true })
