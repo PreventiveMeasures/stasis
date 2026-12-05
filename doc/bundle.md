@@ -1053,9 +1053,9 @@ vfs API as well. Where stasis can't tell the files, it warns: list them in
   and the `<tag>.sql` files it names (before 1.0), or each `<name>/migration.sql`
   (1.0). The folder is read from the bundled source when it is a string, or is
   built from `join()`/`resolve()`, `__dirname`, `import.meta.dirname`,
-  `process.cwd()`, `fileURLToPath(new URL(..., import.meta.url))` or a `const`
-  of these. A relative path is taken from the directory of the package that
-  sets it.
+  `process.cwd()`, `fileURLToPath(new URL(..., import.meta.url))`, that URL's
+  `.pathname`, or a `const` of these. A relative path is taken from the
+  directory of the package that sets it.
 
 ## Other languages
 

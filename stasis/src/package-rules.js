@@ -21,6 +21,11 @@ const calleeName = ({ callee }) => (callee.type === 'Identifier' ? callee.name :
 function staticPath(node, file, cwd, consts, depth = 0) {
   if (!node || depth > MAX_DEPTH) return null
   const at = (child) => staticPath(child, file, cwd, consts, depth)
+  const urlOf = (url) => {
+    const spelled = url?.type === 'NewExpression' && isImportMeta(url.arguments[1], 'url') ? at(url.arguments[0]) : null
+    const parsed = spelled === null ? null : URL.parse(spelled, pathToFileURL(file))
+    return parsed?.protocol === 'file:' ? parsed : null
+  }
   if (WRAPPERS.has(node.type)) return at(node.expression)
   switch (node.type) {
     case 'Literal':
@@ -36,15 +41,15 @@ function staticPath(node, file, cwd, consts, depth = 0) {
     case 'Identifier':
       return node.name === '__dirname' ? dirname(file) : staticPath(consts.get(node.name), file, cwd, consts, depth + 1)
     case 'MemberExpression':
-      return isImportMeta(node, 'dirname') ? dirname(file) : null
+      if (isImportMeta(node, 'dirname')) return dirname(file)
+      // Left percent-encoded, as migrate() passes it to fs.
+      return !node.computed && node.property.name === 'pathname' ? urlOf(node.object)?.pathname ?? null : null
     case 'CallExpression': {
       const name = calleeName(node)
       if (name === 'cwd') return node.callee.object?.name === 'process' ? cwd : null
       if (name === 'fileURLToPath') {
-        const [url] = node.arguments
-        const spelled = url?.type === 'NewExpression' && isImportMeta(url.arguments[1], 'url') ? at(url.arguments[0]) : null
-        const parsed = spelled === null ? null : URL.parse(spelled, pathToFileURL(file))
-        return parsed?.protocol === 'file:' ? fileURLToPath(parsed) : null
+        const url = urlOf(node.arguments[0])
+        return url === null ? null : fileURLToPath(url)
       }
       if (name !== 'join' && name !== 'resolve') return null
       const parts = node.arguments.map(at)
