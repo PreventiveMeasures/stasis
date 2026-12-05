@@ -7224,7 +7224,8 @@ test('buildBundle with packageJSON includes the nearest package.json of each bun
 
 test('buildBundle with packageJSON includes the package.json of a directory a request resolves through, and no other', withTmp(async (t, tmp) => {
   // A package mapping no `exports` (react-remove-scroll-bar) serves `dep/constants` by `constants/package.json`, which
-  // is above no file it picks: a resolution of the bundle's files reads it again. Not one a file beside it wins over.
+  // is above no file it picks: a resolution of the bundle's files reads it again. Not one a file beside it wins over,
+  // Metro's `beside.ios.js` too.
   const manifest = (fields) => JSON.stringify(fields)
   writeTree(tmp, {
     'package.json': manifest({ name: 'app', version: '0.0.0' }),
@@ -7236,6 +7237,7 @@ test('buildBundle with packageJSON includes the package.json of a directory a re
     'node_modules/dep/dist/es5/constants.js': '',
     'node_modules/dep/dist/es2015/constants.js': '',
     'node_modules/dep/beside.js': '',
+    'node_modules/dep/beside.ios.js': '',
     'node_modules/dep/beside/package.json': manifest({ main: '../dist/es5/beside.js' }),
     'node_modules/dep/dist/es5/beside.js': '',
     'node_modules/dep/component/package.json': manifest({ main: '../dist/es5/component.js' }),

@@ -333,12 +333,13 @@ export class Scan {
       dir = join(located.pkgDir, located.subpath)
       own = join(located.pkgDir, 'package.json')
     }
-    // A file beside the directory comes first (`./lib` as `./lib.js`).
-    const asFile = `${dir}${extname(childPath)}`
-    if (childPath === dir || childPath === asFile) return null
+    // A file beside the directory comes first (`./lib` as `./lib.js`, Metro's `./lib.ios.js`).
+    const beside = (path) => dirname(childPath) === dirname(path) && basename(childPath).startsWith(`${basename(path)}.`)
+    if (childPath === dir || beside(dir)) return null
+    // One that doesn't parse picked nothing.
     const manifest = join(dir, 'package.json')
-    if (!isFile(manifest, this.host) || (own !== undefined && readJson(own, this.host)?.exports !== undefined)) return null
-    return isFile(asFile, this.host) && realpathOr(asFile, this.host) === childPath ? null : pathToFileURL(realpathOr(manifest, this.host)).toString()
+    if (readJson(manifest, this.host) === null || (own !== undefined && readJson(own, this.host)?.exports !== undefined)) return null
+    return beside(realpathOr(dir, this.host)) ? null : pathToFileURL(realpathOr(manifest, this.host)).toString()
   }
 
   // The file of node-gyp-build that requires the addon, by its absolute path: its node-gyp-build.js from 4.6.0, its
