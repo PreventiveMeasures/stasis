@@ -115,19 +115,24 @@ const unwrapped = (node) => {
 const isNamed = (node, name) => node?.type === 'Identifier' && node.name === name
 const propertyNamed = (node, name) => node.type === 'MemberExpression' && !node.computed && isNamed(node.property, name)
 
-// `createRequire(…)` or `<ns>.createRequire(…)`, `(0, <ns>.createRequire)(…)` as a bundler's output calls it.
-function callsCreateRequire(node) {
+const isImportMeta = (node, name) => {
   node = unwrapped(node)
-  if (node?.type !== 'CallExpression') return false
+  return node?.type === 'MemberExpression' && propertyNamed(node, name) && node.object.type === 'MetaProperty' &&
+    isNamed(node.object.meta, 'import') && isNamed(node.object.property, 'meta')
+}
+const isImportMetaUrl = (node) => isImportMeta(node, 'url')
+
+// Of `createRequire(…)`, `<ns>.createRequire(…)` or `(0, <ns>.createRequire)(…)` as a bundler's output calls it:
+// 'own' given the module itself (`import.meta.url`, `import.meta.filename`, `__filename`), which a scan resolves
+// from; 'foreign' given any other base, which it can't; else null.
+function createdRequire(node) {
+  node = unwrapped(node)
+  if (node?.type !== 'CallExpression') return null
   let callee = unwrapped(node.callee)
   if (callee.type === 'SequenceExpression') callee = unwrapped(callee.expressions.at(-1))
-  return isNamed(callee, 'createRequire') || propertyNamed(callee, 'createRequire')
-}
-
-const isImportMetaUrl = (node) => {
-  node = unwrapped(node)
-  return node?.type === 'MemberExpression' && propertyNamed(node, 'url') && node.object.type === 'MetaProperty' &&
-    isNamed(node.object.meta, 'import') && isNamed(node.object.property, 'meta')
+  if (!isNamed(callee, 'createRequire') && !propertyNamed(callee, 'createRequire')) return null
+  const [base] = node.arguments
+  return isImportMetaUrl(base) || isImportMeta(base, 'filename') || isNamed(unwrapped(base), '__filename') ? 'own' : 'foreign'
 }
 
 // A file beside the module or below its parent directories, never a directory, the root, another host or a scheme's.
@@ -149,14 +154,15 @@ function patternNames(node, names = []) {
   return names
 }
 
-// The calls through a name a createRequire() call binds (`const r = createRequire(import.meta.url)`, or minified,
-// `let e=F.createRequire(import.meta.url)`): `r('x')` a require()'s, `r.resolve('x')` a require.resolve()'s. By the
+// The calls through a name a createRequire() call of the module's own binds (`const r = createRequire(import.meta.url)`,
+// or minified, `let e=F.createRequire(import.meta.url)`): `r('x')` a require()'s, `r.resolve('x')` a
+// require.resolve()'s; null for a `require.resolve('x')` through one of another base, which resolves elsewhere. By the
 // function declaring the name, its blocks one scope: one declaring it otherwise too binds nothing taken for it.
 function createdRequireCalls(program) {
   const scopes = new Map()
-  const declare = (scope, name, created) => {
+  const declare = (scope, name, bound) => {
     const names = upsert(scopes, scope, () => new Map())
-    names.set(name, (names.get(name) ?? true) && created)
+    names.set(name, names.has(name) && names.get(name) !== bound ? 'other' : bound)
   }
   const declarations = (node, scope) => {
     if (Array.isArray(node)) {
@@ -165,30 +171,30 @@ function createdRequireCalls(program) {
     }
     if (!node || typeof node !== 'object' || typeof node.type !== 'string' || node.declare === true) return
     if (FUNCTION_TYPES.has(node.type)) {
-      if (node.type === 'FunctionDeclaration' && node.id) declare(scope, node.id.name, false)
+      if (node.type === 'FunctionDeclaration' && node.id) declare(scope, node.id.name, 'other')
       // A function expression's own name is bound within it.
-      if (node.type !== 'FunctionDeclaration' && node.id) declare(node, node.id.name, false)
-      for (const param of node.params) for (const name of patternNames(param)) declare(node, name, false)
+      if (node.type !== 'FunctionDeclaration' && node.id) declare(node, node.id.name, 'other')
+      for (const param of node.params) for (const name of patternNames(param)) declare(node, name, 'other')
       declarations(node.params, node)
       declarations(node.body, node)
       return
     }
     if (node.type === 'VariableDeclarator') {
-      const created = node.id.type === 'Identifier' && callsCreateRequire(node.init)
-      for (const name of patternNames(node.id)) declare(scope, name, created)
-    } else if (node.type === 'ClassDeclaration' && node.id) declare(scope, node.id.name, false)
-    else if (node.type === 'CatchClause') for (const name of patternNames(node.param)) declare(scope, name, false)
-    else if (node.type === 'ImportSpecifier' || node.type === 'ImportDefaultSpecifier' || node.type === 'ImportNamespaceSpecifier') declare(scope, node.local.name, false)
+      const created = node.id.type === 'Identifier' ? createdRequire(node.init) : null
+      for (const name of patternNames(node.id)) declare(scope, name, created ?? 'other')
+    } else if (node.type === 'ClassDeclaration' && node.id) declare(scope, node.id.name, 'other')
+    else if (node.type === 'CatchClause') for (const name of patternNames(node.param)) declare(scope, name, 'other')
+    else if (node.type === 'ImportSpecifier' || node.type === 'ImportDefaultSpecifier' || node.type === 'ImportNamespaceSpecifier') declare(scope, node.local.name, 'other')
     for (const key of Object.keys(node)) if (!SCOPE_SKIP_KEYS.has(key)) declarations(node[key], scope)
   }
   declarations(program, program)
   const calls = new Map()
-  const created = (name, chain) => {
+  const boundTo = (name, chain) => {
     for (let i = chain.length - 1; i >= 0; i--) {
       const bound = scopes.get(chain[i])?.get(name)
       if (bound !== undefined) return bound
     }
-    return false
+    return undefined
   }
   const visit = (node, chain) => {
     if (Array.isArray(node)) {
@@ -201,7 +207,9 @@ function createdRequireCalls(program) {
       const callee = unwrapped(node.callee)
       const resolves = propertyNamed(callee, 'resolve')
       const through = unwrapped(resolves ? callee.object : callee)
-      if (callsCreateRequire(through) || (through.type === 'Identifier' && created(through.name, chain))) calls.set(node, resolves ? RESOLVE_KIND : 'require')
+      const bound = through.type === 'Identifier' ? boundTo(through.name, chain) : createdRequire(through)
+      if (bound === 'own') calls.set(node, resolves ? RESOLVE_KIND : 'require')
+      else if (bound === 'foreign' && resolves && isNamed(through, 'require')) calls.set(node, null)
     }
     for (const key of Object.keys(node)) if (!SCOPE_SKIP_KEYS.has(key)) visit(node[key], chain)
   }
@@ -255,7 +263,7 @@ function collectSpecifiers(program, defines = new Map(), typesOnly = () => false
       else {
         // A literal alone: what else they name is no edge. A require.resolve() given `paths` looks elsewhere.
         const resolves = propertyNamed(unwrapped(callee), 'resolve') && isNamed(unwrapped(unwrapped(callee).object), 'require')
-        const kind = resolves ? RESOLVE_KIND : created.get(node)
+        const kind = resolves ? (created.get(node) === null ? undefined : RESOLVE_KIND) : created.get(node)
         const spec = literalSpec(args[0])
         if (kind !== undefined && spec !== null && (kind === 'require' || args.length === 1)) specs.push({ kind, spec, ...(!resolves && { created: true }) })
       }

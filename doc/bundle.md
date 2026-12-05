@@ -542,13 +542,16 @@ literal's are followed:
   `require.resolve('@tailwindcss/node/esm-cache-loader')`, which it registers as
   a loader. A miss is a warning, as `require.resolve()` throws where it's
   called. One given `paths` looks elsewhere and is not followed.
-- A require that `createRequire()` makes resolves as a `require()`, and its
-  `.resolve()` as `require.resolve()`, called directly
+- A require that `createRequire()` makes of the module itself
+  (`import.meta.url`, `import.meta.filename` or `__filename`) resolves as a
+  `require()`, and its `.resolve()` as `require.resolve()`, called directly
   (`createRequire(import.meta.url).resolve('x')`) or through the name it's
   assigned to (`let e = F.createRequire(import.meta.url); e.resolve('x')`). The
   name is taken by the function declaring it: one it also binds otherwise
   there (a parameter, another `let`) names no require, nor does a parameter of
-  that name in a function within.
+  that name in a function within. One of another base resolves from there, so
+  none of its calls is followed, nor `require.resolve()` where `require` is
+  one.
 - `new URL('./x.wasm', import.meta.url)` bundles the file the URL names, its
   query and fragment aside: JS, TS, JSON or CSS scanned as a module is (a
   worker's `new URL('./worker.js', import.meta.url)`), anything else as a

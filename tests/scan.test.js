@@ -2188,6 +2188,23 @@ test('scan follows require.resolve() of a literal as a require()\'s resolution, 
   t.assert.deepStrictEqual(Object.fromEntries(result.toRelative(tmp).imports.get('require, node, node-addons, module-sync').get('node_modules/tw/index.mjs')), {
     'tw/loader': 'node_modules/tw/loader.mjs', './dep.cjs': 'node_modules/tw/dep.cjs', './other.cjs': 'node_modules/tw/other.cjs',
   })
+  // Of a createRequire() given another base, which resolves from there, none: not its require()s, nor its resolve()s.
+  writeTree(tmp, {
+    'sub/entry.cjs': 'module.exports = 1\n',
+    'sub/dep.cjs': 'module.exports = 1\n',
+    'dep.cjs': 'module.exports = 1\n',
+    'own.mjs': "import { createRequire } from 'node:module'\nconst r = createRequire(import.meta.filename)\nr.resolve('./dep.cjs')\n",
+    'cjs.cjs': "const { createRequire } = require('node:module')\ncreateRequire(__filename)('./dep.cjs')\n",
+    'foreign.mjs': [
+      "import { createRequire } from 'node:module'", "const r = createRequire(new URL('./sub/entry.cjs', import.meta.url))", "r('./dep.cjs')", 'r.resolve(\'./dep.cjs\')',
+      "createRequire(base).resolve('./dep.cjs')", "const require = createRequire(base)", "require.resolve('./dep.cjs')",
+    ].join('\n'),
+  })
+  const specsOf = (file) => scan([join(tmp, file)]).toRelative(tmp).files.get(file).edges.filter((e) => e.child).map(({ kind, child }) => `${kind} ${child}`)
+  t.assert.deepStrictEqual(specsOf('own.mjs'), ['require-resolve dep.cjs'])
+  t.assert.deepStrictEqual(specsOf('cjs.cjs'), ['require dep.cjs'])
+  // The URL of the base names a file, as any is.
+  t.assert.deepStrictEqual(specsOf('foreign.mjs'), ['url sub/entry.cjs'])
   // None where `references` is off, as Metro takes none.
   t.assert.deepStrictEqual(scan([join(tmp, 'b.mjs')], { references: false }).toRelative(tmp).files.get('node_modules/tw/index.mjs').edges.map(({ spec }) => spec), ['node:module'])
   // A miss falls through, as require.resolve() throws where it's called.
