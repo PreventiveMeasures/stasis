@@ -666,7 +666,12 @@ export class Scan {
       if (resolved.builtin) edges.push({ ...s, builtin: true })
       else if (resolved.empty) edges.push({ ...s, empty: true })
       else if (resolved.excluded !== undefined) addMiss(s, resolved.excluded)
-      else if (resolved.url !== undefined) addChild(s, conditions, resolved.url, resolved.path)
+      // A require() Node resolves to an addon loads it, a package's whose main is one (napi-rs's `@swc/core-linux-x64-gnu`)
+      // as its own path; ESM imports none. Not under a custom resolver, as addNatives.
+      else if (resolved.url !== undefined) {
+        const native = s.kind === 'require' && !this.customResolve && extname(resolved.path) === NATIVE_EXT
+        addChild(native ? { ...s, native } : s, conditions, resolved.url, resolved.path)
+      }
       else addUnresolved(s, spec, resolved, conditions)
     }
     return { ...scanned, file: parseError ? { format, edges, parseError } : { format, edges } }

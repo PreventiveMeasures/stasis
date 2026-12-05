@@ -280,7 +280,7 @@ test('next: true tells what a deployment runs (bundle) from what only the build 
   t.assert.equal(ts('postcss.config.mjs'), 'bundle:next:build')
 }))
 
-// An app's `next/og` reaches sharp's native addon, which no resource of the app's carries.
+// An app's `next/og` reaches sharp's native addon, by a require() that a build carries with or without --next.
 test('next: true carries what the app reaches of the packages it carries whole, a native addon too', withTmp(async (t, tmp) => {
   writeTree(tmp, {
     ...app,
@@ -289,11 +289,12 @@ test('next: true carries what the app reaches of the packages it carries whole, 
     'node_modules/sharp/lib/index.js': "try { require('@img/sharp-win32-x64/sharp.node') } catch {}\nmodule.exports = require('@img/sharp-linux-x64/lib/index.cjs')\n",
     'node_modules/@img/sharp-linux-x64/lib/index.cjs': "module.exports = require('./sharp-linux-x64.node')\n",
   })
-  await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true }), /\.\/sharp-linux-x64\.node from .* which a source bundle can't carry/u)
+  const addon = 'node_modules/@img/sharp-linux-x64/lib/sharp-linux-x64.node'
+  t.assert.equal(reasonsOf(await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true }))(addon), 'bundle')
   const warnings = []
   t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')))
   const reason = reasonsOf(await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true }))
-  t.assert.equal(reason('node_modules/@img/sharp-linux-x64/lib/sharp-linux-x64.node'), 'bundle')
+  t.assert.equal(reason(addon), 'bundle')
   // What it misses there is as quiet as the toolchain's misses are.
   t.assert.deepStrictEqual(warnings, [])
 }))

@@ -539,6 +539,14 @@ but not bundled (where Metro and webpack would fail the build).
 
 ### Native addons
 
+A `require()` that resolves, as Node resolves it, to a native addon (a `.node`
+file) bundles the addon as a [resource](#resources-and-manifests) needing no
+`--resources` entry: one named whole (`require('./addon.node')`), and the
+`main` of a package, as napi-rs lays out each platform's binary
+(`require('@swc/core-linux-x64-gnu')`, whose `main` is
+`swc.linux-x64-gnu.node`). The other platforms' packages aren't installed, so
+their `require()`s stay a warning.
+
 A `require()` whose argument isn't a string literal is a warning and falls
 through at load, unless it names a native addon by a partly spelled path:
 
@@ -587,11 +595,12 @@ it also reads. Each edge is node-gyp-build's, keyed from the file making the
   install script, so has none.
 - Under `--mainFields` and `--metro`, as above.
 
-A `.node` file named by a string literal needs `node` in
-[`--resources`](#resources-and-manifests), unless a partly spelled path or a
-node-gyp-build call also names it. Under `stasis run --bundle=load`, Node loads
-an addon from disk, so it must be there, checked before it runs against the
-bundle's bytes or the lockfile's hash (see [run](run.md#native-addons)).
+An `import` of a `.node` file, which Node's ESM loader doesn't load, needs
+`node` in [`--resources`](#resources-and-manifests), as does any `.node` file
+under `--mainFields` and `--metro`, except in the configs and toolchain a
+`--metro` bundle traces as Node code. Under `stasis run --bundle=load`, Node
+loads an addon from disk, so it must be there, checked before it runs against
+the bundle's bytes or the lockfile's hash (see [run](run.md#native-addons)).
 [`stasis extract`](extract.md) writes addons out with the rest.
 
 ### Metro (`--metro`)
