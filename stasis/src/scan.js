@@ -25,7 +25,6 @@ const JSX_EXTS = new Set(['.js', '.cjs', '.mjs'])
 
 const TS_EXTS = new Set(['.ts', '.cts', '.mts', '.tsx'])
 
-const SUFFIXED_KINDS = new Set(['import', 'export-from'])
 // Node instantiates `./dep.mjs?a` apart from `./dep.mjs`, which --bundle=load would serve as one instance.
 const SUFFIXED_MODULE = 'a query or fragment on a JS or JSON module, which Node loads as a module of its own'
 
@@ -192,9 +191,8 @@ export class Scan {
   entries = new Set()
 
   // `resolve` answers builtins too. `babel`: Babel (Metro) erases an import listing types alone, unless keepsTypeImports.
-  // `suffixes`: a static import that misses resolves again without its query or fragment (withoutSuffix), unless onto a
-  // module Node would load apart (SUFFIXED_MODULE); Metro never does. Not a require() or import(), whose miss only warns:
-  // a runtime's own (Prisma's edge `./x.wasm?module`) stays one.
+  // `suffixes`: an import that misses, by require() and import() too, resolves again without its query or fragment
+  // (withoutSuffix), unless onto a module Node would load apart (SUFFIXED_MODULE); Metro never does.
   constructor({ conditions = [], resolve = null, jsx = false, flow = false, typescript = false, typescriptPaths = null, typescriptResolve = null, resources = new Set(), define, babel = false, keepsTypeImports = null, suffixes = true, host = diskHost, memo = null, missTargets = false, excludes = null } = {}) {
     this.extraConditions = [...conditions]
     this.customResolve = resolve
@@ -374,7 +372,7 @@ export class Scan {
   // False for a path landing nowhere either way, or on a JS output beside its TS source (an in-place tsc build).
   #importTell(file, format, { kind, spec: given }) {
     const conditions = this.customResolve ? new Set(resolveConditions(format, this.extraConditions)) : this.#nodeConditions(kind)
-    const { spec, resolved } = this.#resolveEdge(file, kind, given, conditions)
+    const { spec, resolved } = this.#resolveEdge(file, given, conditions)
     if (resolved.builtin || resolved.empty || resolved.excluded !== undefined) return null
     const isPath = isPathRequest(spec)
     if (resolved.path !== undefined) {
@@ -406,10 +404,10 @@ export class Scan {
     }
   }
 
-  // `spec` is the one resolved: the given one, or where a static import's misses, the given one without its suffix.
-  #resolveEdge(file, kind, given, conditions) {
+  // `spec` is the one resolved: the given one, or where that misses, the given one without its suffix.
+  #resolveEdge(file, given, conditions) {
     const resolved = this.#resolveSpec(file, given, conditions)
-    const bare = resolved.reason !== undefined && this.suffixes && SUFFIXED_KINDS.has(kind) ? withoutSuffix(given) : null
+    const bare = resolved.reason !== undefined && this.suffixes ? withoutSuffix(given) : null
     if (bare === null) return { spec: given, resolved }
     const retried = this.#resolveSpec(file, bare, conditions)
     // `fs?raw` is no file, so no builtin either.
@@ -663,7 +661,7 @@ export class Scan {
       // resolves under require conditions. A custom resolver keeps the format's: bundlers don't split per edge.
       const conditions = formatConditions ?? this.#nodeConditions(s.kind)
       // Keyed by the specifier as written (`./logo.svg?react`) whichever resolved.
-      const { spec, resolved } = this.#resolveEdge(file, s.kind, s.spec, conditions)
+      const { spec, resolved } = this.#resolveEdge(file, s.spec, conditions)
       // An `empty` edge is recorded but neither queued nor counted as unresolved.
       if (resolved.builtin) edges.push({ ...s, builtin: true })
       else if (resolved.empty) edges.push({ ...s, empty: true })

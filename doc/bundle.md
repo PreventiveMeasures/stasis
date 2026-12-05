@@ -452,18 +452,18 @@ through that package's `exports` alone, before any `node_modules`, as Node,
 esbuild, webpack 5 and Metro resolve it. The package is the nearest
 `package.json` above the file.
 
-A static `import` or `export … from` that misses resolves again without its
-query or fragment, as Vite, esbuild and webpack resolve it: `./logo.svg?react`
-(svgr), `./logo.svg?url`, `./style.css?inline` and `./icons.svg#check` reach
-the file before the `?` or `#`, recorded under the specifier as written, and a
-`.svg` or other asset is then held to
-[`--resources`](#resources-and-manifests) as an import of it is.
+An import that misses (`import`, `export … from`, `import()` or `require()`)
+resolves again without its query or fragment, as Vite, esbuild and webpack
+resolve it: `./logo.svg?react` (svgr), `import('./logo.svg?svgr')`,
+`./logo.svg?url`, `./style.css?inline` and `./icons.svg#check` reach the file
+before the `?` or `#`, recorded under the specifier as written. A `.svg` or
+other asset is then held to [`--resources`](#resources-and-manifests) as an
+import of it is, behind an `import()` too: Prisma's edge client's
+`import('./query_compiler_fast_bg.wasm?module')` needs `wasm`.
 
 - Not onto a JS, TS or JSON file (`./worker.js?worker`, `./dep.mjs?v=1`):
   Node loads each such URL as a module of its own, which the bundle's one file
-  can't stand for, so the build fails as for any miss.
-- Behind a `require()` or `import()` such a miss stays a warning, as any is
-  there (Prisma's edge client imports its `.wasm?module` so).
+  can't stand for, so it is a miss like any other.
 - Not under `--metro`, as Metro never drops one.
 
 An import that doesn't resolve, or resolves outside the project root, fails

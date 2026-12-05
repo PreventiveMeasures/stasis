@@ -457,6 +457,12 @@ of Prisma's schema engine refuses the schema being read.
 [`stasis validate`](validate.md#generated-prisma-clients) checks the clients a
 bundle carries against what its schemas generate at the commit.
 
+An edge runtime's client (`runtime = "workerd"`, `"vercel-edge"`, ...) imports
+its query compiler as `./query_compiler_fast_bg.wasm?module`, which a bundle
+carries only with `wasm` among its
+[resources](bundle.md#resources-and-manifests) (`"resources": ["wasm"]` in
+`stasis.config.json`); without it, the build fails.
+
 Which projects, and what is reported:
 
 - **By default**, the projects the entries are in, and the workspace packages
