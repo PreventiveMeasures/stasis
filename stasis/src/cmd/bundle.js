@@ -12,7 +12,7 @@ import { getParser, impliesTypescript, isResolvableExt, literalSpec, scan, scanC
 import { METRO_RELEASE_DEFINE, parseDefine } from '../define.js'
 import { METRO_ASSET_EXTS, METRO_ASSET_RESOLUTIONS, METRO_SOURCE_EXTS, createFieldResolver, resolveConditions } from '../resolve-fields.js'
 import { discoverTsconfig, isDir, isFile, loadTsconfigPaths, packageTsconfigPaths, tsconfigOutputsOf } from '../resolve-typescript.js'
-import { ASSET_REGISTRY, createMetroResolver } from '../metro-resolver.js'
+import { ASSET_REGISTRIES, createMetroResolver } from '../metro-resolver.js'
 import { isNextConfig, withNextEntries } from '../next-entries.js'
 import { traceNextToolchain } from '../next-toolchain.js'
 import { CSS_KINDS } from '../css.js'
@@ -982,11 +982,13 @@ const keptAcross = (label, host, memo) => untouchedMemo(host.touches, memo ? { a
 const probing = (host, fn) => (host.probing === undefined ? fn() : host.probing(fn))
 
 function metroInsertedFiles(files, { assets, baseDir, babelled, dynamicImports, jsx, resolver, platformResolver, conditions: conds, host, kept }) {
-  // Once a directory: it resolves alike from every file of one.
-  const resolvedFrom = (list, spec, by = resolver) => {
+  // Once a directory: it resolves alike from every file of one. Of several specifiers, the first that resolves.
+  const resolvedFrom = (list, specs, by = resolver) => {
     const found = new Set()
     for (const from of new Map(list.map((file) => [dirname(file), file])).values()) {
-      const url = kept(`${by === resolver ? '' : 'platform\0'}${dirname(from)}\0${spec}`, () => by(from, spec, conds)?.url)
+      const url = [specs].flat().values()
+        .map((spec) => kept(`${by === resolver ? '' : 'platform\0'}${dirname(from)}\0${spec}`, () => by(from, spec, conds)?.url))
+        .find((resolved) => resolved !== undefined)
       if (url !== undefined) found.add(fileURLToPath(url))
     }
     return found
@@ -1008,8 +1010,8 @@ function metroInsertedFiles(files, { assets, baseDir, babelled, dynamicImports, 
     if (file !== undefined) inserted.add(file)
   }
   for (const runtime of resolvedFrom(jsx ? files : files.filter((file) => JSX_FILE_EXTS.has(extname(file))), 'react/jsx-runtime')) inserted.add(runtime)
-  // Metro's module of an asset requires it past Babel, so with no alias of its.
-  for (const registry of resolvedFrom(assets, ASSET_REGISTRY, platformResolver)) inserted.add(registry)
+  // Metro's module of an asset requires it past Babel, so with no alias of its: react-native 0.87's where it resolves.
+  for (const registry of resolvedFrom(assets, ASSET_REGISTRIES, platformResolver)) inserted.add(registry)
   return inserted
 }
 

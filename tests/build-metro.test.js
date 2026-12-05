@@ -1,7 +1,8 @@
 // `stasis build --metro=PLATFORM`: a --metro bundle built for one platform as Metro builds it -- each
 // per-platform edge's target for PLATFORM, and each asset as the module Metro builds of it
-// (`module.exports = require('react-native/Libraries/Image/AssetRegistry').registerAsset({...})`),
-// its files copied out with --assets-dest as `react-native bundle --assets-dest` copies them.
+// (`module.exports = require('react-native/asset-registry').registerAsset({...})`, before react-native 0.87
+// `react-native/Libraries/Image/AssetRegistry`), its files copied out with --assets-dest as
+// `react-native bundle --assets-dest` copies them.
 import { after, before, describe, test } from 'node:test'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -12,7 +13,7 @@ import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { stripVTControlCharacters } from 'node:util'
 
-import { ASSET_REGISTRY, assetRegistryResolver } from '../stasis/src/metro-resolver.js'
+import { assetRegistryResolver } from '../stasis/src/metro-resolver.js'
 import { withTmp } from './tmp.helper.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -71,28 +72,46 @@ const md5 = (...contents) => {
 
 test('assetRegistryResolver resolves the registry from the asset, among the files the artifact carries', (t) => {
   const resolveFrom = (rel, platform, ...carried) => assetRegistryResolver(platform, new Set(carried))(rel)
+  // Up to react-native 0.86, Libraries/Image/AssetRegistry.
+  const legacy = (file) => ({ specifier: 'react-native/Libraries/Image/AssetRegistry', file })
   const hoisted = 'node_modules/react-native/Libraries/Image/AssetRegistry.js'
-  t.assert.equal(resolveFrom('img/logo.png', 'ios', hoisted), hoisted)
+  t.assert.deepStrictEqual(resolveFrom('img/logo.png', 'ios', hoisted), legacy(hoisted))
   // The nearest node_modules up from the asset wins.
   const nested = 'packages/app/node_modules/react-native/Libraries/Image/AssetRegistry.js'
-  t.assert.equal(resolveFrom('packages/app/img/logo.png', 'ios', hoisted, nested), nested)
-  t.assert.equal(resolveFrom('img/logo.png', 'ios', hoisted, nested), hoisted)
+  t.assert.deepStrictEqual(resolveFrom('packages/app/img/logo.png', 'ios', hoisted, nested), legacy(nested))
+  t.assert.deepStrictEqual(resolveFrom('img/logo.png', 'ios', hoisted, nested), legacy(hoisted))
   // The platform's file, then .native, then the plain one.
   const ios = 'node_modules/react-native/Libraries/Image/AssetRegistry.ios.js'
-  t.assert.equal(resolveFrom('img/logo.png', 'ios', hoisted, ios), ios)
-  t.assert.equal(resolveFrom('img/logo.png', 'android', hoisted, ios), hoisted)
+  t.assert.deepStrictEqual(resolveFrom('img/logo.png', 'ios', hoisted, ios), legacy(ios))
+  t.assert.deepStrictEqual(resolveFrom('img/logo.png', 'android', hoisted, ios), legacy(hoisted))
   // pnpm: the only copy, linked in from node_modules/.pnpm.
   const pnpm = 'node_modules/.pnpm/react-native@0.81.0/node_modules/react-native/Libraries/Image/AssetRegistry.js'
-  t.assert.equal(resolveFrom('img/logo.png', 'ios', pnpm), pnpm)
-  t.assert.throws(() => resolveFrom('img/logo.png', 'ios', 'index.js'), new RegExp(`requiring ${ASSET_REGISTRY}, which the artifact doesn't carry`, 'u'))
+  t.assert.deepStrictEqual(resolveFrom('img/logo.png', 'ios', pnpm), legacy(pnpm))
+  const missing = /requiring React Native's asset registry \(react-native\/asset-registry, or react-native\/Libraries\/Image\/AssetRegistry before 0\.87\), which the artifact doesn't carry/u
+  t.assert.throws(() => resolveFrom('img/logo.png', 'ios', 'index.js'), missing)
   const other = 'node_modules/.pnpm/react-native@0.80.0/node_modules/react-native/Libraries/Image/AssetRegistry.js'
-  t.assert.throws(() => resolveFrom('img/logo.png', 'ios', pnpm, other), /several .* none of them nearest/u)
+  t.assert.throws(() => resolveFrom('img/logo.png', 'ios', pnpm, other), /several copies of React Native's asset registry .* none of them nearest/u)
+
+  // From 0.87, react-native/asset-registry, which react-native's `exports` maps to src/asset-registry.js, no
+  // platform's file; 0.87 carries the old one too, which Metro's config no longer requires.
+  const current = (file) => ({ specifier: 'react-native/asset-registry', file })
+  const registry = 'node_modules/react-native/src/asset-registry.js'
+  t.assert.deepStrictEqual(resolveFrom('img/logo.png', 'ios', registry), current(registry))
+  t.assert.deepStrictEqual(resolveFrom('img/logo.png', 'ios', hoisted, ios, registry), current(registry))
+  t.assert.throws(() => resolveFrom('img/logo.png', 'ios', 'node_modules/react-native/src/asset-registry.ios.js'), missing)
+  const nestedRegistry = 'packages/app/node_modules/react-native/src/asset-registry.js'
+  t.assert.deepStrictEqual(resolveFrom('packages/app/img/logo.png', 'ios', hoisted, nestedRegistry), current(nestedRegistry))
+  t.assert.deepStrictEqual(resolveFrom('img/logo.png', 'ios', hoisted, nestedRegistry), legacy(hoisted))
+  const pnpmRegistry = 'node_modules/.pnpm/react-native@0.88.1/node_modules/react-native/src/asset-registry.js'
+  t.assert.deepStrictEqual(resolveFrom('img/logo.png', 'android', pnpmRegistry), current(pnpmRegistry))
 })
 
 // --- stasis build --metro on a `stasis bundle --metro` bundle ---------------------------------
 
 // A React Native app: JSX in .js, a logo at three scales, an icon with an Android variant, a font, a
-// module with .ios/.android files, and React Native's asset registry (0.81's shape) installed.
+// module with .ios/.android files, and React Native's asset registry installed: 0.81's shape, or with
+// `registry: '0.88'` 0.88's, whose `exports` maps react-native/asset-registry to src/asset-registry.js and
+// which has no Libraries/Image/AssetRegistry.
 function rnProject(dir, { registry = true, index, files: extra = {} } = {}) {
   const files = {
     'package.json': JSON.stringify({ name: 'rn-app', version: '0.0.0', private: true }),
@@ -117,10 +136,22 @@ function rnProject(dir, { registry = true, index, files: extra = {} } = {}) {
     'img/icon.android.png': png(9, 9),
     'fonts/Inter.ttf': 'font bytes',
   }
-  if (registry) {
+  if (registry === '0.88') {
+    const exports = { '.': './index.js', './asset-registry': './src/asset-registry.js', './package.json': './package.json' }
+    Object.assign(files, {
+      'node_modules/react-native/package.json': JSON.stringify({ name: 'react-native', version: '0.88.1', exports }),
+      'node_modules/react-native/index.js': 'export {}\n',
+      'node_modules/react-native/src/asset-registry.js': "export * from './private/assets/AssetRegistry'\n",
+      'node_modules/react-native/src/private/assets/AssetRegistry.js': "export { registerAsset, getAssetByID } from '@react-native/assets-registry/registry'\n",
+    })
+  } else if (registry) {
     Object.assign(files, {
       'node_modules/react-native/package.json': JSON.stringify({ name: 'react-native', version: '0.81.0' }),
       'node_modules/react-native/Libraries/Image/AssetRegistry.js': "export { registerAsset, getAssetByID } from '@react-native/assets-registry/registry'\n",
+    })
+  }
+  if (registry) {
+    Object.assign(files, {
       'node_modules/@react-native/assets-registry/package.json': JSON.stringify({ name: '@react-native/assets-registry', version: '0.81.0' }),
       'node_modules/@react-native/assets-registry/registry.js': [
         "'use strict'",
@@ -349,7 +380,38 @@ describe('stasis build --metro (spawned, concurrent)', { concurrency: CONCURRENC
     t.assert.equal(bundled.status, 0, bundled.stderr)
     const r = await runCli(['build', '--format=cjs', '--metro=ios', '--output=out.cjs', 'app.code.br'], { cwd: tmp })
     t.assert.notEqual(r.status, 0)
-    t.assert.match(r.stderr, /requiring react-native\/Libraries\/Image\/AssetRegistry, which the artifact doesn't carry/u)
+    t.assert.match(r.stderr, /requiring React Native's asset registry \(react-native\/asset-registry, or react-native\/Libraries\/Image\/AssetRegistry before 0\.87\), which the artifact doesn't carry/u)
+  }))
+
+  test('--metro builds each asset\'s module on the registry the installed react-native has: 0.88\'s, or before 0.87 the old one', withTmp(async (t, tmp) => {
+    // The app imports no registry itself: the bundle carries it for the asset alone.
+    const index = [
+      "import { getAssetByID } from '@react-native/assets-registry/registry'",
+      "const logo = require('./img/logo.png')",
+      'console.log(JSON.stringify({ logo, asset: getAssetByID(logo) }))',
+      '',
+    ].join('\n')
+    const layouts = [
+      { registry: '0.88', file: 'node_modules/react-native/src/asset-registry.js' },
+      { registry: true, file: 'node_modules/react-native/Libraries/Image/AssetRegistry.js' },
+    ]
+    await Promise.all(layouts.map(async ({ registry, file }) => {
+      const dir = join(tmp, registry === true ? 'legacy' : registry)
+      mkdirSync(dir)
+      const written = rnProject(dir, { registry, index })
+      const bundled = await bundleRn(dir)
+      t.assert.equal(bundled.status, 0, bundled.stderr)
+      const r = await runCli(['build', '--format=cjs', '--metro=android', '--output=out.cjs', 'app.code.br'], { cwd: dir })
+      t.assert.equal(r.status, 0, r.stderr)
+      const out = JSON.parse(runNode(t, join(dir, 'out.cjs')))
+      t.assert.equal(out.logo, 1, file)
+      const hash = md5(written['img/logo.png'], written['img/logo@2x.png'], written['img/logo@3x.png'])
+      t.assert.deepStrictEqual([out.asset.name, out.asset.scales, out.asset.hash], ['logo', [1, 2, 3], hash], file)
+      // The asset's module requires the react-native's own: the one module of it the build holds.
+      const code = readFileSync(join(dir, 'out.cjs'), 'utf8')
+      t.assert.ok(code.includes(`// ${file}\n`), file)
+      t.assert.deepStrictEqual(layouts.filter((other) => other.file !== file && code.includes(other.file)), [], file)
+    }))
   }))
 
   test('--assets-dest refuses to overwrite a file the artifact carries, before writing anything', withTmp(async (t, tmp) => {

@@ -113,7 +113,7 @@ bundle for one of its platforms, as Metro does:
   `require()` returns its registry id:
 
   ```js
-  module.exports = require('react-native/Libraries/Image/AssetRegistry').registerAsset({
+  module.exports = require('react-native/asset-registry').registerAsset({
     __packager_asset: true, httpServerLocation: '/assets/img', width: 20, height: 10,
     scales: [1, 2, 3], hash: '…', name: 'logo', type: 'png' })
   ```
@@ -128,11 +128,15 @@ bundle for one of its platforms, as Metro does:
   `--babel`), and defines `__DEV__` as `false` and `process.env.NODE_ENV` as
   `"production"`; a `--define`, or the entry's `define`, for either name
   overrides that one only (`--define=__DEV__=true`).
-- **The asset registry.** `react-native/Libraries/Image/AssetRegistry`
-  resolves to the bundle's copy in the nearest `node_modules/react-native`
-  above the asset, else its only copy (pnpm's); `stasis bundle --metro`
-  carries one, recording no edge to it. A bundle with none fails the build
-  (bundle from a project with `react-native` installed).
+- **The asset registry.** The module requires the registry React Native's
+  Metro config names for the `react-native` the bundle carries: in the nearest
+  `node_modules/react-native` above the asset, else its only copy (pnpm's).
+  That is `react-native/asset-registry` where the bundle carries its
+  `src/asset-registry.js` (react-native 0.87 on, whose `exports` maps it
+  there), else `react-native/Libraries/Image/AssetRegistry` (before 0.87, and
+  gone in 0.88), resolving to the bundle's copy of it.
+  `stasis bundle --metro` carries one, recording no edge to it. A bundle with
+  none fails the build (bundle from a project with `react-native` installed).
 
 `--assets-dest=DIR` copies each asset's files, with the artifact's bytes, as
 React Native 0.88's `react-native bundle --assets-dest` lays them out for
