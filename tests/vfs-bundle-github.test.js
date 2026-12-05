@@ -961,6 +961,42 @@ test('buildGitHubBundle builds a path to a file as an entry of the nearest proje
   await t.assert.rejects(build({ client: fakeClient(sol), path: 'contracts/src/A.sol' }), /^Error: buildGitHubBundle: only JS bundles are built with pnpm/u)
 })
 
+test('buildGitHubBundle builds a lone entry naming a directory that holds a stasis.config.json as that directory', async (t) => {
+  const files = {
+    'package.json': json({ name: 'root', version: '1.0.0', private: true }),
+    'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+    'pnpm-lock.yaml': lockfile('.', 'packages/p'),
+    'packages/p/package.json': json({ name: 'p', version: '1.0.0' }),
+    'packages/p/stasis.config.json': json({ entries: { 'src/a.js': {} } }),
+    'packages/p/src/a.js': "module.exports = require('./b.js')\n",
+    'packages/p/src/b.js': 'module.exports = 1\n',
+  }
+  const expected = await build({ client: fakeClient(files), path: 'packages/p' })
+  t.assert.deepStrictEqual([...expected.bundle.entries], ['src/a.js'])
+  // As `owner/name/packages/p` names it: `owner/name packages/p`, its package manager given or not, and from a directory.
+  await Promise.all([{ entries: ['packages/p'] }, { entries: ['./packages/p/'], packageManager: undefined }, { directory: 'packages', entries: ['p'] }, { path: 'packages', entries: ['p'] }].map(async (options) => {
+    const built = await build({ client: fakeClient(files), ...options })
+    t.assert.deepStrictEqual([built.directory, built.bundle.serialize(), built.lockfile.serialize()], ['packages/p', expected.bundle.serialize(), expected.lockfile.serialize()], JSON.stringify(options))
+  }))
+  // Without one, an entry still: a Solidity directory, refused for pnpm as before.
+  const { 'packages/p/stasis.config.json': _, ...unconfigured } = files
+  await t.assert.rejects(build({ client: fakeClient(unconfigured), entries: ['packages/p'] }), /^Error: buildGitHubBundle: only JS bundles are built with pnpm$/u)
+  await t.assert.rejects(build({ client: fakeClient(files), entries: ['packages/p', 'packages/p/src/a.js'] }), /^Error: buildGitHubBundle: a directory entry is only supported for Solidity bundles: packages\/p$/u, 'not alone')
+  // A Soldeer project's is its directory too; a directory of .sol files, an entry.
+  const sol = {
+    ...Object.fromEntries(Object.entries(SOLDEER).map(([name, text]) => [`contracts/${name}`, text])),
+    'contracts/stasis.config.json': json({ entries: { 'src/A.sol': {} } }),
+    'contracts/src/A.sol': 'pragma solidity ^0.8.0;\nimport "./B.sol";\n',
+    'contracts/src/B.sol': 'pragma solidity ^0.8.0;\n',
+    'contracts/src/C.sol': 'pragma solidity ^0.8.0;\n',
+  }
+  const project = await build({ client: fakeClient(sol), packageManager: 'soldeer', entries: ['contracts'] })
+  t.assert.equal(project.directory, 'contracts')
+  t.assert.equal(project.bundle.serialize(), (await build({ client: fakeClient(sol), packageManager: 'soldeer', path: 'contracts' })).bundle.serialize())
+  const dir = await build({ client: fakeClient(sol), packageManager: 'soldeer', directory: 'contracts', entries: ['src'] })
+  t.assert.deepStrictEqual([dir.directory, [...dir.bundle.sources.keys()]], ['contracts', ['src/A.sol', 'src/B.sol', 'src/C.sol']])
+})
+
 // Files a pattern matches, beside a dotfile, a symlink, a directory and a file below that it doesn't.
 const patterned = {
   'package.json': json({ name: 'root', version: '1.0.0', private: true }),

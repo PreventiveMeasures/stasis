@@ -137,8 +137,32 @@ async function assertOwnCommit(name, client, github, sha, branch) {
   if (ref === null) throw new Error(`${name}: ${sha} is in the history of no branch or tag of ${repository.name()}: give a commit of its own`)
 }
 
+// A lone entry with no extension, within the directory, which may be a directory holding a stasis.config.json.
+function loneDirectory(entries) {
+  if (!Array.isArray(entries) || entries.length !== 1 || typeof entries[0] !== 'string' || entries[0].includes('*')) return undefined
+  const dir = posix.normalize(entries[0]).replace(/\/+$/u, '')
+  return posix.extname(dir) !== '' || dir === '.' || posixPathEscapes(dir) ? undefined : dir
+}
+
+const refuses = (check) => {
+  try {
+    check()
+    return false
+  } catch {
+    return true
+  }
+}
+
 async function repoTree(name, { github, sha, tag, branch, directory, path, client, packageManager, own = false }, options) {
-  checkAhead(name, packageManager, options)
+  // Refused as an entry (a Solidity directory) only once it is no such directory, unless refused whatever the entries.
+  const lone = loneDirectory(options.entries)
+  let refused
+  try {
+    checkAhead(name, packageManager, options)
+  } catch (error) {
+    if (lone === undefined || refuses(() => checkAhead(name, packageManager, { ...options, entries: undefined }))) throw error
+    refused = error
+  }
   checkRepo(name, { github, sha, tag, branch, directory, path })
   client ??= createClient({ token: null })
   if (own && sha !== undefined) await debugTimed('Held the commit to the repo\'s history', () => assertOwnCommit(name, client, github, sha, branch))
@@ -152,6 +176,14 @@ async function repoTree(name, { github, sha, tag, branch, directory, path, clien
       options = { ...options, entries: [...split.entries, ...(options.entries ?? [])] }
       checkAhead(name, packageManager, options)
     }
+  }
+  // As owner/name/path names it: the directory to bundle, the config's entries its own.
+  const named = lone !== undefined && options.entries.length === 1 ? posix.join(directory ?? '', lone) : undefined
+  if (named !== undefined && isValidRepoField('directory', named) && listsFile((await listingsOf(list, [named]))?.[0] ?? [], CONFIG_FILE)) {
+    directory = named
+    options = { ...options, entries: undefined }
+  } else if (refused !== undefined) {
+    throw refused
   }
   const told = packageManager === undefined ? await listedPackageManager(list, { directory, where }) : { listed: packageManager }
   let found = told.listed
