@@ -396,45 +396,69 @@ package manager's links: an npm or Yarn `node_modules` tree resolves as
 
 #### Deployed and build-only code
 
-The bundle's `reason` map tells what a deployment of the app runs from what
-only `next build` reads. What a deployment runs is attributed to `bundle`, as
-the app's own graph is; the rest `--next` carries, to `bundle:next:build`
-(`stasis audit --reason=bundle:next:build`, or `--reason=build`), as a
-[`--metro`](#metro---metro) build's own dependencies go to `bundle:metro:build`.
-Unlike `--metro`'s `bundle:metro` sources, deployed code runs under Node, so it
-keeps `bundle`. A package with files of both (Next, for one) is both
-consumers' in `stasis audit`, and so is its `package.json`. A deployment runs:
+The bundle's `reason` map tells the code a deployment of the app runs from what
+only `next build` (or `next dev`) runs, for triaging an advisory: a flaw that
+takes malicious input is a deployment's to fix, not the build's. A deployment
+runs what `next start` loads, and what `next build` writes into the app's output
+(`.next`): the server's routes and the browser's chunks are compiled from the
+app's code and from Next's, polyfills and all. What a deployment runs is
+attributed to `bundle`, as the app's own graph is; the rest `--next` carries, to
+`bundle:next:build` (`stasis audit --reason=bundle:next:build`, or
+`--reason=build`), as a [`--metro`](#metro---metro) build's own dependencies go
+to `bundle:metro:build`. Unlike `--metro`'s `bundle:metro` sources, deployed
+code runs under Node too, so it keeps `bundle`. A package with files of both
+(Next, for one) is both consumers' in `stasis audit`, and so is its
+`package.json`. A deployment runs:
 
 - The app's graph: its entries, what they import, and the `package.json` that
   `next start` reads.
-- Next's own code, as far as Node's resolution reaches it, statically, from
-  Next's server (`dist/server/next-server.js` and the `*.runtime.prod.js`
-  runtimes, as a standalone server starts too); what `next start` runs
-  (`bin/next`'s requires, but the commands it runs other than `next start`);
-  what `next build` compiles into each route and the client (the route
-  templates, client entries and polyfills, and the React Next vendors, which it
-  compiles the app's React from); the `*.external.js` modules a compiled route
-  requires; and what the app imports of Next. Next's ESM build counts as its
-  CommonJS one, which Turbopack compiles the client from. It stops where Next's
-  own trace of its server stops (`collect-build-traces.js`: the `.dev.js`
-  runtimes, `compiled/webpack`, `dist/pages`, ...) and at Next's dev server,
-  which `next dev` alone starts. Next's other files (data, styles, licenses, a
-  `package.json`) go with the package they ship in, Next or one it vendors
-  (`compiled/webpack`): deployed where code of it is.
+- Next's own code, but what only its build, its dev server and its tooling run,
+  of what a deployment doesn't reach: its build (`dist/build`, Turbopack's
+  loaders and webpack's), its CLI's other commands, `next export`, its
+  telemetry, its dev server and dev overlay (`dist/server/dev`,
+  `dist/client/dev`, `dist/next-devtools`), its test mode, the `.dev.js`
+  runtimes, React's development builds, and what it vendors for them alone
+  (Babel, its webpack loaders and CSS tooling, `terser`, its font loaders,
+  `@vercel/nft`, `react-refresh`, ...). Turbopack and webpack compile the app's
+  output from the rest of Next by aliases Node's resolution doesn't take: a
+  module's `.browser` variant for the browser, `compiled/process`, `buffer` and
+  the other polyfills for a Node builtin the browser lacks, `next/link`'s
+  app-router build, the React Next vendors for each route's server, the default
+  pages and error pages. A deployment reaches into Next's build from Next's
+  server (`dist/server/next-server.js` and the `*.runtime.prod.js` runtimes, as
+  a standalone server starts too); from what `next start` runs (`bin/next`'s
+  requires, but the commands it runs other than `next start`); from what
+  `next build` compiles into each route and the client from its own build's
+  directory (the route templates, `dist/build/polyfills`, and what its loaders
+  and SWC import into the app's code, such as a server action's
+  `next-flight-loader/server-reference.js`); from the `*.external.js` modules a
+  compiled route requires; and from what the app imports of Next. That reach is
+  Node's resolution, static, stopping where Next's own trace of its server stops
+  (`collect-build-traces.js`: the `.dev.js` runtimes, `compiled/webpack`, ...)
+  and at Next's dev server. Next's ESM build counts as its CommonJS one, which
+  Turbopack compiles the client from. Next's other files (data, styles,
+  licenses, a `package.json`) go with the package they ship in, Next or one it
+  vendors: deployed where code of it is.
+- The runtime the bundler writes into every chunk set: Turbopack's, built into
+  Next's per-platform SWC (`@next/swc-*`), or webpack's (`compiled/webpack` and
+  `compiled/mini-css-extract-plugin`, which writes the loading of CSS chunks).
+  Which bundler builds the app is read from the scripts of the app's
+  `package.json` that run `next build`: Turbopack from Next 16 but with
+  `--webpack`, webpack before it but with `--turbopack`. Where no script runs
+  `next build` (a CI that runs it itself), both are taken as deployed. A
+  `next.config.ts` deploys `@next/swc-*` too: `next start` compiles it with
+  them, reading the `tsconfig.json` (with each config it `extends`) as it does.
 - Every other package that code or the app reaches, whole (a bundler resolves
   it by fields Node's resolution doesn't take), with its per-platform builds;
-  React's development builds (installed or vendored) aside. Next's own
-  per-platform builds (`@next/swc-*`) are only a `next.config.ts`'s, which
-  `next start` compiles with them, reading the `tsconfig.json` (with each config
-  it `extends`) as it does.
+  React's development builds (installed or vendored) aside.
 
-The rest is `bundle:next:build`: the rest of Next (its build, `compiled/webpack`,
-Babel, the dev server, ...), the configs and the plugins they name (PostCSS,
-Tailwind and its `oxide`, `lightningcss`, ...), TypeScript's setup, the root's
-files, and React's development builds. Reachability is static, so it errs
-toward deployed: what a deployed file requires on a path a deployment doesn't
-take counts as deployed (`caniuse-lite`, through the browserslist that Next's
-SWC options read).
+The rest is `bundle:next:build`: the rest of Next, the configs and the plugins
+they name (PostCSS, Tailwind and its `oxide`, `lightningcss`, ...), what
+Turbopack runs PostCSS with, TypeScript's setup, the root's files, and React's
+development builds. Both rules err toward deployed: Next's code is deployed but
+where it's known not to be, and reachability is static, so what a deployed file
+requires on a path a deployment doesn't take counts as deployed (`caniuse-lite`,
+through the browserslist that Next's SWC options read).
 
 ## Resolution
 

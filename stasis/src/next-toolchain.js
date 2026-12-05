@@ -34,8 +34,9 @@ const DECLARATION = /\.d\.[cm]?ts$/u
 // What a deployment of the app runs (doc/bundle.md#deployed-and-build-only-code), by Next's own trace of its server
 // (collect-build-traces.js), relative to Next's directory. Its roots: Next's server, as a standalone one starts too, and
 // the runtimes it loads; what `next start` runs (with what NEXT_BIN requires but the commands it runs); what `next build`
-// compiles into each route and the client (the route templates, client entries and polyfills, and the React Next
-// vendors, which it compiles the app's React from, either channel); and the externals a compiled route requires.
+// compiles into each route and the client from its own build's directory (the route templates, polyfills, the modules
+// its loaders and SWC import into the app's code), the client entries, the default pages and the React Next vendors,
+// which it compiles the app's React from, either channel; and the externals a compiled route requires.
 const NEXT_BIN = 'dist/bin/next'
 const NEXT_COMMANDS = 'dist/cli'
 const DEPLOYED_ROOTS = [
@@ -43,9 +44,11 @@ const DEPLOYED_ROOTS = [
   /^dist\/cli\/next-start\.js$/u,
   /^dist\/compiled\/next-server\/[^/]+\.runtime\.prod\.js$/u,
   /^dist\/server\/route-modules\/(?:app-page|pages)\/(?:module\.compiled|vendored\/contexts\/[^/]+)\.js$/u,
-  /^dist\/build\/templates\/[^/]+\.js$/u,
+  /^dist\/build\/(?:templates|polyfills)\/.+\.js$/u,
+  /^dist\/build\/swc\/helpers\.js$/u,
+  /^dist\/build\/webpack\/loaders\/(?:next-flight-loader\/(?!index\.js$)[^/]+|[^/]+-stub|.+\/runtime\/[^/]+)\.js$/u,
   /^dist\/client\/(?:app-)?next(?:-turbopack)?\.js$/u,
-  /^dist\/build\/polyfills\/polyfill-(?:module|nomodule)\.js$/u,
+  /^dist\/pages\/[^/]+\.js$/u,
   /^dist\/compiled\/(?:react|react-dom|react-server-dom-turbopack|react-server-dom-webpack|scheduler)(?:-experimental)?\/[^/]+\.js$/u,
   /^dist\/(?!esm\/).+\.external\.js$/u,
 ]
@@ -57,10 +60,32 @@ const NOT_DEPLOYED = [
   /^dist\/server\/lib\/route-resolver/u,
   /^dist\/server\/lib\/native-route[^/]*\.js$/u,
   /^dist\/compiled\/@mswjs\/interceptors\/ClientRequest\/(?:LICENSE$|llhttp\/)/u,
-  /^dist\/pages\//u,
   /^dist\/server\/dev\/next-dev-server\.js$/u,
   /^dist\/server\/lib\/router-utils\/setup-dev-bundler\.js$/u,
 ]
+// The packages Next vendors for its build, its dev server and its tooling alone: its bundlers' loaders and plugins,
+// Babel, its CSS tooling and minifiers, its font loaders, tracer and test mode.
+const BUILD_ONLY_VENDORED = [
+  '@modelcontextprotocol/sdk', '@mswjs/interceptors', '@next/font', '@next/react-refresh-utils', '@vercel/blob', '@vercel/nft', '@vercel/routing-utils',
+  'acorn', 'anser', 'babel', 'babel-packages', 'cssnano-simple', 'data-uri-to-buffer', 'devalue', 'glob', 'http-proxy-agent', 'https-proxy-agent',
+  'icss-utils', 'ignore-loader', 'json5', 'loader-runner', 'loader-utils2', 'loader-utils3', 'lodash.curry', 'lru-cache', 'neo-async', 'postcss-[^/]+',
+  'react-refresh', 'sass-loader', 'schema-utils2', 'schema-utils3', 'serve-handler', 'shell-quote', 'source-map08', 'terser', 'unistore',
+  'webpack-sources1', 'webpack-sources3',
+]
+// What only the build, `next dev` or Next's tooling runs of Next (relative to its directory, its ESM build's as its
+// CommonJS one's), of what DEPLOYED_ROOTS don't reach. The rest of Next is a deployment's: Turbopack and webpack compile
+// the app's output from it by aliases Node's resolution doesn't take (a `.browser` variant, a polyfill of a builtin).
+const BUILD_ONLY = [
+  /^(?:babel|jest)\.js$/u,
+  /^(?:dist\/)?experimental\/test(?:ing|mode)\//u,
+  /^dist\/(?:build|cli|export|telemetry|bundle-analyzer|diagnostics|next-devtools)\//u,
+  /^dist\/(?:server|client)\/dev\//u,
+  /^dist\/server\/lib\/(?:route-resolver|native-route[^/]*\.js$|router-utils\/setup-dev-bundler\.js$)/u,
+  /^dist\/compiled\/next-server\/[^/]+\.dev\.js$/u,
+  new RegExp(`^dist/compiled/(?:${BUILD_ONLY_VENDORED.map((name) => name.replaceAll('.', String.raw`\.`)).join('|')})/`, 'u'),
+]
+// What webpack writes into the app's output, from its own runtime and mini-css-extract-plugin's: build-only to a Turbopack build.
+const WEBPACK_RUNTIME = /^dist\/compiled\/(?:webpack|mini-css-extract-plugin)\//u
 const ESM_BUILD = 'dist/esm/'
 // React's development builds, installed or vendored by Next.
 const REACT_DEVELOPMENT = /\/(?:node_modules|dist\/compiled)\/(?:react|react-dom|react-dom-server-turbopack|react-server-dom-turbopack|react-server-dom-webpack|scheduler)(?:-experimental)?\/(?:.+\/)?[^/]+\.development\.js$/u
@@ -91,6 +116,18 @@ const nearest = (host, dir, root, names) => upTo(dir, root).map((at) => existing
 function installedDir(host, from, name) {
   const found = locatePackage(from, name, host)
   return found === null || !isFile(join(found.pkgDir, 'package.json'), host) ? null : host.realpath(found.pkgDir)
+}
+
+// Which bundlers `next build` runs the app with, by the scripts of its package.json that run it: Turbopack from Next 16
+// but with `--webpack`, webpack before it but with `--turbopack`. Either, where none runs it.
+const NEXT_BUILD_RUN = /\bnext\s+build\b([^&|;]*)/gu
+function bundlersOf(dir, next, host) {
+  const major = Number.parseInt(readManifest(join(next, 'package.json'), host)?.version, 10)
+  const scripts = Object.values(readManifest(join(dir, 'package.json'), host)?.scripts ?? {}).filter((script) => typeof script === 'string')
+  const runs = scripts.flatMap((script) => [...script.matchAll(NEXT_BUILD_RUN)].map(([, args]) => new Set(args.split(/\s+/u))))
+  if (runs.length === 0 || !Number.isInteger(major)) return { turbopack: true, webpack: true }
+  const turbopack = new Set(runs.map((args) => (args.has('--webpack') ? false : args.has('--turbopack') || args.has('--turbo') ? true : major >= 16)))
+  return { turbopack: turbopack.has(true), webpack: turbopack.has(false) }
 }
 
 // A list of strings named by a property, a JSON config's or a JS one's.
@@ -173,8 +210,8 @@ function binRequires(file, host) {
 }
 
 // What a Next app needs read besides its imports: `packages` carried whole, `roots` traced as Node code, `files` as
-// they are. `nexts`, each app's Next, and whether `next start` compiles its next.config (a next.config.ts) with Next's
-// SWC; `started`, the files of `files` `next start` reads.
+// they are. `nexts`, each app's Next, whether `next start` compiles its next.config (a next.config.ts) with Next's SWC,
+// and which bundlers `next build` may run (`turbopack`, `webpack`); `started`, the files of `files` `next start` reads.
 export function nextToolchain(name, apps, { host = diskHost, root, shown = (path) => path } = {}) {
   const packages = new Set()
   const roots = new Set()
@@ -191,7 +228,7 @@ export function nextToolchain(name, apps, { host = diskHost, root, shown = (path
     // (@swc/helpers' `module`, for one).
     packages.add(next)
     const compiles = basename(configFile) === 'next.config.ts'
-    nexts.push({ dir: next, compiles })
+    nexts.push({ dir: next, compiles, ...bundlersOf(dir, next, host) })
     for (const dependency of Object.keys(readManifest(join(next, 'package.json'), host)?.dependencies ?? {})) {
       const pkgDir = installedDir(host, next, dependency)
       if (pkgDir !== null) packages.add(pkgDir)
@@ -267,21 +304,23 @@ function platformPackages(dir, host) {
   })
 }
 
-// What a deployment of the app runs, of what the scan reaches and `files`. Next's own code, by what reaches it from
-// DEPLOYED_ROOTS past none of NOT_DEPLOYED (its ESM build as its CommonJS one: Turbopack compiles the client from it);
-// anything else of Next by the package it ships in, its own or one it vendors, with code of that package deployed.
-// Every other package whole, React's development builds aside, where that code or the app's (`reached`) reaches it,
-// as a bundler resolves it by fields Node's resolution doesn't take; with it its per-platform builds, which Node loads
-// by names it computes, Next's own only where `next start` compiles the config with them. And `started`.
+// What a deployment of the app runs, of what the scan reaches and `files`. Next's own code, but what BUILD_ONLY names
+// (webpack's runtime too, to a Turbopack build) and React's development builds; there, what reaches it from
+// DEPLOYED_ROOTS past none of NOT_DEPLOYED (its ESM build as its CommonJS one). Anything else of Next by the package it
+// ships in, its own or one it vendors, with code of that package deployed. Every other package whole, React's
+// development builds aside, where that code or the app's (`reached`) reaches it, as a bundler resolves it by fields
+// Node's resolution doesn't take; with it its per-platform builds, which Node loads by names it computes. Next's own
+// where `next start` compiles the config with them, or Turbopack builds the app, whose runtime they write into it.
+// And `started`.
 function deployedOf(scanner, { nexts, started, reached, host, packageDir, platformsOf }) {
   const code = new Set()
   const queue = []
-  const nextOf = (path) => nexts.find(({ dir }) => isPathWithin(dir, path))?.dir
+  const nextOf = (path) => nexts.find(({ dir }) => isPathWithin(dir, path))
   // A root, the app's own reaches included, is past the dead ends.
   const visit = (url, root = false) => {
     if (code.has(url) || !scanner.files.has(url)) return
     const path = fileURLToPath(url)
-    const next = nextOf(path)
+    const next = nextOf(path)?.dir
     if (!root && (REACT_DEVELOPMENT.test(toPosix(path)) || (next !== undefined && NOT_DEPLOYED.some((re) => re.test(toPosix(relative(next, path))))))) return
     code.add(url)
     queue.push(url)
@@ -289,7 +328,7 @@ function deployedOf(scanner, { nexts, started, reached, host, packageDir, platfo
   for (const url of reached) visit(url, true)
   for (const url of scanner.files.keys()) {
     const path = fileURLToPath(url)
-    const next = nextOf(path)
+    const next = nextOf(path)?.dir
     if (next !== undefined && DEPLOYED_ROOTS.some((re) => re.test(toPosix(relative(next, path))))) visit(url, true)
   }
   for (const { dir } of nexts) {
@@ -311,18 +350,30 @@ function deployedOf(scanner, { nexts, started, reached, host, packageDir, platfo
     const dir = packageDir(fileURLToPath(url))
     deploy(dir, !nexts.some((next) => next.dir === dir))
   }
-  for (const { dir, compiles } of nexts) if (compiles) for (const platform of platformsOf(dir)) deploy(platform)
+  for (const { dir, compiles, turbopack } of nexts) if (compiles || turbopack) for (const platform of platformsOf(dir)) deploy(platform)
+  // Relative to its Next, the CommonJS build's for its ESM build's.
+  const nextRelative = (next, file) => {
+    const rel = toPosix(relative(next.dir, file))
+    return rel.startsWith(ESM_BUILD) ? `dist/${rel.slice(ESM_BUILD.length)}` : rel
+  }
+  const buildOnly = (next, rel) => BUILD_ONLY.some((re) => re.test(rel)) || (!next.webpack && WEBPACK_RUNTIME.test(rel))
+  const nextCode = (next, file) => {
+    const rel = nextRelative(next, file)
+    return code.has(pathToFileURL(file).toString()) || code.has(pathToFileURL(join(next.dir, rel)).toString()) || (!buildOnly(next, rel) && !REACT_DEVELOPMENT.test(toPosix(file)))
+  }
   const scopeOf = memoized((dir) => (nexts.some((next) => next.dir === dir) || isFile(join(dir, 'package.json'), host) ? dir : scopeOf(dirname(dir))))
-  const scopes = new Set([...code].map((url) => fileURLToPath(url)).filter((path) => nextOf(path) !== undefined).map((path) => scopeOf(dirname(path))))
+  const scopes = new Set()
+  for (const [url, info] of scanner.files) {
+    const path = fileURLToPath(url)
+    const next = nextOf(path)
+    if (next !== undefined && (info.resource ? code.has(url) : nextCode(next, path))) scopes.add(scopeOf(dirname(path)))
+  }
   return (file) => {
-    const url = pathToFileURL(file).toString()
     const next = nextOf(file)
     if (next === undefined) return started.has(file) || (packages.has(packageDir(file)) && !REACT_DEVELOPMENT.test(toPosix(file)))
-    if (code.has(url)) return true
-    const info = scanner.files.get(url)
-    if (info === undefined || info.resource) return scopes.has(scopeOf(dirname(file)))
-    const rel = toPosix(relative(next, file))
-    return rel.startsWith(ESM_BUILD) && code.has(pathToFileURL(join(next, 'dist', rel.slice(ESM_BUILD.length))).toString())
+    const info = scanner.files.get(pathToFileURL(file).toString())
+    if (info !== undefined && !info.resource) return nextCode(next, file)
+    return scopes.has(scopeOf(dirname(file))) && !buildOnly(next, nextRelative(next, file))
   }
 }
 

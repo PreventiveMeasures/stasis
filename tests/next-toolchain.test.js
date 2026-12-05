@@ -164,6 +164,9 @@ test('next: true carries what next build and next start read besides the app\'s 
 // What a deployment runs, besides the app's own graph: Next's server and what `next start` runs, the code `next build`
 // compiles into routes and the client, with what their code reaches; the rest is the build's.
 const deployment = {
+  // Next 16, which `next build` runs with Turbopack.
+  'package.json': pkg('web', { private: true, scripts: { build: 'next build', start: 'next start' } }),
+  'node_modules/next/package.json': json({ ...JSON.parse(app['node_modules/next/package.json']), version: '16.0.0' }),
   'node_modules/next/dist/bin/next': "#!/usr/bin/env node\nrequire('../lib/picocolors.js')\nrequire('../cli/next-build.js')\n",
   'node_modules/next/dist/lib/picocolors.js': 'module.exports = {}\n',
   'node_modules/next/dist/server/next-server.js': "require('react-dom/server')\nmodule.exports = require('./image-optimizer.js')\n",
@@ -181,6 +184,21 @@ const deployment = {
   'node_modules/next/dist/compiled/react/cjs/react.development.js': 'module.exports = {}\n',
   'node_modules/next/dist/compiled/webpack/package.json': json({ name: 'webpack' }),
   'node_modules/next/dist/compiled/webpack/bundle5.js': 'module.exports = {}\n',
+  'node_modules/next/dist/compiled/mini-css-extract-plugin/index.js': 'module.exports = {}\n',
+  'node_modules/next/dist/compiled/babel/package.json': json({ name: 'babel' }),
+  'node_modules/next/dist/compiled/babel/bundle.js': 'module.exports = {}\n',
+  'node_modules/next/dist/compiled/next-server/app-page.runtime.dev.js': 'module.exports = {}\n',
+  // What `next build` compiles into the app's output by its own aliases and loaders, which Node's resolution doesn't
+  // take: a client's `.browser` variant, a builtin's polyfill, what its loaders import, the default pages.
+  'node_modules/next/dist/client/components/unstable-rethrow.browser.js': 'module.exports = {}\n',
+  'node_modules/next/dist/build/polyfills/process.js': "module.exports = require('next/dist/compiled/process')\n",
+  'node_modules/next/dist/compiled/process/package.json': json({ name: 'process' }),
+  'node_modules/next/dist/compiled/process/browser.js': 'module.exports = {}\n',
+  'node_modules/next/dist/build/webpack/loaders/next-flight-loader/index.js': 'module.exports = function loader() {}\n',
+  'node_modules/next/dist/build/webpack/loaders/next-flight-loader/server-reference.js': 'module.exports = {}\n',
+  'node_modules/next/dist/pages/_document.js': "module.exports = require('../build/output/log.js')\n",
+  'node_modules/next/dist/build/output/log.js': 'module.exports = {}\n',
+  'node_modules/next/dist/esm/build/output/log.js': 'export default {}\n',
   'node_modules/react/package.json': pkg('react', { main: 'index.js' }),
   'node_modules/react/index.js': "module.exports = require('./cjs/react.production.js')\n",
   'node_modules/react/cjs/react.production.js': 'module.exports = {}\n',
@@ -211,30 +229,54 @@ test('next: true tells what a deployment runs (bundle) from what only the build 
     'node_modules/next/dist/build/templates/app-page.js', 'node_modules/next/dist/server/app-render/entry-base.js', 'node_modules/next/dist/esm/client/image.js',
     'node_modules/next/font/google/target.css', 'node_modules/next/package.json', 'node_modules/next/dist/compiled/react/cjs/react.production.js',
     'node_modules/next/dist/compiled/react/LICENSE', 'node_modules/next/dist/compiled/react/package.json',
+    // What Next's bundlers compile into the output by their own aliases, what reaches its build's from there; the rest
+    // of Next but its build's, which a bundler may resolve by an alias too; Turbopack's runtime, from Next's SWC.
+    'node_modules/next/dist/client/components/unstable-rethrow.browser.js', 'node_modules/next/dist/build/polyfills/process.js',
+    'node_modules/next/dist/compiled/process/browser.js', 'node_modules/next/dist/compiled/process/package.json',
+    'node_modules/next/dist/build/webpack/loaders/next-flight-loader/server-reference.js', 'node_modules/next/dist/pages/_document.js',
+    'node_modules/next/dist/build/output/log.js', 'node_modules/next/dist/esm/build/output/log.js', 'node_modules/next/dist/compiled/turbopack-only.js', 'node_modules/@next/swc-linux-x64-gnu/next-swc.linux-x64-gnu.node',
     // Every file of a package deployed code reaches, as a bundler resolves it; the require hook's styled-jsx.
     'node_modules/@swc/helpers/esm/_interop_require_default.js', 'node_modules/styled-jsx/index.js', 'node_modules/react/cjs/react.production.js',
     'node_modules/react-dom/cjs/server.production.js',
   ]
+  const webpackRuntime = ['node_modules/next/dist/compiled/webpack/bundle5.js', 'node_modules/next/dist/compiled/webpack/package.json', 'node_modules/next/dist/compiled/mini-css-extract-plugin/index.js']
   const build = [
-    // Next's build and dev server, and its SWC; the configs, the PostCSS plugin and its build, TypeScript's setup.
+    // Next's build, its CLI's other commands, its dev server and dev runtimes; the configs, the PostCSS plugin and its
+    // build, TypeScript's setup.
     'node_modules/next/dist/cli/next-build.js', 'node_modules/next/dist/build/swc.js', 'node_modules/next/dist/esm/build/swc.js',
-    'node_modules/next/dist/server/dev/next-dev-server.js', 'node_modules/next/dist/compiled/turbopack-only.js',
-    // What Next vendors for the build alone, all of it.
-    'node_modules/next/dist/compiled/webpack/bundle5.js', 'node_modules/next/dist/compiled/webpack/package.json',
-    'node_modules/@next/swc-linux-x64-gnu/next-swc.linux-x64-gnu.node', '.browserslistrc', 'postcss.config.mjs', 'tsconfig.json', 'tsconfig.base.json',
+    'node_modules/next/dist/build/webpack/loaders/next-flight-loader/index.js', 'node_modules/next/dist/server/dev/next-dev-server.js',
+    'node_modules/next/dist/compiled/next-server/app-page.runtime.dev.js',
+    '.browserslistrc', 'postcss.config.mjs', 'tsconfig.json', 'tsconfig.base.json',
     'node_modules/css-plugin/index.js', 'node_modules/css-native-linux-x64/binding.node', 'node_modules/typescript/bin/tsc', 'node_modules/@types/react/index.d.ts',
+    // What Next vendors for its build alone, all of it; webpack's runtime, to a Turbopack build.
+    'node_modules/next/dist/compiled/babel/bundle.js', 'node_modules/next/dist/compiled/babel/package.json', ...webpackRuntime,
     // React's development builds, installed or vendored.
     'node_modules/react-dom/cjs/server.development.js', 'node_modules/next/dist/compiled/react/cjs/react.development.js',
   ]
-  t.assert.deepStrictEqual(Object.fromEntries(deployed.map((file) => [file, reason(file)])), Object.fromEntries(deployed.map((file) => [file, 'bundle'])))
-  t.assert.deepStrictEqual(Object.fromEntries(build.map((file) => [file, reason(file)])), Object.fromEntries(build.map((file) => [file, 'bundle:next:build'])))
+  const reasons = (files, of = reason) => Object.fromEntries(files.map((file) => [file, of(file)]))
+  const all = (files, consumer) => Object.fromEntries(files.map((file) => [file, consumer]))
+  t.assert.deepStrictEqual(reasons(deployed), all(deployed, 'bundle'))
+  t.assert.deepStrictEqual(reasons(build), all(build, 'bundle:next:build'))
   // A package.json is each consumer's whose file it scopes.
   t.assert.equal(reason('node_modules/react-dom/package.json'), 'bundle bundle:next:build')
+  // A webpack build writes webpack's runtime into the output, and none of Turbopack's: by the scripts that run `next
+  // build`, else both.
+  const swc = 'node_modules/@next/swc-linux-x64-gnu/next-swc.linux-x64-gnu.node'
+  const scripted = async (scripts, version = '16.0.0') => {
+    writeTree(tmp, { 'package.json': pkg('web', { private: true, scripts }), 'node_modules/next/package.json': json({ ...JSON.parse(app['node_modules/next/package.json']), version }) })
+    return reasonsOf(await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true }))
+  }
+  const webpack = await scripted({ build: 'next build --webpack' })
+  t.assert.deepStrictEqual(reasons([...webpackRuntime, swc], webpack), { ...all(webpackRuntime, 'bundle'), [swc]: 'bundle:next:build' })
+  t.assert.deepStrictEqual(reasons([...webpackRuntime, swc], await scripted({ build: 'next build' }, '15.5.0')), reasons([...webpackRuntime, swc], webpack))
+  t.assert.deepStrictEqual(reasons([...webpackRuntime, swc], await scripted({ build: 'next build --turbopack' }, '15.5.0')), { ...all(webpackRuntime, 'bundle:next:build'), [swc]: 'bundle' })
+  t.assert.deepStrictEqual(reasons([...webpackRuntime, swc], await scripted({ start: 'next start' })), all([...webpackRuntime, swc], 'bundle'))
   // `next start` compiles a next.config.ts with Next's SWC, reading the tsconfig as it does.
+  await scripted({ build: 'next build --webpack' })
   rmSync(join(tmp, 'next.config.mjs'))
   writeTree(tmp, { 'next.config.ts': 'export default {}\n' })
   const ts = reasonsOf(await buildBundle({ cwd: tmp, entries: ['next.config.ts'], typescript: true, next: true }))
-  for (const file of ['node_modules/@next/swc-linux-x64-gnu/next-swc.linux-x64-gnu.node', 'tsconfig.json', 'tsconfig.base.json']) t.assert.equal(ts(file), 'bundle', file)
+  t.assert.deepStrictEqual(reasons([swc, 'tsconfig.json', 'tsconfig.base.json'], ts), all([swc, 'tsconfig.json', 'tsconfig.base.json'], 'bundle'))
   t.assert.equal(ts('postcss.config.mjs'), 'bundle:next:build')
 }))
 
