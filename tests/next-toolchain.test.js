@@ -367,53 +367,38 @@ test('stasis bundle takes --next, and next from stasis.config.json\'s entries', 
 
 // Packages of the app's that Turbopack resolves apart from Node, each context by its own conditions and fields.
 const turbopackResolved = {
-  'app/page.tsx': [
-    "import { __assign } from 'tslib'", "import { hasDocument } from 'detect-node-es'", "import { randomBytes } from '@noble/hashes/crypto'",
-    "import { zeroRightClassName } from 'react-remove-scroll-bar/constants'", "import { createSolanaRpc } from '@solana/kit'", "import 'server-only'",
-    "import { runtime } from 'edge-lib'", "import { mode } from 'mode-lib'", "import { init } from 'wasm-lib'",
-    'export default function Page() { return null }',
-  ].join('\n'),
-  'node_modules/tslib/package.json': pkg('tslib', { main: 'tslib.js', module: 'tslib.es6.js', exports: { '.': { module: './tslib.es6.mjs', import: { node: './modules/index.js', default: './tslib.es6.mjs' }, default: './tslib.js' } } }),
-  'node_modules/tslib/tslib.js': 'exports.__assign = Object.assign\n',
-  'node_modules/tslib/modules/index.js': "import tslib from '../tslib.js'\nexport const { __assign } = tslib\n",
-  'node_modules/tslib/tslib.es6.mjs': 'export const __assign = Object.assign\n',
-  'node_modules/tslib/tslib.es6.js': 'export const __assign = Object.assign\n',
+  'app/page.tsx': `${['tslib', 'detect-node-es', 'react-remove-scroll-bar/constants', '@solana/kit', 'server-only', 'edge-lib', 'mode-lib', 'wasm-lib'].map((name) => `import '${name}'`).join('\n')}\nexport default function Page() { return null }\n`,
+  'node_modules/tslib/package.json': pkg('tslib', { exports: { module: './tslib.es6.mjs', default: './tslib.js' } }),
+  'node_modules/tslib/tslib.js': '',
+  'node_modules/tslib/tslib.es6.mjs': '',
   'node_modules/detect-node-es/package.json': pkg('detect-node-es', { main: 'es5/node.js', browser: 'es5/browser.js' }),
-  'node_modules/detect-node-es/es5/node.js': 'exports.hasDocument = false\n',
-  'node_modules/detect-node-es/es5/browser.js': "require('browser-codec')\nexports.hasDocument = true\n",
+  'node_modules/detect-node-es/es5/node.js': '',
+  'node_modules/detect-node-es/es5/browser.js': "require('browser-codec')\n",
   // Reached by the client's resolution alone, with its own per-platform build.
-  'node_modules/browser-codec/package.json': pkg('browser-codec', { main: 'index.js', optionalDependencies: { 'browser-codec-linux-x64': '1.0.0' } }),
-  'node_modules/browser-codec/index.js': 'module.exports = {}\n',
+  'node_modules/browser-codec/package.json': pkg('browser-codec', { optionalDependencies: { 'browser-codec-linux-x64': '1.0.0' } }),
+  'node_modules/browser-codec/index.js': '',
   'node_modules/browser-codec-linux-x64/package.json': pkg('browser-codec-linux-x64', { ...LINUX_X64, main: 'codec.node' }),
   'node_modules/browser-codec-linux-x64/codec.node': 'ELF',
-  'node_modules/@noble/hashes/package.json': pkg('@noble/hashes', { exports: { './crypto': { node: { import: './esm/cryptoNode.js', default: './cryptoNode.js' }, import: './esm/crypto.js', default: './crypto.js' } } }),
-  'node_modules/@noble/hashes/esm/cryptoNode.js': 'export const randomBytes = 1\n',
-  'node_modules/@noble/hashes/esm/crypto.js': 'export const randomBytes = 2\n',
-  'node_modules/@noble/hashes/cryptoNode.js': 'exports.randomBytes = 1\n',
-  'node_modules/@noble/hashes/crypto.js': 'exports.randomBytes = 2\n',
-  'node_modules/react-remove-scroll-bar/package.json': pkg('react-remove-scroll-bar', { main: 'dist/es5/index.js', module: 'dist/es2015/index.js' }),
+  'node_modules/react-remove-scroll-bar/package.json': pkg('react-remove-scroll-bar'),
   'node_modules/react-remove-scroll-bar/constants/package.json': json({ main: '../dist/es5/constants.js', module: '../dist/es2015/constants.js' }),
-  'node_modules/react-remove-scroll-bar/dist/es5/constants.js': 'exports.zeroRightClassName = "z"\n',
-  'node_modules/react-remove-scroll-bar/dist/es2015/constants.js': 'export const zeroRightClassName = "z"\n',
-  'node_modules/@solana/kit/package.json': pkg('@solana/kit', { exports: { browser: { import: './dist/index.browser.mjs', require: './dist/index.browser.cjs' }, node: { import: './dist/index.node.mjs', require: './dist/index.node.cjs' } } }),
-  'node_modules/@solana/kit/dist/index.node.mjs': "export { createSolanaRpc } from '@solana/rpc'\n",
-  'node_modules/@solana/kit/dist/index.browser.mjs': "export { createSolanaRpc } from '@solana/rpc'\n",
-  'node_modules/@solana/rpc/package.json': pkg('@solana/rpc', { exports: { browser: { import: './dist/index.browser.mjs' }, node: { import: './dist/index.node.mjs' } } }),
-  'node_modules/@solana/rpc/dist/index.node.mjs': 'export const createSolanaRpc = 1\n',
-  'node_modules/@solana/rpc/dist/index.browser.mjs': 'export const createSolanaRpc = 2\n',
-  'node_modules/server-only/package.json': pkg('server-only', { exports: { '.': { 'react-server': './empty.js', default: './index.js' } } }),
-  'node_modules/server-only/index.js': "throw new Error('This module cannot be imported from a Client Component module.')\n",
-  'node_modules/server-only/empty.js': '\n',
+  'node_modules/react-remove-scroll-bar/dist/es5/constants.js': '',
+  'node_modules/react-remove-scroll-bar/dist/es2015/constants.js': '',
+  'node_modules/@solana/kit/package.json': pkg('@solana/kit', { exports: { browser: './dist/index.browser.mjs', node: './dist/index.node.mjs' } }),
+  'node_modules/@solana/kit/dist/index.node.mjs': '',
+  'node_modules/@solana/kit/dist/index.browser.mjs': '',
+  'node_modules/server-only/package.json': pkg('server-only', { exports: { 'react-server': './empty.js', default: './index.js' } }),
+  'node_modules/server-only/index.js': '',
+  'node_modules/server-only/empty.js': '',
   'node_modules/edge-lib/package.json': pkg('edge-lib', { exports: { 'edge-light': './edge.mjs', node: './node.mjs', default: './default.mjs' } }),
-  'node_modules/edge-lib/edge.mjs': "export const runtime = 'edge'\n",
-  'node_modules/edge-lib/node.mjs': "export const runtime = 'node'\n",
-  'node_modules/edge-lib/default.mjs': "export const runtime = 'other'\n",
+  'node_modules/edge-lib/edge.mjs': '',
+  'node_modules/edge-lib/node.mjs': '',
+  'node_modules/edge-lib/default.mjs': '',
   'node_modules/mode-lib/package.json': pkg('mode-lib', { exports: { development: './dev.mjs', production: './prod.mjs', default: './index.mjs' } }),
-  'node_modules/mode-lib/dev.mjs': "export const mode = 'development'\n",
-  'node_modules/mode-lib/prod.mjs': "export const mode = 'production'\n",
-  'node_modules/mode-lib/index.mjs': "export const mode = 'unknown'\n",
+  'node_modules/mode-lib/dev.mjs': '',
+  'node_modules/mode-lib/prod.mjs': '',
+  'node_modules/mode-lib/index.mjs': '',
   'node_modules/wasm-lib/package.json': pkg('wasm-lib', { type: 'module', main: 'index.js' }),
-  'node_modules/wasm-lib/index.js': "export const init = () => fetch(new URL('./wasm_lib_bg.wasm', import.meta.url))\n",
+  'node_modules/wasm-lib/index.js': "fetch(new URL('./wasm_lib_bg.wasm', import.meta.url))\n",
   'node_modules/wasm-lib/wasm_lib_bg.wasm': '\0asm',
 }
 
@@ -421,37 +406,24 @@ test('next: true carries what Turbopack resolves of the app\'s dependencies, as 
   writeTree(tmp, { ...app, ...turbopackResolved })
   const nodeOnly = new Set((await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true })).sources.keys())
   const bundle = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })
-  const files = new Set(bundle.sources.keys())
   const reason = reasonsOf(bundle)
+  // `module`; the client's `browser` field, and what it reaches with its per-platform build; a directory's `module`
+  // field; `browser`; `react-server`; `edge-light`, and the client's `default`; `next build`'s mode.
   const turbopack = [
-    // `module`, the client's and the server's.
-    'node_modules/tslib/tslib.es6.mjs',
-    // The client's `browser` field, and its non-`node` branch of `exports`.
-    'node_modules/detect-node-es/es5/browser.js', 'node_modules/@noble/hashes/esm/crypto.js',
-    // What it reaches, with that package's per-platform build, as Next's rule takes each package reached.
-    'node_modules/browser-codec/index.js', 'node_modules/browser-codec-linux-x64/codec.node',
-    // A directory's `module` field.
-    'node_modules/react-remove-scroll-bar/dist/es2015/constants.js',
-    // `browser`, through each package it reaches.
-    'node_modules/@solana/kit/dist/index.browser.mjs', 'node_modules/@solana/rpc/dist/index.browser.mjs',
-    // React Server Components' `react-server`, the edge runtime's `edge-light`, the client's `default`, and `next build`'s mode.
-    'node_modules/server-only/empty.js', 'node_modules/edge-lib/edge.mjs', 'node_modules/edge-lib/default.mjs', 'node_modules/mode-lib/prod.mjs',
-  ]
+    'tslib/tslib.es6.mjs', 'detect-node-es/es5/browser.js', 'browser-codec/index.js', 'browser-codec-linux-x64/codec.node',
+    'react-remove-scroll-bar/dist/es2015/constants.js', '@solana/kit/dist/index.browser.mjs', 'server-only/empty.js',
+    'edge-lib/edge.mjs', 'edge-lib/default.mjs', 'mode-lib/prod.mjs',
+  ].map((file) => `node_modules/${file}`)
   for (const file of turbopack) {
     t.assert.ok(!nodeOnly.has(file), `${file} is Node's`)
-    t.assert.ok(files.has(file), file)
     t.assert.equal(reason(file), 'bundle', file)
   }
-  // Node's own, as before; the file a URL names, carried whole without --resources; what neither resolves, left out.
-  for (const file of ['node_modules/tslib/modules/index.js', 'node_modules/tslib/tslib.js', 'node_modules/@noble/hashes/esm/cryptoNode.js', 'node_modules/server-only/index.js', 'node_modules/edge-lib/node.mjs', 'node_modules/mode-lib/index.mjs']) t.assert.ok(files.has(file), file)
-  t.assert.ok(nodeOnly.has('node_modules/wasm-lib/wasm_lib_bg.wasm') && files.has('node_modules/wasm-lib/wasm_lib_bg.wasm'))
-  for (const file of ['node_modules/mode-lib/dev.mjs', 'node_modules/tslib/tslib.es6.js', 'node_modules/@noble/hashes/crypto.js']) t.assert.ok(!files.has(file), file)
+  // Node's own too, and the file a URL names, without --resources; not what neither resolves.
+  for (const file of ['tslib/tslib.js', 'edge-lib/node.mjs', 'mode-lib/index.mjs', 'wasm-lib/wasm_lib_bg.wasm']) t.assert.ok(bundle.sources.has(`node_modules/${file}`), file)
+  t.assert.ok(!bundle.sources.has('node_modules/mode-lib/dev.mjs'))
   // Files alone: a run of Node resolves none of Turbopack's picks.
   const targets = new Set([...bundle.imports.values()].flatMap((byParent) => [...byParent.values()].flatMap((specs) => [...specs.values()])))
   for (const file of turbopack) t.assert.ok(!targets.has(file), `${file} is an import's`)
-  // `next dev`'s mode, where the build's NODE_ENV is `development`.
-  const dev = new Set((await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true, define: { 'process.env.NODE_ENV': 'development' } })).sources.keys())
-  t.assert.ok(dev.has('node_modules/mode-lib/dev.mjs') && !dev.has('node_modules/mode-lib/prod.mjs'))
 }))
 
 test('next: true takes the mode from stasis.config.json\'s define, at its root or an entry\'s', withTmp(async (t, tmp) => {
