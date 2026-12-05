@@ -1189,7 +1189,7 @@ export async function validateRepository(plan, { repository = null, commit, dire
         ? await Promise.all(configured.filter((path) => LOCKFILES.has(posix.basename(path))).map(async (path) => ({ path, text: await readLockfileText(readRepository, path), git, ...ofRepository(path, [pathIn(repoDir(posix.dirname(path)), 'patches')]) })))
         : (await Promise.all([
           ecosystems.size > 0 ? repositoryLockfiles({ directory, ecosystems, entries: plan.entries, list, read: readRepository }) : [],
-          directoriesAlone ? repositoryLockfiles({ directory, ecosystems: new Set(['npm']), list, read: readRepository })
+          directoriesAlone ? repositoryLockfiles({ directory, ecosystems: new Set(['npm']), entries: plan.entries, list, read: readRepository })
             .catch(unless((error) => error instanceof ValidateError && error.code === 'no-lockfile', [])) : [],
           readsBeside ? besideLockfiles({ directory, names: beside, entries: plan.entries, list, read: readRepository }) : [],
         ])).flat().map((one) => ({ ...one, git, ...ofRepository(one.path) }))

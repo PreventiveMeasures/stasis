@@ -1428,6 +1428,31 @@ test("validate: a bundle rooted where no lockfile installs it holds each copy to
     ['incomplete', [], ['app/pnpm-lock.yaml', 'contracts/soldeer.lock'], 2, 1, 0, [['zipped', 'unverified', 'unsupported']]])
 }))
 
+test("validate: a bundle rooted where no lockfile installs it holds an npm:directory copy alone to the lockfile installing its entry", withTmp(async (t, tmp) => {
+  const lock = `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      lib:\n        specifier: file:lib\n        version: file:lib\n\npackages:\n\n  lib@file:lib:\n    resolution: {directory: lib, type: directory}\n\nsnapshots:\n\n  lib@file:lib: {}\n`
+  const files = {
+    'package.json': '{"name":"root","version":"1.0.0"}\n',
+    'app/package.json': '{"name":"app","version":"1.0.0","dependencies":{"lib":"file:lib"}}\n',
+    'app/pnpm-lock.yaml': lock,
+    'app/src/main.js': 'main\n',
+    'app/lib/package.json': '{"name":"lib","version":"2.0.0"}\n',
+    'app/lib/index.js': 'lib\n',
+    'app/other/package.json': '{"name":"lib","version":"2.0.0"}\n',
+    'app/other/index.js': 'lib\n',
+  }
+  const run = async (directory) => {
+    const file = join(tmp, 'root.stasis.code.br')
+    writeBundle(file, { repo: { github: 'org/repo', commit }, entries: new Set(['app/src/main.js']), modules: new Map([
+      ['app', { name: 'app', version: '1.0.0', files: { 'src/main.js': 'main\n' } }],
+      ['app/node_modules/.pnpm/lib@file+lib/node_modules/lib', { name: 'lib', version: '2.0.0', ecosystem: 'npm:directory', directory, files: { 'index.js': 'lib\n' } }],
+    ]) })
+    const report = await validate(file, { client: repoClient(files), fetch: upstream() })
+    return [report.status, report.lockfiles, report.packages.map((pkg) => [pkg.status, pkg.reason ?? null])]
+  }
+  t.assert.deepStrictEqual(await run('app/lib'), ['valid', ['app/pnpm-lock.yaml'], []], 'from the directory its entry\'s lockfile installs it from')
+  t.assert.deepStrictEqual(await run('app/other'), ['invalid', ['app/pnpm-lock.yaml'], [['invalid', 'directory-not-locked']]], 'from another')
+}))
+
 test("validate: of several lockfiles, each copy held to the one of its tree alone, a version another tree's locks not locked by its own", withTmp(async (t, tmp) => {
   const pnpm = `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      ms:\n        specifier: 2.1.3\n        version: 2.1.3\n\npackages:\n\n  ms@2.1.3:\n    resolution: {integrity: ${SRI}}\n\nsnapshots:\n\n  ms@2.1.3: {}\n`
   const files = {
