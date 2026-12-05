@@ -313,7 +313,7 @@ Imports resolve by the build's options, not as Next's compiler does: not
 through its aliases (an `app`'s React is Next's own copy), nor under
 `react-server` for server components. Stylesheets are followed as code (see
 [Stylesheets](#stylesheets-css)); images and fonts need
-[`--resources`](#resources-and-manifests); `@/` resolves through
+[`--resources`](#resources-and-manifests); `@/` and `#/` resolve through
 `tsconfig.json` `paths` with [`--typescript`](#typescript---typescript); Next's
 build-time `process.env.NODE_ENV` and `process.env.NEXT_RUNTIME` (`"nodejs"`
 on the server) can be given with [`--define`](#defines---define).
@@ -846,10 +846,13 @@ resolve under it fails, naming the file and `--typescript`
 ([`stasis github-bundle`](github-bundle.md) builds with it instead).
 
 It applies tsconfig `compilerOptions.paths` (`"@/*": ["./src/*"]`, against
-`baseUrl`, `extends` followed) to bare specifiers nothing else resolves, an
-extensionless target completing as in tsc (`.ts`, `.tsx`, `.js`, `.jsx`, then
-`index`). The tsconfig is `--tsconfig`'s, else the `tsconfig.json`, if any,
-beside the importing file's `package.json`: in a monorepo (a
+`baseUrl`, `extends` followed) to bare and `#` specifiers nothing else
+resolves, an extensionless target completing as in tsc (`.ts`, `.tsx`, `.js`,
+`.jsx`, then `index`). A `#` specifier (`"#/*": ["./src/*"]`) that Node's
+`package.json` `imports` resolution misses takes `paths` first, as tsc and Next
+do, then its `imports` target completed as above. The tsconfig is
+`--tsconfig`'s, else the `tsconfig.json`, if any, beside the importing file's
+`package.json`: in a monorepo (a
 `pnpm-workspace.yaml` or `package.json` `workspaces` at or above the cwd) the
 nearest named `package.json` at or above the file, else the nearest named one
 at or above the cwd. Never for a file in `node_modules`, and no lookup walks

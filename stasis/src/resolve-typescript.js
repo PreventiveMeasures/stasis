@@ -356,8 +356,9 @@ export const outsideNodeModules = (path, host) => (path == null || inNodeModules
 
 export const isPathRequest = (spec) => RELATIVE_REQUEST.test(spec) || isAbsolute(spec)
 
+// A `#` spec is no path, so tsc's `paths` take it too (`#/*`), as Next's resolver does.
 export function typescriptAliasTargets(parentFile, spec, paths, host) {
-  if (paths === null || isPathRequest(spec) || spec.startsWith('#') || inNodeModules(parentFile, host)) return []
+  if (paths === null || isPathRequest(spec) || inNodeModules(parentFile, host)) return []
   return paths.matchPaths(spec, parentFile)
 }
 
@@ -368,19 +369,20 @@ export function resolveTypescriptFallback(parentFile, spec, { conditions = new S
 
 function typescriptTarget(parentFile, spec, { conditions, paths, host }) {
   const outputs = paths?.outputs ?? tsconfigOutputsOf({ host })
-  if (spec.startsWith('#')) {
-    const scope = nearestPackage(parentFile, host)
-    return scope?.pkg.imports ? typescriptExportsTarget(scope.pkgDir, scope.pkg.imports, spec, { conditions, outputs, host }) : null
-  }
   if (isPathRequest(spec)) {
     const base = isAbsolute(spec) ? spec : resolvePath(dirname(parentFile), spec)
     return probeTypescriptTarget(base, { dirOnly: DIR_ONLY_SPEC.test(spec), outputs, host })
   }
+  // tsc's order: `paths` first, a `#` spec's included; a miss there still looks in `imports` or the packages.
   if (paths) {
     for (const target of paths.matchPaths(spec, parentFile)) {
       const hit = probeTypescriptTarget(target, { js: true, dirOnly: target.endsWith('/'), outputs, host })
       if (hit) return hit
     }
+  }
+  if (spec.startsWith('#')) {
+    const scope = nearestPackage(parentFile, host)
+    return scope?.pkg.imports ? typescriptExportsTarget(scope.pkgDir, scope.pkg.imports, spec, { conditions, outputs, host }) : null
   }
   // tsc's self-name: a miss there still looks in node_modules.
   const own = ownPackage(parentFile, spec, host)

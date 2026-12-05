@@ -2980,6 +2980,27 @@ cliTest('CLI: bundle --typescript auto-discovers tsconfig paths and the aliased 
   t.assert.match(run.stdout, /aliased 2/)
 }))
 
+cliTest('CLI: bundle --typescript maps `#` specifiers through tsconfig paths and the bundle loads', withTmp(async (t, tmp) => {
+  // `#/`, `#a/`, `#b/` with no `imports` entry for them: tsc and Next take them through `paths`.
+  writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'ts-app', version: '1.2.3', type: 'module', imports: { '#internal': './internal.js' } }))
+  writeFileSync(join(tmp, 'tsconfig.json'), JSON.stringify({ compilerOptions: { paths: { '#/*': ['./src/*'], '#a/*': ['./a/*'], '#b/*': ['./b/*'] } } }))
+  for (const dir of ['src', 'a', 'b']) mkdirSync(join(tmp, dir))
+  writeFileSync(join(tmp, 'entry.ts'),
+    'import { x } from "#/x"\nimport { y } from "#a/y.js"\nimport { z } from "#b/z"\nimport { i } from "#internal"\nconsole.log("hashed", x + y + z + i)\n')
+  writeFileSync(join(tmp, 'src', 'x.ts'), 'export const x: number = 1\n')
+  writeFileSync(join(tmp, 'a', 'y.ts'), 'export const y: number = 2\n')
+  writeFileSync(join(tmp, 'b', 'z.ts'), 'export const z: number = 3\n')
+  writeFileSync(join(tmp, 'internal.ts'), 'export const i: number = 4\n')
+  const r = await runCli(['bundle', '--typescript', '--output=stasis.code.br', 'entry.ts'], { cwd: tmp })
+  t.assert.equal(r.status, 0, `bundle stderr: ${r.stderr}`)
+  const parsed = Bundle.parse(brotliDecompressSync(readFileSync(join(tmp, 'stasis.code.br'))).toString('utf8'))
+  t.assert.deepStrictEqual([...parsed.sources.keys()].toSorted(), ['a/y.ts', 'b/z.ts', 'entry.ts', 'internal.ts', 'src/x.ts'])
+  t.assert.deepStrictEqual(parsed.imports.get('*').get('entry.ts'), new Map([['#/x', 'src/x.ts'], ['#a/y.js', 'a/y.ts'], ['#b/z', 'b/z.ts'], ['#internal', 'internal.ts']]))
+  const run = await runCli(['run', '--lock=none', '--bundle=load', 'entry.ts'], { cwd: tmp })
+  t.assert.equal(run.status, 0, `run stderr: ${run.stderr}`)
+  t.assert.match(run.stdout, /hashed 10/)
+}))
+
 cliTest('CLI: bundle --typescript --tsconfig=path uses the named config (and must exist)', withTmp(async (t, tmp) => {
   writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'ts-app', version: '1.2.3', type: 'module' }))
   writeFileSync(join(tmp, 'tsconfig.build.json'), JSON.stringify({ compilerOptions: { paths: { '~/*': ['./lib/*'] } } }))

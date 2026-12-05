@@ -576,6 +576,26 @@ test("typescript: a '#' imports target naming a missing .js lands on its .ts sou
   t.assert.equal(relTo(tmp, resolver(join(tmp, 'entry.ts'), '#only')), 'only-ts.ts')
 }))
 
+test("typescript: tsconfig paths map a '#' specifier before its imports, as tsc does", withTsTmp((t, tmp) => {
+  writeFileSync(join(tmp, 'package.json'),
+    JSON.stringify({ name: 'ts-fields', version: '0.0.0', imports: { '#only': './only-ts.js', '#both': './both.js' } }))
+  writeFileSync(join(tmp, 'tsconfig.json'),
+    JSON.stringify({ compilerOptions: { paths: { '#/*': ['./*'], '#only': ['./nowhere'], '#both': ['./only-ts'] } } }))
+  const typescriptPaths = loadTsconfigPaths(join(tmp, 'tsconfig.json'))
+  for (const metro of [false, true]) {
+    const resolver = createFieldResolver({ mainFields: ['main'], metro, typescript: true, typescriptPaths })
+    const from = join(tmp, 'entry.ts')
+    t.assert.equal(relTo(tmp, resolver(from, '#/only-ts.js')), 'only-ts.ts', `metro: ${metro}`)
+    t.assert.equal(relTo(tmp, resolver(from, '#/only-ts')), 'only-ts.ts', `metro: ${metro}`)
+    // A `paths` target that misses falls through to `imports`.
+    t.assert.equal(relTo(tmp, resolver(from, '#only')), 'only-ts.ts', `metro: ${metro}`)
+    // Node's resolution through `imports` stands.
+    t.assert.equal(relTo(tmp, resolver(from, '#both')), 'both.js', `metro: ${metro}`)
+    t.assert.equal(resolver(from, '#/missing'), null, `metro: ${metro}`)
+    t.assert.ok(resolver.missTargets(from, '#/missing').includes(join(tmp, 'missing')), `metro: ${metro}`)
+  }
+}))
+
 test('typescript: tsconfig paths aliases resolve through typescriptPaths', withTsTmp((t, tmp) => {
   writeFileSync(join(tmp, 'tsconfig.json'),
     JSON.stringify({ compilerOptions: { paths: { '@app/*': ['./*'] } } }))
