@@ -585,6 +585,11 @@ export class State {
       assert.ok(closestPkg !== undefined, `No package.json for ${file}`)
       pkgAbsolute = closestPkgAbsolute
       let json = closestPkg
+      // Recorded at a link's path, a file is the package's holding that path, where its target's (whose `type` Node loads it by) doesn't.
+      if (!isPathWithin(dirname(pkgAbsolute), absolute)) {
+        pkgAbsolute = this.#nearestPackageJsonFor(dirname(absolute))
+        json = readPackageJSON(this.#host, pkgAbsolute)
+      }
       // A workspace package may omit version (private/unpublished): the name alone claims the bucket.
       while (json.name === undefined) {
         assert.ok(Object.keys(json).every((k) => k === 'type'))

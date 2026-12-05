@@ -1251,6 +1251,21 @@ test('buildGitHubBundle resolves a directory that is a symlink in the repo throu
   t.assert.deepStrictEqual({ ...bundle.repo }, { github: GITHUB, directory: 'apps/p', commit: SHA }, 'the real directory, not the symlink')
 })
 
+test("buildGitHubBundle builds an entry symlinked into a workspace package as the root's file, in the format Node loads its target in", async (t) => {
+  const files = {
+    'package.json': json({ name: 'root', version: '1.0.0', private: true }),
+    'pnpm-workspace.yaml': 'packages:\n  - app\n',
+    'pnpm-lock.yaml': lockfile('.', 'app'),
+    'app/package.json': json({ name: 'app', version: '1.0.0', type: 'module' }),
+    'app/index.js': 'export default 1\n',
+    'entry.js': { symlink: 'app/index.js' },
+  }
+  const { bundle } = await build({ client: fakeClient(files), entries: ['entry.js'] })
+  t.assert.deepStrictEqual([...bundle.sources.keys()], ['entry.js'])
+  t.assert.deepStrictEqual([...bundle.modules.keys()], ['.'])
+  t.assert.equal(bundle.formats.get('entry.js'), 'module')
+})
+
 test('buildGitHubBundle refuses a symlink out of the repo rather than resolving it inside', async (t) => {
   const files = { 'package.json': json({ name: 'p', version: '1.0.0' }), 'pnpm-lock.yaml': lockfile('.'), 'src/a.js': '', 'up.js': { symlink: '../outside.js' } }
   await t.assert.rejects(build({ client: fakeClient(files), entries: ['src/a.js'] }), /symlink "up\.js" points outside the repo/u)
