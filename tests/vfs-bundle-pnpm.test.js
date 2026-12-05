@@ -178,9 +178,9 @@ test("pnpm: leaves out what devDependencies alone reach where stasis.config.json
   }))
 })
 
-test("pnpm: stasis.config.json's production lays out a production install unless installDevDependencies is true, and builds with process.env.NODE_ENV defined as \"production\"", async (t) => {
-  // Reaching devonly unless built for production.
-  const app = (config) => write(devProject(config), { 'index.js': "if (process.env.NODE_ENV !== 'production') require('devonly')\nmodule.exports = require('prod')\n" })
+test("pnpm: stasis.config.json's production lays out a production install unless installDevDependencies is true, and builds with __DEV__ defined as false and process.env.NODE_ENV as \"production\"", async (t) => {
+  // Reaching devonly unless built for production, by either name.
+  const app = (config) => write(devProject(config), { 'index.js': "if (__DEV__ || process.env.NODE_ENV !== 'production') require('devonly')\nmodule.exports = require('prod')\n" })
   const layouts = [[{ production: true }, ['.pnpm', 'prod']], [{ production: true, installDevDependencies: true }, ['.pnpm', 'devonly', 'prod']], [{ production: false }, ['.pnpm', 'devonly', 'prod']], [{ production: true, installDevDependencies: false }, ['.pnpm', 'prod']]]
   const trees = await Promise.all(layouts.map(([config]) => load({ vfs: app(config) })))
   for (const [i, { vfs }] of trees.entries()) t.assert.deepStrictEqual(vfs.readdir('/node_modules'), layouts[i][1], JSON.stringify(layouts[i][0]))
@@ -190,17 +190,22 @@ test("pnpm: stasis.config.json's production lays out a production install unless
   t.assert.deepStrictEqual(await sources({ production: true }, { entries: ['index.js'] }), ['index.js', 'vendor/prod/index.js'])
   t.assert.deepStrictEqual(await sources({ production: true, entries: { 'index.js': {} } }), ['index.js', 'vendor/prod/index.js'])
   t.assert.deepStrictEqual(await sources({ production: true, installDevDependencies: true }, { entries: ['index.js'] }), ['index.js', 'vendor/prod/index.js'])
-  // A define of process.env.NODE_ENV replaces it, the config's, an entry's or one given: the build then reaches devonly.
-  const dev = 'process.env.NODE_ENV="development"'
+  // A define of either name replaces that one, the config's, an entry's or one given: the build then reaches devonly.
   const withDev = ['index.js', 'vendor/devonly/index.js', 'vendor/prod/index.js']
-  t.assert.deepStrictEqual(await sources({ production: true, installDevDependencies: true, define: dev }, { entries: ['index.js'] }), withDev)
-  t.assert.deepStrictEqual(await sources({ production: true, installDevDependencies: true, entries: { 'index.js': { define: dev } } }), withDev)
-  t.assert.deepStrictEqual(await sources({ production: true, installDevDependencies: true }, { entries: ['index.js'], define: { 'process.env.NODE_ENV': 'development' } }), withDev)
-  // A define given is held to the config's as both build, beneath production's.
-  t.assert.deepStrictEqual(await sources({ production: true, define: '__DEV__=false' }, { entries: ['index.js'], define: { __DEV__: false } }), ['index.js', 'vendor/prod/index.js'])
-  t.assert.deepStrictEqual(await sources({ production: true, entries: { 'index.js': {} } }, { define: { 'process.env.NODE_ENV': 'production' } }), ['index.js', 'vendor/prod/index.js'])
-  await t.assert.rejects(build({ vfs: app({ production: true, entries: { 'index.js': {} } }), define: { __DEV__: false } }),
-    (err) => err.message === 'buildVfsBundle: --define=__DEV__=false is given, but stasis.config.json\'s entries build "index.js" with --define=process.env.NODE_ENV="production"')
+  for (const dev of ['process.env.NODE_ENV="development"', '__DEV__=true']) {
+    const [key, value] = dev.split('=')
+    // eslint-disable-next-line no-await-in-loop -- one build at a time
+    t.assert.deepStrictEqual(await sources({ production: true, installDevDependencies: true, define: dev }, { entries: ['index.js'] }), withDev, dev)
+    // eslint-disable-next-line no-await-in-loop -- one build at a time
+    t.assert.deepStrictEqual(await sources({ production: true, installDevDependencies: true, entries: { 'index.js': { define: dev } } }), withDev, dev)
+    // eslint-disable-next-line no-await-in-loop -- one build at a time
+    t.assert.deepStrictEqual(await sources({ production: true, installDevDependencies: true }, { entries: ['index.js'], define: { [key]: JSON.parse(value) } }), withDev, dev)
+  }
+  // A define given is held to the config's as each would build, beneath production's.
+  t.assert.deepStrictEqual(await sources({ production: true, define: 'LEVEL=2' }, { entries: ['index.js'], define: { LEVEL: 2 } }), ['index.js', 'vendor/prod/index.js'])
+  t.assert.deepStrictEqual(await sources({ production: true, entries: { 'index.js': {} } }, { define: { __DEV__: false } }), ['index.js', 'vendor/prod/index.js'])
+  await t.assert.rejects(build({ vfs: app({ production: true, entries: { 'index.js': {} } }), define: { __DEV__: true } }),
+    (err) => err.message === 'buildVfsBundle: --define=__DEV__=true is given, but stasis.config.json\'s entries build "index.js" with --define=__DEV__=false --define=process.env.NODE_ENV="production"')
 
   const refused = (err) => err instanceof TypeError && err.message === 'stasis.config.json: production must be true or false, got "yes"'
   await Promise.all([t.assert.rejects(load({ vfs: app({ production: 'yes' }) }), refused), t.assert.rejects(build({ vfs: app({ production: 'yes' }), entries: ['index.js'] }), refused)])

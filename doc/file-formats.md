@@ -195,13 +195,14 @@ builds:
 { "production": true }
 ```
 
-- Every JS entry, named in `entries` or not, is built with
-  `process.env.NODE_ENV` [defined](bundle.md#defines---define) as
-  `"production"`, whether or not a define is given otherwise: by `stasis
-  bundle`, `stasis github-bundle` and `stasis audit`, and by `stasis build`
-  where the artifact carries the config. A define of `process.env.NODE_ENV`
-  itself (the config's `define`, an entry's, or `--define`) replaces it; any
-  other is kept beside it.
+- Every JS entry, named in `entries` or not, is built with `__DEV__`
+  [defined](bundle.md#defines---define) as `false` and
+  `process.env.NODE_ENV` as `"production"`, whether or not a define is given
+  otherwise: by `stasis bundle`, `stasis github-bundle` and `stasis audit`, and
+  by `stasis build` where the artifact carries the config. A define of either
+  name (the config's `define`, an entry's, or `--define`) replaces that one
+  alone (`--define=__DEV__=true` keeps `process.env.NODE_ENV` as
+  `"production"`); one of any other name is kept beside them.
 - `installDevDependencies` defaults to `false`, so the trees laid out from the
   lockfile are production installs. Set `"installDevDependencies": true` to
   keep devDependencies.

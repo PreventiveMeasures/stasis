@@ -231,8 +231,8 @@ function configDefine(config) {
 
 export const readConfigDefine = (cwd = process.cwd(), host = diskHost) => configDefine(readConfigFile(undefined, cwd, host))
 
-// The config's production: process.env.NODE_ENV defined as "production" beneath every other define of a JS build, the
-// config's, an entry's or --define, any of which may give it another value.
+// The config's production: __DEV__ defined as false and process.env.NODE_ENV as "production", beneath every other define
+// of a JS build, the config's, an entry's or --define, any of which may give either name another value.
 const readConfigProduction = (name, cwd, host = diskHost) => isProduction(readConfigFile(name, cwd, host))
 const underProduction = (production, define) => (production ? { ...PRODUCTION_DEFINE, ...define } : define)
 const produced = (production, entries, options) => (production && entries.every(isJsEntry) ? { ...options, define: underProduction(production, options.define) } : options)

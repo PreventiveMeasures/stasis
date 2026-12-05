@@ -53,8 +53,9 @@ stasis build --platform=hermes --metro=ios --output=main.js stasis.code.br   # -
   an entry's own is refused.
 - The config's
   [`production: true`](file-formats.md#production-builds-production) becomes
-  `--define=process.env.NODE_ENV="production"` for every entry, unless the
-  config's `define`, the entry's, or a `--define` gives that name.
+  `--define=__DEV__=false` and `--define=process.env.NODE_ENV="production"`
+  for every entry, each unless the config's `define`, the entry's, or a
+  `--define` gives its name.
 - A flag given always wins: `--loader=.js:...` over `jsx`, a `--define` over
   the config's value for its key.
 - An explicit `--metro` must be one of the config's `platforms`.
