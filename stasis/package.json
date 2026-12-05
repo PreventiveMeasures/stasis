@@ -1,6 +1,6 @@
 {
   "name": "@exodus/stasis",
-  "version": "1.0.0-rc.13",
+  "version": "1.0.0-rc.14",
   "description": "File-level source bundles and lockfiles",
   "type": "module",
   "exports": {
@@ -124,8 +124,8 @@
   "dependencies": {
     "@babel/generator": "^7.29.7",
     "@exodus/bytes": "^1.16.0",
-    "@exodus/stasis-core": "1.0.0-rc.13",
-    "@exodus/stasis-plugins": "1.0.0-rc.13",
+    "@exodus/stasis-core": "1.0.0-rc.14",
+    "@exodus/stasis-plugins": "1.0.0-rc.14",
     "@preventive/archive": "^1.5.0",
     "@preventive/deptree": "^1.6.0",
     "@preventive/lockfile": "^1.5.0",
