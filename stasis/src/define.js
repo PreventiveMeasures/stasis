@@ -4,6 +4,8 @@ import { isPlainObject, memoized } from '@exodus/stasis-core/util'
 
 // What Metro's release build (`dev: false`) inlines and its prelude gives the globals: --metro's default defines.
 export const METRO_RELEASE_DEFINE = Object.freeze({ __DEV__: false, 'process.env.NODE_ENV': 'production' })
+// stasis.config.json's `production: true`: beneath every other define, which may give the name another value.
+export const PRODUCTION_DEFINE = Object.freeze({ 'process.env.NODE_ENV': 'production' })
 
 const NAME = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/u
 

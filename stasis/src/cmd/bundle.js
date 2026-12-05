@@ -659,14 +659,22 @@ function assertPolicies(name, { builds = [], builts = [], bundle, root, host = d
   parsePolicy(label, readConfigFile(name, root, host))?.assertArtifact(bundle, { links })
 }
 
-function configFlag(key, name, cwd, host) {
-  const value = readConfigFile(name, cwd, host)?.[key]
-  if (value === undefined) return true
+function flagOf(config, key, fallback) {
+  const value = config?.[key]
+  if (value === undefined) return fallback
   if (typeof value !== 'boolean') throw new TypeError(`${CONFIG_FILE}: ${key} must be true or false, got ${JSON.stringify(value)}`)
   return value
 }
 
-export const installsDevDependencies = (name, cwd, host) => configFlag('installDevDependencies', name, cwd, host)
+const configFlag = (key, name, cwd, host) => flagOf(readConfigFile(name, cwd, host), key, true)
+
+export const isProduction = (config) => flagOf(config, 'production', false)
+
+// `production: true` lays out a production install, unless installDevDependencies is set true.
+export function installsDevDependencies(name, cwd, host) {
+  const config = readConfigFile(name, cwd, host)
+  return flagOf(config, 'installDevDependencies', !isProduction(config))
+}
 
 export const configuredLockfiles = (name, cwd, host) => parseLockfilesOption(`${name}: ${CONFIG_FILE}`, readConfigFile(name, cwd, host)?.lockfiles)
 

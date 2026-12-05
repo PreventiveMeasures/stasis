@@ -475,6 +475,52 @@ describe('stasis build (spawned, concurrent)', { concurrency: CONCURRENCY }, () 
     t.assert.match(bad.stderr, /stasis build: the artifact's stasis\.config\.json: define must be a string or an array of strings/u)
   }))
 
+  test("build defines process.env.NODE_ENV as \"production\" where the artifact's stasis.config.json sets production, beneath its define and the flags", withTmp(async (t, tmp) => {
+    const write = (config) => writeFileSync(join(tmp, 'app.code.br'), brotliCompressSync(JSON.stringify({
+      version: 1,
+      config: { scope: 'full' },
+      entries: ['src/entry.js'],
+      sources: { '.': { name: 'x', version: '0.0.0', files: { 'src/entry.js': 'console.log(process.env.NODE_ENV)\n', 'stasis.config.json': JSON.stringify(config) } } },
+      modules: {},
+      formats: { 'src/entry.js': 'module', 'stasis.config.json': 'json' },
+      imports: { '*': {} },
+    })))
+    const built = async (config, flags = []) => {
+      write(config)
+      const r = await runCli(['build', ...flags, '--output=out.js', 'app.code.br'], { cwd: tmp })
+      t.assert.equal(r.status, 0, r.stderr)
+      return { printed: runNode(t, join(tmp, 'out.js')).trim(), stderr: r.stderr }
+    }
+    // Named in its entries or not.
+    for (const config of [{ extra: [], production: true }, { extra: [], production: true, entries: { 'src/entry.js': { jsx: true } } }]) {
+      // eslint-disable-next-line no-await-in-loop -- one artifact, rewritten for each config
+      const { printed, stderr } = await built(config)
+      t.assert.equal(printed, 'production', JSON.stringify(config))
+      t.assert.match(stderr, /src\/entry\.js: --define=process\.env\.NODE_ENV="production", as stasis\.config\.json's production sets/u)
+    }
+    // Replaced by the config's define, an entry's, or a flag, for the name it gives.
+    const replaced = [
+      [{ extra: [], production: true, define: 'process.env.NODE_ENV="staging"' }, []],
+      [{ extra: [], production: true, entries: { 'src/entry.js': { define: 'process.env.NODE_ENV="staging"' } } }, []],
+      [{ extra: [], production: true }, ['--define=process.env.NODE_ENV="staging"']],
+    ]
+    for (const [config, flags] of replaced) {
+      // eslint-disable-next-line no-await-in-loop -- one artifact, rewritten for each config
+      const { printed, stderr } = await built(config, flags)
+      t.assert.equal(printed, 'staging', JSON.stringify([config, flags]))
+      t.assert.doesNotMatch(stderr, /production sets/u)
+    }
+    // Beside another define, kept.
+    t.assert.equal((await built({ extra: [], production: true, define: '__DEV__=false' })).printed, 'production')
+    // Left to the environment where production is false.
+    await built({ extra: [], production: false })
+    t.assert.match(readFileSync(join(tmp, 'out.js'), 'utf8'), /process\.env\.NODE_ENV/u)
+    write({ production: 'yes' })
+    const bad = await runCli(['build', '--output=bad.js', 'app.code.br'], { cwd: tmp })
+    t.assert.notEqual(bad.status, 0)
+    t.assert.match(bad.stderr, /stasis build: the artifact's stasis\.config\.json: production must be true or false, got "yes"/u)
+  }))
+
   test("build takes the options of a glob pattern in the artifact's stasis.config.json's entries that matches the entry", withTmp(async (t, tmp) => {
     const write = (entries, entry = 'apps/a/src/index.js') => writeFileSync(join(tmp, 'app.code.br'), brotliCompressSync(JSON.stringify({
       version: 1,

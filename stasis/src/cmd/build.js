@@ -13,7 +13,7 @@ import { bundleDirHost } from '@exodus/stasis-plugins/metro-native'
 import { assetsDestFiles } from '@preventive/rn/assets-dest.js'
 import { assetData, assetModule } from '@preventive/rn/metro-assets.js'
 import { HERMES_UNSUPPORTED, createBabelConfigTransform, createHermesTransform } from '../babel.js'
-import { METRO_RELEASE_DEFINE } from '../define.js'
+import { METRO_RELEASE_DEFINE, PRODUCTION_DEFINE } from '../define.js'
 import { FLOW_EXTS, hasFlowPragma, stripFlow } from '../flow.js'
 import { assetRegistryResolver } from '../metro-resolver.js'
 import { parseFileWithKind } from '../parse.js'
@@ -183,13 +183,15 @@ function withConfigOptions(state, entry, flags) {
   }
   const entries = config?.entries
   const shared = config?.define !== undefined
+  const production = config?.production ?? false
+  if (typeof production !== 'boolean') throw new Error(`${carried}: production must be true or false, got ${JSON.stringify(production)}`)
   if (entries !== undefined && !isPlainObject(entries)) throw new Error(`${carried}: entries must be an object`)
   // As `stasis bundle` names it.
   const what = (key) => `${carried}: entries ${JSON.stringify(key)}`
   const matches = (key) => isGlobPattern(key) && !hasNodeModulesSegment(entry) && posix.matchesGlob(entry, entryGlob(what(key), key))
   const keys = Object.keys(entries ?? {})
   const name = keys.find((key) => toPosix(relative(state.root, resolve(state.root, key))) === entry) ?? keys.find(matches)
-  if (name === undefined && !shared) return flags
+  if (name === undefined && !shared && !production) return flags
   const options = name === undefined ? {} : entries[name]
   const named = what(name)
   if (!isPlainObject(options)) throw new Error(`${named} must be an object of options`)
@@ -211,6 +213,8 @@ function withConfigOptions(state, entry, flags) {
     if (eq <= 0) throw new Error(`${defineWhat} must be KEY=VALUE (got '${pair}')`)
     configured[pair.slice(0, eq)] = pair.slice(eq + 1)
   }
+  // Beneath the config's other defines and the flags, as `stasis bundle` scans it.
+  const produced = production ? Object.entries(PRODUCTION_DEFINE).filter(([key]) => !Object.hasOwn(configured, key) && !Object.hasOwn(flags.define, key)) : []
   let { loader, flow, define, metro } = flags
   const taken = []
   if (options.jsx === true && loader['.js'] === undefined) {
@@ -238,6 +242,10 @@ function withConfigOptions(state, entry, flags) {
   }
   if (taken.length > 0) console.warn(`[stasis] ${entry}: ${taken.join(' ')}, as ${CONFIG_FILE}'s entries ${JSON.stringify(name)} sets`)
   if (shared && defined.length > 0) console.warn(`[stasis] ${entry}: ${defined.join(' ')}, as ${CONFIG_FILE}'s define sets`)
+  if (produced.length > 0) {
+    define = { ...Object.fromEntries(produced.map(([key, value]) => [key, JSON.stringify(value)])), ...define }
+    console.warn(`[stasis] ${entry}: ${produced.map(([key, value]) => `--define=${key}=${JSON.stringify(value)}`).join(' ')}, as ${CONFIG_FILE}'s production sets`)
+  }
   return { loader, flow, define, metro }
 }
 

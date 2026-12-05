@@ -49,8 +49,9 @@ const DERIVED = {
   replaceLockfile: ({ lock }) => lock === 'replace',
   values: ({ scope }) => ({ scope }),
 }
-const TREE_FLAGS = ['installDevDependencies', 'lazyDependencies', 'generatePrisma']
-const CONFIG_FILE_KEYS = [...OPTION_KEYS.filter((key) => key !== 'lockFile' && key !== 'bundle'), 'extra', 'entries', 'define', ...TREE_FLAGS, 'lockfiles', ...POLICY_KEYS]
+// Booleans only the file sets, read by the builds (`production` by their defines and installDevDependencies' default).
+const FILE_FLAGS = ['production', 'installDevDependencies', 'lazyDependencies', 'generatePrisma']
+const CONFIG_FILE_KEYS = [...OPTION_KEYS.filter((key) => key !== 'lockFile' && key !== 'bundle'), 'extra', 'entries', 'define', ...FILE_FLAGS, 'lockfiles', ...POLICY_KEYS]
 const CONFIG_FILE_LOCK = 'frozen'
 
 export const assertKnownKeys = (keys, known, what) => {
@@ -184,7 +185,7 @@ export class Config {
       // `stasis bundle`'s, validated there; the policy's, below.
       if (key === 'entries' || key === 'define' || POLICY_KEYS.includes(key)) continue
       // A run takes node_modules as installed, but a value github-bundle would refuse is refused here too.
-      if (TREE_FLAGS.includes(key)) {
+      if (FILE_FLAGS.includes(key)) {
         if (typeof config[key] !== 'boolean') throw new TypeError(`stasis.config.json: ${key} must be true or false, got ${JSON.stringify(config[key])}`)
       } else if (key === 'lockfiles') parseLockfilesOption(CONFIG_FILE, config.lockfiles)
       else if (key === 'resources') this.#opts.resources = parseResourcesOption(CONFIG_FILE, config.resources)
