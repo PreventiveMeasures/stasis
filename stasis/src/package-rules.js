@@ -6,7 +6,7 @@ import { CONFIG_FILE, JS_EXTENSIONS, classifyFormat, isPathWithin, memoized, toP
 import { WRAPPERS } from './define.js'
 import { ancestors } from './loaders/paths.js'
 import { isFile, realpathOr } from './resolve-typescript.js'
-import { getParser, walkAst } from './scan.js'
+import { getParser, isImportMeta, patternNames, walkAst } from './scan.js'
 
 // Files a package reads at runtime by a path no import spells. Each rule names the package, its modules that read
 // them, and how to find the files from the bundled sources.
@@ -14,7 +14,6 @@ import { getParser, walkAst } from './scan.js'
 const FOLDER_KEY = 'migrationsFolder'
 const MAX_DEPTH = 8
 
-const isImportMeta = (node, name) => node?.type === 'MemberExpression' && node.object.type === 'MetaProperty' && node.property.name === name
 const calleeName = ({ callee }) => (callee.type === 'Identifier' ? callee.name : callee.type === 'MemberExpression' && callee.object.type === 'Identifier' ? callee.property.name : undefined)
 
 // The path `node` spells in `file` run from `cwd`, or null where only the run knows it.
@@ -56,25 +55,6 @@ function staticPath(node, file, cwd, consts, depth = 0) {
   }
 }
 
-const namesIn = (pattern) => {
-  switch (pattern?.type) {
-    case 'Identifier':
-      return [pattern.name]
-    case 'ObjectPattern':
-      return pattern.properties.flatMap((property) => namesIn(property.type === 'RestElement' ? property.argument : property.value))
-    case 'ArrayPattern':
-      return pattern.elements.flatMap(namesIn)
-    case 'AssignmentPattern':
-      return namesIn(pattern.left)
-    case 'RestElement':
-      return namesIn(pattern.argument)
-    case 'TSParameterProperty':
-      return namesIn(pattern.parameter)
-    default:
-      return []
-  }
-}
-
 function migrationsFolders(file, source, cwd) {
   let program
   try {
@@ -91,13 +71,13 @@ function migrationsFolders(file, source, cwd) {
     if (node.type === 'ObjectPattern') return []
     if (node.type === 'VariableDeclaration') {
       for (const { id, init } of node.declarations) {
-        bind(namesIn(id))
+        bind(patternNames(id))
         if (node.kind === 'const' && id.type === 'Identifier') inits.set(id.name, init)
       }
     }
-    if (node.params) bind(node.params.flatMap(namesIn))
+    if (node.params) bind(node.params.flatMap((param) => patternNames(param)))
     if (/Function|Class/u.test(node.type) && node.id) bind([node.id.name])
-    if (node.type === 'CatchClause') bind(namesIn(node.param))
+    if (node.type === 'CatchClause') bind(patternNames(node.param))
     if (node.type.startsWith('Import') && node.local) bind([node.local.name])
     if (node.type === 'Property' && !node.computed && (node.key.name ?? node.key.value) === FOLDER_KEY) values.push(node.value)
     return undefined

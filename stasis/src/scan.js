@@ -9,9 +9,9 @@ import { excludedText } from '@exodus/stasis-core/policy'
 import { classifyExtension, classifyFormat, JS_EXTENSIONS, nestedMap, relativeEscapes, stylesheetFormat, upsert } from '@exodus/stasis-core/util'
 import { CSS_KINDS, createCssResolver, cssRequests, cssSpecifiers } from './css.js'
 import { resolveConditions } from './resolve-fields.js'
-import { inNodeModules, isPathRequest, locatePackage, outsideNodeModules, ownPackage, realpathOr, resolveTypescriptFallback, typescriptAliasTargets, typescriptSource } from './resolve-typescript.js'
+import { inNodeModules, isFile, isPathRequest, locatePackage, outsideNodeModules, ownPackage, realpathOr, resolveTypescriptFallback, typescriptAliasTargets, typescriptSource } from './resolve-typescript.js'
 import { RELATIVE_REQUEST } from './resolve-node.js'
-import { branchFolder, parseDefine } from './define.js'
+import { FUNCTIONS, SKIP_KEYS, WRAPPERS, branchFolder, parseDefine } from './define.js'
 import { diskHost } from '@exodus/stasis-core/host'
 import { hostMemo } from './vfs-bundle/lazy.js'
 import { FLOW_EXTS, hasFlowPragma, stripFlow } from './flow.js'
@@ -109,13 +109,13 @@ export const URL_KIND = 'url'
 export const REQUIRE_KINDS = new Set(['require', RESOLVE_KIND])
 
 const unwrapped = (node) => {
-  while (node?.type === 'ParenthesizedExpression') node = node.expression
+  while (WRAPPERS.has(node?.type)) node = node.expression
   return node
 }
 const isNamed = (node, name) => node?.type === 'Identifier' && node.name === name
 const propertyNamed = (node, name) => node.type === 'MemberExpression' && !node.computed && isNamed(node.property, name)
 
-const isImportMeta = (node, name) => {
+export const isImportMeta = (node, name) => {
   node = unwrapped(node)
   return node?.type === 'MemberExpression' && propertyNamed(node, name) && node.object.type === 'MetaProperty' &&
     isNamed(node.object.meta, 'import') && isNamed(node.object.property, 'meta')
@@ -140,10 +140,7 @@ const URL_SCHEME = /^[a-z][a-z\d+.-]*:/iu
 const fileUrlSpec = (spec) => spec !== null && spec !== '' && !URL_SCHEME.test(spec) && !/^[/\\]/u.test(spec) &&
   !/(?:^|\/)\.{0,2}(?:[?#].*)?$/u.test(spec)
 
-const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
-const SCOPE_SKIP_KEYS = new Set(['type', 'loc', 'range', 'start', 'end', 'typeAnnotation', 'returnType', 'typeParameters', 'typeArguments'])
-
-function patternNames(node, names = []) {
+export function patternNames(node, names = []) {
   if (!node) return names
   if (node.type === 'Identifier') names.push(node.name)
   else if (node.type === 'ObjectPattern') for (const p of node.properties) patternNames(p.type === 'RestElement' ? p.argument : p.value, names)
@@ -161,7 +158,7 @@ function patternNames(node, names = []) {
 function createdRequireCalls(program) {
   const scopes = new Map()
   const declare = (scope, name, bound) => {
-    const names = upsert(scopes, scope, () => new Map())
+    const names = nestedMap(scopes, scope)
     names.set(name, names.has(name) && names.get(name) !== bound ? 'other' : bound)
   }
   const declarations = (node, scope) => {
@@ -170,7 +167,7 @@ function createdRequireCalls(program) {
       return
     }
     if (!node || typeof node !== 'object' || typeof node.type !== 'string' || node.declare === true) return
-    if (FUNCTION_TYPES.has(node.type)) {
+    if (FUNCTIONS.has(node.type)) {
       if (node.type === 'FunctionDeclaration' && node.id) declare(scope, node.id.name, 'other')
       // A function expression's own name is bound within it.
       if (node.type !== 'FunctionDeclaration' && node.id) declare(node, node.id.name, 'other')
@@ -185,7 +182,7 @@ function createdRequireCalls(program) {
     } else if (node.type === 'ClassDeclaration' && node.id) declare(scope, node.id.name, 'other')
     else if (node.type === 'CatchClause') for (const name of patternNames(node.param)) declare(scope, name, 'other')
     else if (node.type === 'ImportSpecifier' || node.type === 'ImportDefaultSpecifier' || node.type === 'ImportNamespaceSpecifier') declare(scope, node.local.name, 'other')
-    for (const key of Object.keys(node)) if (!SCOPE_SKIP_KEYS.has(key)) declarations(node[key], scope)
+    for (const key of Object.keys(node)) if (!SKIP_KEYS.has(key)) declarations(node[key], scope)
   }
   declarations(program, program)
   const calls = new Map()
@@ -202,7 +199,7 @@ function createdRequireCalls(program) {
       return
     }
     if (!node || typeof node !== 'object' || typeof node.type !== 'string') return
-    if (FUNCTION_TYPES.has(node.type)) chain = [...chain, node]
+    if (FUNCTIONS.has(node.type)) chain = [...chain, node]
     else if (node.type === 'CallExpression') {
       const callee = unwrapped(node.callee)
       const resolves = propertyNamed(callee, 'resolve')
@@ -211,7 +208,7 @@ function createdRequireCalls(program) {
       if (bound === 'own') calls.set(node, resolves ? RESOLVE_KIND : 'require')
       else if (bound === 'foreign' && resolves && isNamed(through, 'require')) calls.set(node, null)
     }
-    for (const key of Object.keys(node)) if (!SCOPE_SKIP_KEYS.has(key)) visit(node[key], chain)
+    for (const key of Object.keys(node)) if (!SKIP_KEYS.has(key)) visit(node[key], chain)
   }
   visit(program, [program])
   return calls
@@ -784,7 +781,7 @@ export class Scan {
       } catch {
         return // an encoded `/`, which names no file
       }
-      if (!this.host.stat(path)?.isFile() || this.excludes?.(path) !== undefined) return
+      if (!isFile(path, this.host) || this.excludes?.(path) !== undefined) return
       const real = realpathOr(path, this.host)
       const code = RESOLVABLE_EXTS.has(extname(real)) || stylesheetFormat(real) !== undefined
       const child = pathToFileURL(real).toString()

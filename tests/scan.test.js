@@ -795,8 +795,8 @@ test('scan follows node-gyp-build\'s prebuilds through a tree laid out in memory
   }
 }))
 
-// The files a scan of `entry` under `define` reaches, by name.
-const reached = (entry, define) => [...scan([entry], { define }).files.keys()].map((url) => basename(url)).toSorted()
+// The files a scan of `entry` under `define` (and `options`) reaches, by name.
+const reached = (entry, define, options) => [...scan([entry], { define, ...options }).files.keys()].map((url) => basename(url)).toSorted()
 
 // One file per branch: `x.js` is reached exactly where the branch that requires it can run.
 const writeBranches = (dir, entry, source, names) => {
@@ -2174,6 +2174,7 @@ test('scan follows require.resolve() of a literal as a require()\'s resolution, 
     'node_modules/tw/other.cjs': 'module.exports = 2\n',
     'a.cjs': "require('tw')\n",
     'b.mjs': "import 'tw'\n",
+    'c.cjs': "try { require.resolve('optional') } catch {}\n",
   })
   const result = scan([join(tmp, 'a.cjs'), join(tmp, 'b.mjs')])
   t.assert.deepStrictEqual(result.unresolved, [])
@@ -2208,7 +2209,6 @@ test('scan follows require.resolve() of a literal as a require()\'s resolution, 
   // None where `references` is off, as Metro takes none.
   t.assert.deepStrictEqual(scan([join(tmp, 'b.mjs')], { references: false }).toRelative(tmp).files.get('node_modules/tw/index.mjs').edges.map(({ spec }) => spec), ['node:module'])
   // A miss falls through, as require.resolve() throws where it's called.
-  writeFileSync(join(tmp, 'c.cjs'), "try { require.resolve('optional') } catch {}\n")
   t.assert.deepStrictEqual(scan([join(tmp, 'c.cjs')]).unresolved.map(({ kind, spec, reason }) => ({ kind, spec, reason })), [{ kind: 'require-resolve', spec: 'optional', reason: 'MODULE_NOT_FOUND' }])
 }))
 
@@ -2224,9 +2224,8 @@ test('scan carries the file new URL(\'<file>\', import.meta.url) names: code as 
     'worker.js': "import './dep.mjs'\n",
     'dep.mjs': 'export {}\n',
     'lib.d.ts': 'export {}\n',
+    'sub/index.mjs': "new URL('../lib_bg.wasm', import.meta.url)\n",
   })
-  mkdirSync(join(tmp, 'sub'))
-  writeFileSync(join(tmp, 'sub', 'index.mjs'), "new URL('../lib_bg.wasm', import.meta.url)\n")
   const result = scan([join(tmp, 'index.mjs'), join(tmp, 'sub', 'index.mjs')])
   t.assert.deepStrictEqual(result.unresolved, [])
   const { files, imports } = result.toRelative(tmp)
@@ -2239,7 +2238,7 @@ test('scan carries the file new URL(\'<file>\', import.meta.url) names: code as 
   t.assert.ok(files.has('dep.mjs'))
   t.assert.deepStrictEqual([...imports.values()].flatMap((byParent) => [...byParent.keys()]), ['worker.js'])
   // Not followed where `references` is off, as Metro takes none.
-  t.assert.deepStrictEqual([...scan([join(tmp, 'index.mjs')], { references: false }).files.keys()].map((url) => basename(url)), ['index.mjs'])
+  t.assert.deepStrictEqual(reached(join(tmp, 'index.mjs'), undefined, { references: false }), ['index.mjs'])
 }))
 
 test('scan edgeConditions gives a custom resolver import or require by the edge\'s kind, as Turbopack does', withTmp((t, tmp) => {
@@ -2254,7 +2253,7 @@ test('scan edgeConditions gives a custom resolver import or require by the edge\
     asked.push([spec, [...conditions].toSorted()])
     return spec === 'dual' ? { url: pathToFileURL(join(tmp, 'node_modules/dual', conditions.has('import') ? 'esm.mjs' : 'cjs.cjs')).toString() } : { builtin: true }
   }
-  const children = (options) => [...scan([join(tmp, 'index.mjs')], { resolve, conditions: ['browser'], ...options }).files.keys()].map((url) => basename(url)).toSorted()
+  const children = (options) => reached(join(tmp, 'index.mjs'), undefined, { resolve, conditions: ['browser'], ...options })
   // By the file's format, as esbuild, webpack and Metro take it.
   t.assert.deepStrictEqual(children({}), ['esm.mjs', 'index.mjs'])
   t.assert.deepStrictEqual(children({ edgeConditions: true }), ['cjs.cjs', 'esm.mjs', 'index.mjs'])

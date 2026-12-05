@@ -502,7 +502,7 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   // --next's Turbopack scans parse each file as this one does.
   const parses = next ? new Map() : null
   const scanned = scan(absEntries, { ...scanOptions, ...typescriptOptions, resources: resourceSet, memo: memo ? nestedMap(memo, 'js') : null, parses, missTargets: generated !== undefined })
-  if (memo && host.touches() > 0) throw new Error('buildJsBundle: this round reads a package not unpacked yet')
+  assertUnpacked(memo, host)
   // Next's package, whose files --next carries, holds the root as the app's dependencies do.
   const nextPackages = next ? absEntries.filter(isNextConfig).map((file) => requireFrom(dirname(file), 'next/package.json', host)).filter((file) => file !== undefined) : []
   // A root holding a stasis file is the project's own choice, whose config the build takes.
@@ -512,19 +512,18 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
     if (root !== state.root) state = new State(baseDir, { ...stateOptions, env: { ...env, PROJECT_CWD: root } })
   }
   const root = ` at ${relative(baseDir, state.root) || '.'}${rootedBy(state.root, host, ', which can be removed if stale')}`
-  const { scanner, leftOut } = withinRoot(scanned, (url) => isPathWithin(state.root, fileURLToPath(url)), (url) => {
-    throw new Error(`buildJsBundle: ${relative(baseDir, fileURLToPath(url))} is outside the project root${root}`)
-  })
+  const within = (url) => isPathWithin(state.root, fileURLToPath(url))
+  const { scanner, leftOut } = withinRoot(scanned, within, outsideRoot(baseDir, root))
   // Its toolchain's graph beside the app's, which takes a file of both, and its edges. Once it's traced, what the app
   // reaches of a package it carries whole is carried, though no resource of the app's (WASM or data a package of it reads).
   // Its misses there are the toolchain's to quiet.
-  const traced = next ? nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typescriptOptions, memo }) : { scanned: [], files: [], carried: () => false, quiet: () => false }
+  const traced = next ? nextToolchainOf(state, { scanner, baseDir, root, within, host, excludes, typescriptOptions, memo }) : { scanned: [], files: [], carried: () => false, quiet: () => false }
   reportScanIssues(...heardOf(scanner, leftOut, traced.quiet), { baseDir, generated, root, carried: (url) => scanner.files.has(url) || traced.carried(url) })
-  const compiled = next ? turbopackScans(absEntries.filter((file) => !isNextConfig(file)), { scanOptions: { ...scanOptions, ...typescriptOptions, resources: resourceSet }, typescriptOptions, define, parses, memo, host, baseDir, root, within: (url) => isPathWithin(state.root, fileURLToPath(url)), carried: (url) => scanner.files.has(url) || traced.carried(url) }) : []
+  const compiled = next ? turbopackScans(absEntries.filter((file) => !isNextConfig(file)), { scanOptions: { ...scanOptions, ...typescriptOptions, resources: resourceSet }, typescriptOptions, define, parses, memo, host, baseDir, root, within, carried: (url) => scanner.files.has(url) || traced.carried(url) }) : []
   // A route's server runs what Turbopack compiles of a package under Node too.
   const reached = new Set([scanner, ...compiled].flatMap(({ files }) => [...files.keys()]))
   const reads = packageReads([...reached].map((url) => fileURLToPath(url)), { host, baseDir, within: (path) => isPathWithin(state.root, path), excludes })
-  if (memo && host.touches() > 0) throw new Error('buildJsBundle: this round reads a package not unpacked yet')
+  assertUnpacked(memo, host)
   const scans = [...traced.scanned, { scanner, leftOut, reasonOf: () => 'bundle' }]
   for (const { scanner: { files }, reasonOf } of scans) {
     for (const [url, info] of files) {
@@ -574,17 +573,14 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
 // runs is the app's as its imports are (`bundle`); what only the build reads, NEXT_BUILD's.
 const NEXT_BUILD = 'bundle:next:build'
 
-function nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typescriptOptions, memo }) {
+function nextToolchainOf(state, { scanner, baseDir, root, within, host, excludes, typescriptOptions, memo }) {
   if (!state.config.full) throw new Error(`buildJsBundle: --next can't build a ${state.config.scope}-scope bundle`)
   const label = "Next's toolchain"
   const traced = traceNextToolchain('buildJsBundle', [...scanner.entries].map((url) => fileURLToPath(url)), {
     host, root: state.root, reached: [...scanner.files.keys()], excludes, ...typescriptOptions, memo: memo ? nestedMap(memo, label) : null, shown: (path) => toPosix(relative(baseDir, path)),
   })
-  if (memo && host.touches() > 0) throw new Error('buildJsBundle: this round reads a package not unpacked yet')
-  const within = (url) => isPathWithin(state.root, fileURLToPath(url))
-  const outside = (url) => {
-    throw new Error(`buildJsBundle: ${relative(baseDir, fileURLToPath(url))}, of ${label}, is outside the project root${root}`)
-  }
+  assertUnpacked(memo, host)
+  const outside = outsideRoot(baseDir, root, label)
   const { scanner: toolchain, leftOut } = withinRoot(traced.scanner, within, outside)
   reportScanIssues(...heardOf(toolchain, leftOut, traced.quiet), { baseDir, label, root })
   const urls = traced.files.map((file) => pathToFileURL(file).toString())
@@ -627,13 +623,21 @@ function turbopackScans(entries, { scanOptions, typescriptOptions, define, parse
       ...typescriptOptions, host, kept: memo ? nestedMap(memo, `${what}s`) : undefined,
     })
     const scanned = scan(entries, { ...scanOptions, conditions: extras, resolve: resolver, edgeConditions: true, parses, memo: memo ? nestedMap(memo, what) : null })
-    if (memo && host.touches() > 0) throw new Error('buildJsBundle: this round reads a package not unpacked yet')
-    const { scanner } = withinRoot(scanned, within, (url) => {
-      throw new Error(`buildJsBundle: ${relative(baseDir, fileURLToPath(url))}, of ${what}, is outside the project root${root}`)
-    })
+    assertUnpacked(memo, host)
+    const { scanner } = withinRoot(scanned, within, outsideRoot(baseDir, root, what))
     reportScanIssues({ ...scanner, unresolved: [], parseErrors: [] }, [], { baseDir, label: what, root, carried: (url) => scanner.files.has(url) || carried(url) })
     return scanner
   })
+}
+
+// A lazy tree's round reads only the packages unpacked so far.
+function assertUnpacked(memo, host) {
+  if (memo && host.touches() > 0) throw new Error('buildJsBundle: this round reads a package not unpacked yet')
+}
+
+// The error of a file outside the project root, of the graph `of` names, or the app's.
+const outsideRoot = (baseDir, root, of) => (url) => {
+  throw new Error(`buildJsBundle: ${relative(baseDir, fileURLToPath(url))}${of === undefined ? '' : `, of ${of},`} is outside the project root${root}`)
 }
 
 // A scan's misses, but those `quiet` takes for no miss.
