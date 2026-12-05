@@ -920,9 +920,26 @@ export async function configuredLockfiles({ directory = '', list, read }) {
   })
 }
 
-async function besideLockfiles({ directory, names, list, read }) {
+async function besideLockfiles({ directory, names, entries = [], list, read }) {
   const listed = await list(directory)
-  return Promise.all(names.filter((name) => listed.includes(name)).map(async (name) => ({ path: pathIn(directory, name), text: await read(pathIn(directory, name)) })))
+  const beside = await Promise.all(names.filter((name) => listed.includes(name)).map(async (name) => ({ path: pathIn(directory, name), text: await read(pathIn(directory, name)) })))
+  const ofEntries = names.includes('soldeer.lock') && !listed.includes('soldeer.lock') && entries.length > 0 ? await entryLockfiles({ directory, entries, list, read }) : null
+  return [...beside, ...(ofEntries ?? []).filter((one) => posix.basename(one.path) === 'soldeer.lock')]
+}
+
+// As github-bundle lays out, where no lockfile installs the directory, the tree of the one lockfile installing each
+// entry, of whichever package manager; null where an entry is the directory's own, which is refused as it is.
+async function entryLockfiles({ directory = '', entries, list, read }) {
+  const dirs = [...new Set(entries.map((entry) => repoDir(posix.dirname(pathIn(directory, entry)))))]
+  if (dirs.includes(directory)) return null
+  const none = unless((error) => error instanceof ValidateError && error.code === 'no-lockfile', [])
+  const each = await Promise.all(dirs.map(async (dir) => {
+    const found = (await Promise.all(['npm', 'soldeer'].map((ecosystem) => repositoryLockfiles({ directory: dir, ecosystems: new Set([ecosystem]), list, read }).catch(none)))).flat()
+    if (found.length === 0) throw new ValidateError('no-lockfile', `no lockfile at or above ${dir} installs the bundle's entries there (pnpm-lock.yaml, package-lock.json, npm-shrinkwrap.json, yarn.lock, soldeer.lock): give --lockfile=path, or --no-lockfile to hold its dependencies to their registry alone`)
+    if (found.length > 1) throw new ValidateError('lockfile-ambiguous', `more than one lockfile installs ${dir}: ${found.map((one) => one.path).join(', ')}; give --lockfile=path`)
+    return found
+  }))
+  return [...new Map(each.flat().map((one) => [one.path, one])).values()]
 }
 
 // As the build finds them, in a sparse tree of the directories at and above `directory`.
@@ -943,7 +960,7 @@ export async function repositoryLockfiles({ directory = '', ecosystems, entries 
   await Promise.all(dirs.flatMap((dir, index) => listed[index].map(async (name) => {
     if (manifests.has(name)) files[pathIn(dir, name)] = await read(pathIn(dir, name))
     // npm reads npm-shrinkwrap.json in place of package-lock.json, at the root it finds by either.
-    else if (LOCKFILES.has(name) || name === 'pnpm-workspace.yaml') files[pathIn(dir, name === 'npm-shrinkwrap.json' ? 'package-lock.json' : name)] ??= ''
+    else if (LOCKFILES.has(name) || ['pnpm-workspace.yaml', 'foundry.toml', 'soldeer.toml'].includes(name)) files[pathIn(dir, name === 'npm-shrinkwrap.json' ? 'package-lock.json' : name)] ??= ''
   })))
   const host = vfsHost(createVfs(files))
   const cwd = posix.resolve('/', directory || '.')
@@ -959,12 +976,9 @@ export async function repositoryLockfiles({ directory = '', ecosystems, entries 
       const names = listed[dirs.indexOf(fromRoot(root))]
       found.push(pathIn(fromRoot(root), pm === 'npm' && names.includes('npm-shrinkwrap.json') ? 'npm-shrinkwrap.json' : lockfileOf(pm)))
     }
-    // Where none installs the directory, the build lays out the tree of each lockfile installing an entry: one of
-    // the directory's own is refused as the directory is.
-    const entryDirs = [...new Set(entries.map((entry) => repoDir(posix.dirname(pathIn(directory, entry)))))]
-    if (found.length === 0 && entryDirs.length > 0 && !entryDirs.includes(directory)) {
-      const each = await Promise.all(entryDirs.map((dir) => repositoryLockfiles({ directory: dir, ecosystems: new Set(['npm']), list, read })))
-      ofEntries.push(...new Map(each.flat().map((one) => [one.path, one])).values())
+    const installing = found.length === 0 && entries.length > 0 ? await entryLockfiles({ directory, entries, list, read }) : null
+    if (installing !== null) {
+      ofEntries.push(...installing.filter((one) => LOCKFILES.get(posix.basename(one.path)) === 'npm'))
     } else {
       if (found.length === 0) {
         const bun = ['bun.lock', 'bun.lockb'].find((name) => lists(name))
@@ -975,6 +989,11 @@ export async function repositoryLockfiles({ directory = '', ecosystems, entries 
       if (found.length > 1) throw new ValidateError('lockfile-ambiguous', `more than one lockfile installs ${where}: ${found.join(', ')}; give --lockfile=path`)
       chosen.push(found[0])
     }
+  }
+  if (ecosystems.has('soldeer')) {
+    const root = ofLockfile(`${where}'s Soldeer project`, () => lockfileRoot(host, 'soldeer', cwd))
+    if (root === null) throw new ValidateError('no-lockfile', `no soldeer.lock at or above ${where} locks its Soldeer dependencies: give --lockfile=path, or --no-lockfile to hold them to their registry alone`)
+    chosen.push(pathIn(fromRoot(root), 'soldeer.lock'))
   }
   if (ecosystems.has('cargo')) {
     const lock = ofLockfile(`${where}'s Cargo workspace`, () => findCargoLock(cwd, host))
@@ -1172,7 +1191,7 @@ export async function validateRepository(plan, { repository = null, commit, dire
           ecosystems.size > 0 ? repositoryLockfiles({ directory, ecosystems, entries: plan.entries, list, read: readRepository }) : [],
           directoriesAlone ? repositoryLockfiles({ directory, ecosystems: new Set(['npm']), list, read: readRepository })
             .catch(unless((error) => error instanceof ValidateError && error.code === 'no-lockfile', [])) : [],
-          readsBeside ? besideLockfiles({ directory, names: beside, list, read: readRepository }) : [],
+          readsBeside ? besideLockfiles({ directory, names: beside, entries: plan.entries, list, read: readRepository }) : [],
         ])).flat().map((one) => ({ ...one, git, ...ofRepository(one.path) }))
     const held = files && lockedBy(files)
     for (const ecosystem of held ? ecosystems : []) {

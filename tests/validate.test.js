@@ -1404,11 +1404,28 @@ test("validate: a bundle rooted where no lockfile installs it holds each copy to
   const report = await validate(file, { client: repoClient(files), fetch: upstream() })
   t.assert.deepStrictEqual([report.status, report.lockfiles, report.problems], ['valid', ['app/pnpm-lock.yaml'], []])
   // An entry none installs is refused, as the build refuses it: one of the root's own, or one below it.
-  const refused = (where) => (error) => error.code === 'no-lockfile' && error.message.startsWith(`no lockfile at or above ${where} locks its npm packages`)
   write(['app/src/main.js', 'main.js'])
-  await t.assert.rejects(validate(file, { client: repoClient({ ...files, 'main.js': '' }), fetch: upstream() }), refused("the repository's root"))
+  await t.assert.rejects(validate(file, { client: repoClient({ ...files, 'main.js': '' }), fetch: upstream() }), (error) => error.code === 'no-lockfile' && error.message.startsWith("no lockfile at or above the repository's root locks its npm packages"))
   write(['app/src/main.js', 'lib/x.js'])
-  await t.assert.rejects(validate(file, { client: repoClient({ ...files, 'lib/x.js': '' }), fetch: upstream() }), refused('lib'))
+  await t.assert.rejects(validate(file, { client: repoClient({ ...files, 'lib/x.js': '' }), fetch: upstream() }), (error) => error.code === 'no-lockfile' && error.message.startsWith("no lockfile at or above lib installs the bundle's entries there"))
+  // Each entry's of its own package manager: a Solidity project's beside, its soldeer.lock holding its dependencies.
+  const contracts = {
+    ...files,
+    'stasis.config.json': `${JSON.stringify({ entries: { 'app/src/main.js': {}, 'contracts/src/A.sol': {} } })}\n`,
+    'contracts/foundry.toml': '[profile.default]\n',
+    'contracts/soldeer.lock': `[[dependencies]]\nname = "zipped"\nversion = "1.0.0"\nurl = "https://soldeer.example/zipped.zip"\nchecksum = "${'c'.repeat(64)}"\nintegrity = "${'0'.repeat(64)}"\n`,
+    'contracts/src/A.sol': 'contract A {}\n',
+  }
+  writeBundle(file, { repo: { github: 'org/repo', commit }, entries: new Set(['app/src/main.js', 'contracts/src/A.sol']), modules: new Map([
+    ['.', { name: 'root', version: '1.0.0', files: { 'contracts/src/A.sol': 'contract A {}\n' } }],
+    ['app', { name: 'app', version: '1.0.0', files: { 'src/main.js': 'main\n' } }],
+    ['app/node_modules/.pnpm/ms@2.1.3/node_modules/ms', { name: 'ms', version: '2.1.3', files: { 'index.js': MS['index.js'] } }],
+    ['contracts/dependencies/zipped-1.0.0', { name: 'zipped', version: '1.0.0', ecosystem: 'soldeer', files: { 'a.sol': 'zipped\n' } }],
+  ]) })
+  const both = await validate(file, { client: repoClient(contracts), fetch: upstream() })
+  // ms valid; zipped, a Soldeer zip, locked but unverified, as one is.
+  t.assert.deepStrictEqual([both.status, both.problems, both.lockfiles.toSorted(), both.counts.packages, both.counts.validPackages, both.counts.lockFailures, both.packages.map(({ name, status, reason }) => [name, status, reason])],
+    ['incomplete', [], ['app/pnpm-lock.yaml', 'contracts/soldeer.lock'], 2, 1, 0, [['zipped', 'unverified', 'unsupported']]])
 }))
 
 test("validate: of several lockfiles, each copy held to the one of its tree alone, a version another tree's locks not locked by its own", withTmp(async (t, tmp) => {

@@ -393,7 +393,7 @@ export interface Lock {
 /** By its path, or by its hash alone, in a file of one of `names` in a patches directory. */
 export type LockedPatch = { hash: string; path: string } | { hash: string; names: string[] }
 
-/** The repository's lockfiles that install `directory`, as `lockedBy` takes them; where no npm one does, those installing `entries`. */
+/** The repository's lockfiles that install `directory` (of `ecosystems`: npm, cargo or soldeer), as `lockedBy` takes them; where no npm one does, the npm ones installing `entries`. */
 export function repositoryLockfiles(options: {
   directory?: string
   ecosystems: Set<string>
