@@ -478,9 +478,8 @@ test('next: true carries the module a config\'s plugin resolves by require.resol
     'postcss.config.mjs': "export default { plugins: { '@tailwindcss/postcss': {} } }\n",
     'node_modules/@tailwindcss/postcss/package.json': pkg('@tailwindcss/postcss', { main: 'dist/index.js' }),
     'node_modules/@tailwindcss/postcss/dist/index.js': "module.exports = require('@tailwindcss/node')\n",
-    'node_modules/@tailwindcss/node/package.json': pkg('@tailwindcss/node', { exports: { '.': { import: './dist/index.mjs', require: './dist/index.js' }, './esm-cache-loader': { default: './dist/esm-cache.loader.mjs' } } }),
+    'node_modules/@tailwindcss/node/package.json': pkg('@tailwindcss/node', { exports: { '.': './dist/index.js', './esm-cache-loader': { default: './dist/esm-cache.loader.mjs' } } }),
     'node_modules/@tailwindcss/node/dist/index.js': 'var se=require("node:module"),Bt=require("node:url");se.register?.((0,Bt.pathToFileURL)(require.resolve("@tailwindcss/node/esm-cache-loader")))\n',
-    'node_modules/@tailwindcss/node/dist/index.mjs': 'import*as F from"node:module";import{pathToFileURL as mn}from"node:url";function x(e){return e.resolve("@tailwindcss/node/other")}let e=F.createRequire(import.meta.url);F.register?.(mn(e.resolve("@tailwindcss/node/esm-cache-loader")))\n',
     'node_modules/@tailwindcss/node/dist/esm-cache.loader.mjs': 'export async function resolve(specifier, context, next) { return next(specifier, context) }\n',
   })
   const bundle = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })

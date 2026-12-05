@@ -44,7 +44,7 @@ const UNKNOWN = Symbol('unknown')
 // Gone by the time Metro folds (Babel keeps no parentheses, and TypeScript's are stripped first).
 export const WRAPPERS = new Set(['ParenthesizedExpression', 'TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'TSTypeAssertion'])
 const EQUALITY = new Set(['===', '!==', '==', '!='])
-export const SKIP_KEYS = new Set(['type', 'loc', 'range', 'start', 'end', 'typeAnnotation', 'returnType', 'typeParameters', 'typeArguments'])
+const SKIP_KEYS = new Set(['type', 'loc', 'range', 'start', 'end', 'typeAnnotation', 'returnType', 'typeParameters', 'typeArguments'])
 const BINDS = {
   __proto__: null,
   VariableDeclarator: 'id', ClassDeclaration: 'id', ClassExpression: 'id',
@@ -52,7 +52,7 @@ const BINDS = {
   ImportSpecifier: 'local', ImportDefaultSpecifier: 'local', ImportNamespaceSpecifier: 'local',
   CatchClause: 'param', AssignmentExpression: 'left', UpdateExpression: 'argument',
 }
-export const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
+const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
 
 // Read, plain property accesses alone, as Metro inlines them: not `process.env['NODE_ENV']` or `process.env?.NODE_ENV`.
 function memberPath(node, written = false) {

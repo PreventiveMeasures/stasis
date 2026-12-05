@@ -429,21 +429,6 @@ const listed = (items, line = (s) => s) => {
   return items.slice(0, 10).map((x) => `  ${line(x)}`).join('\n') + more
 }
 
-// Each of a scan's `imports` resolving to a file `carried` doesn't take.
-function uncarried(imports, carried) {
-  const missed = []
-  for (const byParent of imports.values()) {
-    for (const [parentURL, specMap] of byParent) {
-      for (const [spec, childURL] of specMap) if (!carried(childURL)) missed.push({ spec, parentURL, childURL })
-    }
-  }
-  return missed
-}
-
-const cantCarry = ({ spec, parentURL, childURL }, show) => `${spec} from ${show(parentURL)} resolves to ${show(childURL)}, which a source bundle can't carry`
-
-const brokenAtLoad = (fatal, where, typescript = false) => Object.assign(new Error(`JS bundle would be broken at load time${where}:\n${listed(fatal)}`), { resolvesUnderTypescript: typescript })
-
 // `carried`: whether the bundle carries a file, the scan's own by default.
 function reportScanIssues(scanner, leftOut, { baseDir, generated, label = '', root, carried = (url) => scanner.files.has(url) }) {
   const where = label ? ` (${label})` : ''
@@ -461,8 +446,16 @@ function reportScanIssues(scanner, leftOut, { baseDir, generated, label = '', ro
     }
   }
   for (const p of scanner.parseErrors) fatal.push(`parse error in ${show(p.url)}: ${p.message}`)
-  fatal.push(...uncarried(scanner.imports, carried).map((u) => cantCarry(u, show)))
-  if (fatal.length > 0) throw brokenAtLoad(fatal, where, typescript)
+  for (const byParent of scanner.imports.values()) {
+    for (const [parentURL, specMap] of byParent) {
+      for (const [spec, childURL] of specMap) {
+        if (!carried(childURL)) fatal.push(`${spec} from ${show(parentURL)} resolves to ${show(childURL)}, which a source bundle can't carry`)
+      }
+    }
+  }
+  if (fatal.length > 0) {
+    throw Object.assign(new Error(`JS bundle would be broken at load time${where}:\n${listed(fatal)}`), { resolvesUnderTypescript: typescript })
+  }
   if (tolerated.length > 0) {
     const summary = listed(tolerated, (u) => describeUnresolved(u, show))
     console.warn(`[stasis] Bundle has ${tolerated.length} unresolved import(s)${where}; they will fall through at load time:\n${summary}`)
@@ -520,13 +513,11 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
     if (root !== state.root) state = new State(baseDir, { ...stateOptions, env: { ...env, PROJECT_CWD: root } })
   }
   const root = ` at ${relative(baseDir, state.root) || '.'}${rootedBy(state.root, host, ', which can be removed if stale')}`
-  // Asked of each file and edge by each scan.
   const within = memoized((url) => isPathWithin(state.root, fileURLToPath(url)))
   const { scanner, leftOut } = withinRoot(scanned, within, outsideRoot(baseDir, root))
   if (next && !state.config.full) throw new Error(`buildJsBundle: --next can't build a ${state.config.scope}-scope bundle`)
-  // What `next build` compiles of the app besides, as Turbopack resolves it. A route's server runs what it compiles of a
-  // package under Node too.
-  const compiled = next ? turbopackScans(absEntries.filter((file) => !isNextConfig(file)), { scanOptions: jsScanOptions, parses, memo, baseDir, root, within }) : { files: new Map(), elsewhere: [] }
+  // What `next build` compiles of the app, as Turbopack resolves it.
+  const compiled = next ? turbopackScans(absEntries.filter((file) => !isNextConfig(file)), { scanOptions: jsScanOptions, parses, memo, baseDir, root, within }) : { files: new Map(), contexts: [] }
   const reached = new Set([...scanner.files.keys(), ...compiled.files.keys()])
   // Its toolchain's graph beside the app's, which takes a file of both, and its edges. Once it's traced, what the app
   // reaches of a package it carries whole is carried, though no resource of the app's (WASM or data a package of it reads).
@@ -534,13 +525,8 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   const traced = next ? nextToolchainOf(state, { scanner, reached, baseDir, root, within, host, excludes, typescriptOptions, memo }) : { scanned: [], files: [], carried: () => false, quiet: () => false }
   const carried = (url) => reached.has(url) || traced.carried(url)
   reportScanIssues(...heardOf(scanner, leftOut, traced.quiet), { baseDir, generated, root, carried })
-  // A context's misses and parse errors are Node's scan's to report, the same files but a branch Node takes no part of;
-  // a resolution the bundle can't carry would break `next build`.
-  const unborne = compiled.elsewhere.filter(({ childURL }) => !carried(childURL))
-  if (unborne.length > 0) {
-    const show = (url) => displayPath(url, baseDir)
-    throw brokenAtLoad(unborne.map((u) => cantCarry(u, show)), ` (${[...new Set(unborne.map(({ label }) => label))].join(', ')})`)
-  }
+  // A context's misses and parse errors are Node's scan's to report; a resolution the bundle can't carry breaks `next build`.
+  for (const { label, imports } of compiled.contexts) reportScanIssues({ entries: new Set(), files: new Map(), imports, unresolved: [], parseErrors: [] }, [], { baseDir, label, root, carried })
   const reads = packageReads([...reached].map((url) => fileURLToPath(url)), { host, baseDir, within: (path) => isPathWithin(state.root, path), excludes })
   assertUnpacked(memo, host)
   const scans = [...traced.scanned, { scanner, leftOut, reasonOf: () => 'bundle' }]
@@ -551,8 +537,7 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
     }
   }
   for (const { file, kind, reason } of traced.files) state.addFile(pathToFileURL(file).toString(), { ...kind, reason })
-  // What a Turbopack context compiles into the app's output, deployed as the app's graph is. Files alone: Turbopack
-  // reads them itself, and no run of Node resolves an edge as it does.
+  // Files alone: no run of Node resolves an edge as Turbopack does.
   for (const [url, info] of compiled.files) {
     if (!scanner.files.has(url) && !traced.carried(url)) state.addFile(url, info.resource ? { resource: true, reason: 'bundle' } : { format: info.format, reason: 'bundle' })
   }
@@ -606,12 +591,8 @@ function nextToolchainOf(state, { scanner, reached, baseDir, root, within, host,
   return { scanned: [scanned], files, carried: (url) => carried.has(url), quiet: traced.quiet }
 }
 
-// --next: the app as `next build` resolves it besides Node, by the contexts of Next 16's Turbopack (next-core's
-// get_client_, get_server_ and get_edge_resolve_options_context): the client's; a route's server, and its React Server
-// Components' (`react-server`), on Node and on the edge runtime. Each asserts `import` or `require` by the edge, as
-// Node does, `default`, `module` and the mode's condition beside its own, unasserted conditions unset; resolves `exports`
-// first, then its main fields, the browser map where `browser` is one; and probes `.tsx .ts .jsx .js .mjs .json` from
-// the app, `.js .json` from a node_modules.
+// --next: Next 16's Turbopack resolve contexts (next-core's get_client_, get_server_ and get_edge_resolve_options_context),
+// each beside `import` or `require` by the edge, `default`, `module` and the mode.
 const TURBOPACK_CONTEXTS = [
   { label: 'client', conditions: ['browser'], mainFields: ['browser', 'module', 'main'] },
   { label: 'server', conditions: ['node'], mainFields: ['module', 'main'] },
@@ -622,14 +603,13 @@ const TURBOPACK_CONTEXTS = [
 const TURBOPACK_EXTENSIONS = ['tsx', 'ts', 'jsx', 'js', 'mjs', 'json']
 const TURBOPACK_FOREIGN_EXTENSIONS = ['js', 'json']
 
-// `next build`'s mode, `production`, but where the build's NODE_ENV is `development` (`next dev`'s).
+// `next build`'s, but where the build's NODE_ENV is `next dev`'s.
 const nextMode = (define) => (define?.['process.env.NODE_ENV'] === 'development' ? 'development' : 'production')
 
-// What the contexts reach, within the root, the first's info of each file; `elsewhere`: a context's resolutions to a file
-// it doesn't carry itself, which the bundle may. Each scan is let go once it's folded in.
+// The files the contexts reach, and each one's imports of a file it doesn't carry itself.
 function turbopackScans(entries, { scanOptions, parses, memo, baseDir, root, within }) {
   const { define, typescript, typescriptPaths } = scanOptions
-  // One view of the host, whose stats, realpaths and reads each context repeats.
+  // Each context stats, realpaths and reads what the others do.
   const host = { ...scanOptions.host }
   for (const method of ['stat', 'realpath', 'readFile']) {
     const kept = hostMemo(scanOptions.host)
@@ -637,7 +617,7 @@ function turbopackScans(entries, { scanOptions, parses, memo, baseDir, root, wit
   }
   const mode = nextMode(define)
   const files = new Map()
-  const elsewhere = []
+  const contexts = []
   for (const { label, conditions, mainFields } of TURBOPACK_CONTEXTS) {
     const what = `Turbopack's ${label} resolution`
     const { extras, resolver } = fieldResolverFor(null, {
@@ -648,9 +628,13 @@ function turbopackScans(entries, { scanOptions, parses, memo, baseDir, root, wit
     assertUnpacked(memo, host)
     const { scanner } = withinRoot(scanned, within, outsideRoot(baseDir, root, what))
     for (const [url, info] of scanner.files) if (!files.has(url)) files.set(url, info)
-    for (const u of uncarried(scanner.imports, (url) => scanner.files.has(url))) elsewhere.push({ ...u, label: what })
+    const imports = new Map()
+    for (const [key, byParent] of scanner.imports) {
+      for (const [parentURL, specs] of byParent) for (const [spec, child] of specs) if (!scanner.files.has(child)) nestedMap(nestedMap(imports, key), parentURL).set(spec, child)
+    }
+    contexts.push({ label: what, imports })
   }
-  return { files, elsewhere }
+  return { files, contexts }
 }
 
 // A lazy tree's round reads only the packages unpacked so far.

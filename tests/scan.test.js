@@ -2158,58 +2158,22 @@ test('stasis bundle of module-sync package executes the same code as plain Node'
 
 const edgesOf = (result, tmp, file) => result.toRelative(tmp).files.get(file).edges.map(({ kind, spec, child, asset }) => ({ kind, spec, ...(child && { child }), ...(asset && { asset }) }))
 
-test('scan follows require.resolve() of a literal as a require()\'s resolution, and a createRequire()d require\'s', withTmp((t, tmp) => {
+test('scan follows require.resolve() of a literal as a require()\'s resolution', withTmp((t, tmp) => {
   writeTree(tmp, {
-    'node_modules/tw/package.json': JSON.stringify({ name: 'tw', exports: { '.': { import: './index.mjs', require: './index.js' }, './loader': { default: './loader.mjs' } } }),
+    'node_modules/tw/package.json': JSON.stringify({ name: 'tw', exports: { '.': './index.js', './loader': { import: './loader.mjs', require: './loader.cjs' } } }),
     // Neither a variable's nor one given `paths`, which looks elsewhere.
     'node_modules/tw/index.js': "require.resolve('tw/loader')\nrequire.resolve(name)\nrequire.resolve('elsewhere', { paths: [__dirname] })\n",
-    // As a bundler writes it, minified: through the binding alone, not a parameter of another function that shares its name.
-    'node_modules/tw/index.mjs': [
-      "import * as F from 'node:module'", 'function f(e) { return e.resolve(\'tw/not-a-require\') }',
-      'let e = F.createRequire(import.meta.url); F.register?.(e.resolve(\'tw/loader\'))',
-      "const r = (0, F.createRequire)(import.meta.url); r('./dep.cjs')", "F.createRequire(import.meta.url).resolve('./other.cjs')",
-    ].join('\n'),
-    'node_modules/tw/loader.mjs': 'export const resolve = 1\n',
-    'node_modules/tw/dep.cjs': 'module.exports = 1\n',
-    'node_modules/tw/other.cjs': 'module.exports = 2\n',
-    'a.cjs': "require('tw')\n",
-    'b.mjs': "import 'tw'\n",
-    'c.cjs': "try { require.resolve('optional') } catch {}\n",
+    'node_modules/tw/loader.cjs': 'module.exports = 1\n',
+    'a.mjs': "import 'tw'\ntry { require.resolve('optional') } catch {}\n",
   })
-  const result = scan([join(tmp, 'a.cjs'), join(tmp, 'b.mjs')])
-  t.assert.deepStrictEqual(result.unresolved, [])
-  t.assert.deepStrictEqual(edgesOf(result, tmp, 'node_modules/tw/index.js'), [{ kind: 'require-resolve', spec: 'tw/loader', child: 'node_modules/tw/loader.mjs' }])
-  t.assert.deepStrictEqual(edgesOf(result, tmp, 'node_modules/tw/index.mjs'), [
-    { kind: 'import', spec: 'node:module' },
-    { kind: 'require-resolve', spec: 'tw/loader', child: 'node_modules/tw/loader.mjs' },
-    { kind: 'require', spec: './dep.cjs', child: 'node_modules/tw/dep.cjs' },
-    { kind: 'require-resolve', spec: './other.cjs', child: 'node_modules/tw/other.cjs' },
-  ])
+  const result = scan([join(tmp, 'a.mjs')])
   // Keyed as a run records a require.resolve(): by require()'s conditions.
-  t.assert.deepStrictEqual(Object.fromEntries(result.toRelative(tmp).imports.get('require, node, node-addons, module-sync').get('node_modules/tw/index.mjs')), {
-    'tw/loader': 'node_modules/tw/loader.mjs', './dep.cjs': 'node_modules/tw/dep.cjs', './other.cjs': 'node_modules/tw/other.cjs',
-  })
-  // Of a createRequire() given another base, which resolves from there, none: not its require()s, nor its resolve()s.
-  writeTree(tmp, {
-    'sub/entry.cjs': 'module.exports = 1\n',
-    'sub/dep.cjs': 'module.exports = 1\n',
-    'dep.cjs': 'module.exports = 1\n',
-    'own.mjs': "import { createRequire } from 'node:module'\nconst r = createRequire(import.meta.filename)\nr.resolve('./dep.cjs')\n",
-    'cjs.cjs': "const { createRequire } = require('node:module')\ncreateRequire(__filename)('./dep.cjs')\n",
-    'foreign.mjs': [
-      "import { createRequire } from 'node:module'", "const r = createRequire(new URL('./sub/entry.cjs', import.meta.url))", "r('./dep.cjs')", 'r.resolve(\'./dep.cjs\')',
-      "createRequire(base).resolve('./dep.cjs')", "const require = createRequire(base)", "require.resolve('./dep.cjs')",
-    ].join('\n'),
-  })
-  const specsOf = (file) => scan([join(tmp, file)]).toRelative(tmp).files.get(file).edges.filter((e) => e.child).map(({ kind, child }) => `${kind} ${child}`)
-  t.assert.deepStrictEqual(specsOf('own.mjs'), ['require-resolve dep.cjs'])
-  t.assert.deepStrictEqual(specsOf('cjs.cjs'), ['require dep.cjs'])
-  // The URL of the base names a file, as any is.
-  t.assert.deepStrictEqual(specsOf('foreign.mjs'), ['url sub/entry.cjs'])
-  // None where `references` is off, as Metro takes none.
-  t.assert.deepStrictEqual(scan([join(tmp, 'b.mjs')], { references: false }).toRelative(tmp).files.get('node_modules/tw/index.mjs').edges.map(({ spec }) => spec), ['node:module'])
+  t.assert.deepStrictEqual(edgesOf(result, tmp, 'node_modules/tw/index.js'), [{ kind: 'require-resolve', spec: 'tw/loader', child: 'node_modules/tw/loader.cjs' }])
+  t.assert.ok(result.toRelative(tmp).imports.get('require, node, node-addons, module-sync').get('node_modules/tw/index.js').has('tw/loader'))
   // A miss falls through, as require.resolve() throws where it's called.
-  t.assert.deepStrictEqual(scan([join(tmp, 'c.cjs')]).unresolved.map(({ kind, spec, reason }) => ({ kind, spec, reason })), [{ kind: 'require-resolve', spec: 'optional', reason: 'MODULE_NOT_FOUND' }])
+  t.assert.deepStrictEqual(result.unresolved.map(({ kind, spec, reason }) => ({ kind, spec, reason })), [{ kind: 'require-resolve', spec: 'optional', reason: 'MODULE_NOT_FOUND' }])
+  // None where `references` is off, as Metro takes none.
+  t.assert.deepStrictEqual(reached(join(tmp, 'a.mjs'), undefined, { references: false }), ['a.mjs', 'index.js'])
 }))
 
 test('scan carries the file new URL(\'<file>\', import.meta.url) names: code as a module, else whole', withTmp((t, tmp) => {
@@ -2246,7 +2210,7 @@ test('scan edgeConditions gives a custom resolver import or require by the edge\
     'node_modules/dual/package.json': JSON.stringify({ name: 'dual', exports: { import: './esm.mjs', require: './cjs.cjs' } }),
     'node_modules/dual/esm.mjs': 'export {}\n',
     'node_modules/dual/cjs.cjs': 'module.exports = {}\n',
-    'index.mjs': "import { createRequire } from 'node:module'\nimport 'dual'\nconst require = createRequire(import.meta.url)\nrequire('dual')\n",
+    'index.mjs': "import 'dual'\nrequire('dual')\n",
   })
   const asked = []
   const resolve = (file, spec, conditions) => {
