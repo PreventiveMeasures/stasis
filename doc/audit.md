@@ -17,7 +17,7 @@ With no file, it audits the bundle a bare `stasis bundle` would write of the
 refusals included, but not compressed or written; the build's warnings are
 printed only if it fails. Its consumers are `bundle`, `metro` (for `bundle:metro`, see below),
 `bundle:metro:build` (what a `--metro` build's configs and toolchain reach),
-`bundle:next:build` (what only `next build` reads, under
+`bundle:next:build` (what only `next build` or `next dev` runs, under
 [`--next`](bundle.md#deployed-and-build-only-code)) and `extra` (the config's
 `extra` files). The package manager's lockfile is also checked, for
 [malware only](#malware-in-any-dependency).

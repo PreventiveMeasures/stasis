@@ -5217,6 +5217,30 @@ test('buildBundle --metro carries what Babel and Metro add to the build, as Metr
   t.assert.deepStrictEqual([...tsx.sources.keys()].toSorted(), [...METRO_ADDED.jsx, 'view.tsx'].toSorted())
 }))
 
+// As pnpm lays them out: React Native's Metro config depends on js-polyfills and metro-config, which depends on
+// metro-runtime, and none of those is linked at the project's root.
+test('buildBundle --metro finds what Metro prepends and adds where its packages link them, as the app\'s', withTmp(async (t, tmp) => {
+  jsProject(tmp, { 'index.js': "export const lazy = () => import('./plain.js')\n", 'plain.js': 'export default 1\n', 'aliases.json': '{}' }, { name: 'app', version: '0.0.0' })
+  const config = '@react-native/metro-config'
+  const polyfills = `${config}/node_modules/@react-native/js-polyfills`
+  const runtime = `${config}/node_modules/metro-config/node_modules/metro-runtime`
+  writeTree(join(tmp, 'node_modules'), {
+    [`${config}/package.json`]: JSON.stringify({ name: config, version: '0.88.0' }),
+    [`${polyfills}/package.json`]: JSON.stringify({ name: '@react-native/js-polyfills', version: '0.88.0' }),
+    [`${polyfills}/index.js`]: "module.exports = () => [require.resolve('./console.js'), require.resolve('./error-guard.js')]\n",
+    [`${polyfills}/console.js`]: 'global.console = global.console\n',
+    [`${polyfills}/error-guard.js`]: 'global.ErrorUtils = {}\n',
+    [`${config}/node_modules/metro-config/package.json`]: JSON.stringify({ name: 'metro-config', version: '0.87.0' }),
+    [`${runtime}/package.json`]: JSON.stringify({ name: 'metro-runtime', version: '0.87.0' }),
+    [`${runtime}/src/polyfills/require.js`]: 'global.__r = () => {}\n',
+    [`${runtime}/src/modules/asyncRequire.js`]: 'module.exports = () => {}\n',
+  })
+  const bundle = await buildBundle({ cwd: tmp, entries: ['index.js'], metro: true, platforms: ['android'], babelAliases: 'aliases.json' })
+  const added = [`${runtime}/src/polyfills/require.js`, `${runtime}/src/modules/asyncRequire.js`, `${polyfills}/console.js`, `${polyfills}/error-guard.js`].map((rel) => `node_modules/${rel}`)
+  // What the app's bundle runs: `bundle:metro`'s, as the app's own code is.
+  t.assert.deepStrictEqual(added.filter((rel) => !bundle.reason['bundle:metro'].includes(rel)), [])
+}))
+
 test('buildBundle --metro carries the file the Metro plugin auto-includes as the bundler\'s, and Metro\'s asyncRequire for an import() as the app\'s', withTmp(async (t, tmp) => {
   // Under the project at app/: setup_env.sh, which React Native's CLI runs as each command of it
   // starts, and asyncRequire, which Metro adds for an `import()`. Each as a require() from the project

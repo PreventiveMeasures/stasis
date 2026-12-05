@@ -428,7 +428,8 @@ const listed = (items, line = (s) => s) => {
   return items.slice(0, 10).map((x) => `  ${line(x)}`).join('\n') + more
 }
 
-function reportScanIssues(scanner, leftOut, { baseDir, generated, label = '', root }) {
+// `carried`: whether the bundle carries a file, the scan's own by default.
+function reportScanIssues(scanner, leftOut, { baseDir, generated, label = '', root, carried = (url) => scanner.files.has(url) }) {
   const where = label ? ` (${label})` : ''
   const show = (url) => displayPath(url, baseDir)
   const staticReachable = eagerlyLinked(scanner)
@@ -447,7 +448,7 @@ function reportScanIssues(scanner, leftOut, { baseDir, generated, label = '', ro
   for (const byParent of scanner.imports.values()) {
     for (const [parentURL, specMap] of byParent) {
       for (const [spec, childURL] of specMap) {
-        if (!scanner.files.has(childURL)) fatal.push(`${spec} from ${show(parentURL)} resolves to ${show(childURL)}, which a source bundle can't carry`)
+        if (!carried(childURL)) fatal.push(`${spec} from ${show(parentURL)} resolves to ${show(childURL)}, which a source bundle can't carry`)
       }
     }
   }
@@ -511,9 +512,11 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   const { scanner, leftOut } = withinRoot(scanned, (url) => isPathWithin(state.root, fileURLToPath(url)), (url) => {
     throw new Error(`buildJsBundle: ${relative(baseDir, fileURLToPath(url))} is outside the project root${root}`)
   })
-  reportScanIssues(scanner, leftOut, { baseDir, generated, root })
-  // Its toolchain's graph beside the app's, which takes a file of both, and its edges.
-  const traced = next ? nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typescriptOptions, memo }) : { scanned: [], files: [] }
+  // Its toolchain's graph beside the app's, which takes a file of both, and its edges. Once it's traced, what the app
+  // reaches of a package it carries whole is carried, though no resource of the app's (a native addon of Next's sharp).
+  // Its misses there are the toolchain's to quiet.
+  const traced = next ? nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typescriptOptions, memo }) : { scanned: [], files: [], carried: () => false, quiet: () => false }
+  reportScanIssues(...heardOf(scanner, leftOut, traced.quiet), { baseDir, generated, root, carried: (url) => scanner.files.has(url) || traced.carried(url) })
   const scans = [...traced.scanned, { scanner, leftOut, reasonOf: () => 'bundle' }]
   for (const { scanner: { files }, reasonOf } of scans) {
     for (const [url, info] of files) {
@@ -564,16 +567,22 @@ function nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typesc
     throw new Error(`buildJsBundle: ${relative(baseDir, fileURLToPath(url))}, of ${label}, is outside the project root${root}`)
   }
   const { scanner: toolchain, leftOut } = withinRoot(traced.scanner, within, outside)
-  const heard = { ...toolchain, unresolved: toolchain.unresolved.filter((u) => !traced.quiet(u)), parseErrors: toolchain.parseErrors.filter((p) => !traced.quiet({ parentURL: p.url })) }
-  reportScanIssues(heard, leftOut.filter((u) => !traced.quiet(u)), { baseDir, label, root })
+  reportScanIssues(...heardOf(toolchain, leftOut, traced.quiet), { baseDir, label, root })
   const urls = traced.files.map((file) => pathToFileURL(file).toString())
   const astray = urls.find((url) => !within(url))
   if (astray !== undefined) outside(astray)
   const reasonOf = (file) => (traced.deployed(file) ? 'bundle' : NEXT_BUILD)
   const files = traced.files.filter((_, i) => !scanner.files.has(urls[i])).map((file) => ({ file, kind: traced.kindOf(file), reason: reasonOf(file) }))
   const scanned = { scanner: { ...toolchain, files: new Map([...toolchain.files].filter(([url]) => !scanner.files.has(url))) }, leftOut, reasonOf: (url) => reasonOf(fileURLToPath(url)) }
-  return { scanned: [scanned], files }
+  const carried = new Set([...toolchain.files.keys(), ...urls])
+  return { scanned: [scanned], files, carried: (url) => carried.has(url), quiet: traced.quiet }
 }
+
+// A scan's misses, but those `quiet` takes for no miss.
+const heardOf = (scanner, leftOut, quiet) => [
+  { ...scanner, unresolved: scanner.unresolved.filter((u) => !quiet(u)), parseErrors: scanner.parseErrors.filter((p) => !quiet({ parentURL: p.url })) },
+  leftOut.filter((u) => !quiet(u)),
+]
 
 function rootedBy(dir, host = diskHost, hint = '') {
   const markers = ROOT_FILES.filter((name) => host.stat(join(dir, name)) !== null)
@@ -948,8 +957,23 @@ function refuseRestricted(files, restrict, host) {
 }
 
 const JSX_FILE_EXTS = new Set(['.jsx', '.tsx'])
-// metro-config's default `asyncRequireModulePath`, which Metro adds to a build with an `import()`.
+// metro-config's default `asyncRequireModulePath`, which Metro adds to a build with an `import()`, and its module system.
 const ASYNC_REQUIRE = 'metro-runtime/src/modules/asyncRequire.js'
+const MODULE_SYSTEM = 'metro-runtime/src/polyfills/require.js'
+// What requires metro-runtime's (metro-config) and lists React Native's polyfills (its Metro config), through what
+// brings each in: pnpm links them beside those alone.
+const METRO_RUNTIME_VIA = [['metro'], ['@react-native/metro-config', 'metro-config'], ['react-native', '@react-native/community-cli-plugin', 'metro-config']]
+const JS_POLYFILLS_VIA = [['@react-native/metro-config'], ['react-native']]
+
+// As Metro requires it: from the project, else from the first package of `vias` installed.
+function metroRequire(baseDir, spec, host, vias) {
+  for (const via of [[], ...vias]) {
+    const from = via.length === 0 ? baseDir : packageDirFrom(baseDir, via.at(-1), host, via.slice(0, -1))
+    const file = from === undefined ? undefined : requireFrom(from, spec, host)
+    if (file !== undefined) return file
+  }
+  return undefined
+}
 
 // Kept across a lazy tree's rounds only where `read()` read no package not unpacked yet.
 const keptAcross = (label, host, memo) => untouchedMemo(host.touches, memo ? { across: nestedMap(memo, label) } : { cache: false })
@@ -974,18 +998,13 @@ function metroInsertedFiles(files, { assets, baseDir, babelled, dynamicImports, 
     for (const dir of helpersDirs) {
       for (const ent of host.readdir(dir)) if (ent.isFile() && ent.name.endsWith('.js')) inserted.add(join(dir, ent.name))
     }
-    const metroRuntime = packageDirFrom(baseDir, 'metro-runtime', host) ?? packageDirFrom(baseDir, 'metro-runtime', host, ['metro'])
-    const moduleSystem = metroRuntime === undefined ? undefined : join(metroRuntime, 'src/polyfills/require.js')
-    if (moduleSystem !== undefined && host.stat(moduleSystem)?.isFile()) inserted.add(moduleSystem)
-    const polyfills = packageDirFrom(baseDir, '@react-native/js-polyfills', host) ?? packageDirFrom(baseDir, '@react-native/js-polyfills', host, ['react-native'])
-    if (polyfills !== undefined && host.stat(join(polyfills, 'index.js'))?.isFile()) {
-      for (const [, file] of requireResolutions(join(polyfills, 'index.js'), host)) inserted.add(file)
-    }
+    const moduleSystem = metroRequire(baseDir, MODULE_SYSTEM, host, METRO_RUNTIME_VIA)
+    if (moduleSystem !== undefined) inserted.add(moduleSystem)
+    const polyfills = metroRequire(baseDir, '@react-native/js-polyfills', host, JS_POLYFILLS_VIA)
+    if (polyfills !== undefined) for (const [, file] of requireResolutions(polyfills, host)) inserted.add(file)
   }
-  // From the project, else through Metro, beside which a pnpm install links metro-runtime.
   if (dynamicImports) {
-    const metroDir = packageDirFrom(baseDir, 'metro', host)
-    const file = requireFrom(baseDir, ASYNC_REQUIRE, host) ?? (metroDir === undefined ? undefined : requireFrom(metroDir, ASYNC_REQUIRE, host))
+    const file = metroRequire(baseDir, ASYNC_REQUIRE, host, METRO_RUNTIME_VIA)
     if (file !== undefined) inserted.add(file)
   }
   for (const runtime of resolvedFrom(jsx ? files : files.filter((file) => JSX_FILE_EXTS.has(extname(file))), 'react/jsx-runtime')) inserted.add(runtime)
