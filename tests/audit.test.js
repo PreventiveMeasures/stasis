@@ -1552,6 +1552,45 @@ test('audit() names bundle:metro metro where no file records metro, and --reason
   }
 ))
 
+test('audit() --reason=build takes build and every *:build consumer, and shows which', withFetch(
+  ({ opts }) => {
+    const ids = { foo: 1, baz: 2 }
+    const answer = Object.keys(JSON.parse(opts.body)).map((name) => [name, [{ id: ids[name], severity: 'high', title: `${name} bug`, url: 'https://x', vulnerable_versions: '*' }]])
+    return new Response(JSON.stringify(Object.fromEntries(answer)), { status: 200, headers: { 'content-type': 'application/json' } })
+  },
+  async (t) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'stasis-audit-'))
+    try {
+      const imports = { '*': { 'src/entry.js': { foo: 'node_modules/foo/index.js', baz: 'node_modules/baz/index.js' } } }
+      const cells = (report) => report.rows.map((row) => [row.package, row.reason])
+      const foo = ['src/entry.js', 'node_modules/foo/index.js']
+      const baz = ['src/entry.js', 'node_modules/baz/index.js']
+      // `stasis bundle --metro`'s: the app's sources, and what its configs reach.
+      const bundle = writeBundle(tmp, 'bundle.br', { imports, reason: { 'bundle:metro': baz, 'bundle:metro:build': foo } })
+      const report = await audit([bundle], { reason: 'build' })
+      t.assert.equal(report.reason, 'build')
+      t.assert.deepStrictEqual(report.packages.map((pkg) => pkg.name), ['foo'])
+      t.assert.deepStrictEqual(cells(report), [['foo', 'bundle:metro:build']])
+      // The cell isn't `build`, so the reason column stays, as it goes where --reason names the one consumer.
+      const out = []
+      printAuditReport(report, { out: { write: (s) => out.push(s) }, err: { write: () => {} } })
+      t.assert.match(stripVTControlCharacters(out.join('')), /│ reason +│[^\n]*\n[^\n]*\n│[^\n]*│ bundle:metro:build │/u)
+      // A `build` and a `*:build` both; not `prebuild`, which neither is nor ends in `:build`.
+      const both = writeBundle(tmp, 'both.br', { imports, reason: { 'build': baz, 'bundle:metro:build': foo, 'prebuild': [...foo, ...baz] } })
+      t.assert.deepStrictEqual(cells(await audit([both], { reason: 'build' })), [['baz', 'build'], ['foo', 'bundle:metro:build']])
+      // --why: a chain keeps its consumer, but the one --reason names.
+      t.assert.deepStrictEqual(cells(await audit([both], { reason: 'build', why: true })), [['baz', 'baz'], ['foo', 'bundle:metro:build: foo']])
+      // Only `build` matches a family: a `*:build` consumer takes itself alone.
+      t.assert.deepStrictEqual(cells(await audit([both], { reason: 'bundle:metro:build' })), [['foo', 'bundle:metro:build']])
+      // With no build recorded, --reason=build is refused.
+      const none = writeBundle(tmp, 'none.br', { imports, reason: { 'bundle:metro': baz, 'prebuild': foo } })
+      await t.assert.rejects(audit([none], { reason: 'build' }), { name: 'AuditError', message: '--reason=build: no file records that consumer; they record metro, prebuild' })
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  }
+))
+
 test('stasis audit --reason=<a consumer no file records> exits as a usage error, naming those they do', withTmp((t, tmp) => {
   const r = runCli(['audit', '--reason=not-present-in-bundle', writeBundle(tmp, 'snapshot.br', { reason: { run: ['node_modules/foo/index.js'], webpack: ['node_modules/baz/index.js'] } })])
   t.assert.equal(r.status, 1)

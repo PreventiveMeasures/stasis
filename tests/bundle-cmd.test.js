@@ -4556,7 +4556,7 @@ cliTest('CLI: bundle --metro --babel resolves through the Babel config\'s aliase
 test('buildBundle --metro carries the project\'s Metro and React Native configs, and with --babel(-aliases) its Babel config', withTmp(async (t, tmp) => {
   // The Metro plugin's run loads them (Metro its config, the RN CLI its own, Metro's transformer the
   // Babel one), though nothing the app imports reaches them: --metro carries them too, as Node loads
-  // them, attributed to `bundle`, as the bundler's, not to `bundle:metro` with the source it bundles.
+  // them, attributed to `bundle:metro:build`, as the bundler's, not to `bundle:metro` with the source it bundles.
   jsProject(tmp, {
     'index.js': 'export default 1\n',
     'metro.config.js': 'module.exports = {}\n',
@@ -4576,7 +4576,7 @@ test('buildBundle --metro carries the project\'s Metro and React Native configs,
   // A typeless package's .js is what Node detects from its syntax.
   t.assert.equal(bundle.formats.get('react-native.config.js'), 'module')
   t.assert.equal(bundle.formats.get('index.js'), 'generic-javascript', 'the app code Metro builds is generic')
-  t.assert.deepStrictEqual({ ...bundle.reason }, { 'bundle': configs, 'bundle:metro': ['index.js'] })
+  t.assert.deepStrictEqual({ ...bundle.reason }, { 'bundle:metro:build': configs, 'bundle:metro': ['index.js'] })
 
   const aliased = await buildBundle({ ...metro, babelAliases: 'aliases.json' })
   t.assert.deepStrictEqual([...aliased.sources.keys()].toSorted(), [...configs, 'babel.config.js', 'index.js'].toSorted())
@@ -4626,7 +4626,7 @@ test('buildBundle --metro traces its configs as Node runs them, with all they im
   t.assert.deepStrictEqual([...bundle.sources.keys()].toSorted(), [...bundler, 'index.js', 'node_modules/dual/rn.js'].toSorted())
   // What the configs reach is the bundler's; a file the app imports too is both.
   const reason = Object.fromEntries(Object.entries(bundle.reason).map(([consumer, files]) => [consumer, files.toSorted()]))
-  t.assert.deepStrictEqual(reason, { 'bundle': bundler, 'bundle:metro': ['index.js', 'node_modules/dual/rn.js', 'shared.js'] })
+  t.assert.deepStrictEqual(reason, { 'bundle:metro:build': bundler, 'bundle:metro': ['index.js', 'node_modules/dual/rn.js', 'shared.js'] })
   // Each file the configs reach in the format Node loads it in, one the app imports too as well.
   t.assert.deepStrictEqual(Object.fromEntries(bundler.map((rel) => [rel, bundle.formats.get(rel)])), {
     'babel.config.js': 'commonjs',
@@ -4710,13 +4710,13 @@ test('buildBundle --metro traces the toolchain Metro loads by name, its transfor
   // Metro and the worker it always runs, as the bundler's, in Node's format.
   const bundle = await buildBundle(options)
   t.assert.deepStrictEqual([...bundle.sources.keys()].toSorted(), [...worker, 'index.js'].toSorted())
-  t.assert.deepStrictEqual([...bundle.reason.bundle].toSorted(), worker)
+  t.assert.deepStrictEqual([...bundle.reason['bundle:metro:build']].toSorted(), worker)
   t.assert.ok(worker.every((rel) => bundle.formats.get(rel) === 'commonjs'))
 
   // The Babel transformer, the copy @react-native/metro-config resolves, with what it runs.
   const babelled = await buildBundle({ ...options, babelAliases: 'aliases.json' })
   t.assert.deepStrictEqual([...babelled.sources.keys()].toSorted(), [...worker, ...transformer, 'index.js'].toSorted())
-  t.assert.deepStrictEqual([...babelled.reason.bundle].toSorted(), [...worker, ...transformer].toSorted())
+  t.assert.deepStrictEqual([...babelled.reason['bundle:metro:build']].toSorted(), [...worker, ...transformer].toSorted())
 
   // And the plugins and presets the Babel config names, by the names Babel requires them by, as the
   // project's own modules the config reaches name them.
@@ -4738,7 +4738,7 @@ test('buildBundle --metro traces the toolchain Metro loads by name, its transfor
     'babel.config.js', 'create-babel-config.js', 'node_modules/@acme/babel-plugin-strip/index.js', 'node_modules/@acme/babel-preset/index.js',
     'node_modules/@babel/plugin-x/lib/index.js', 'node_modules/babel-plugin-module-resolver/lib/index.js', 'node_modules/find-babel-config/lib/index.js',
   ]
-  t.assert.deepStrictEqual([...configured.reason.bundle].toSorted(), [...worker, ...transformer, ...babel].toSorted())
+  t.assert.deepStrictEqual([...configured.reason['bundle:metro:build']].toSorted(), [...worker, ...transformer, ...babel].toSorted())
   t.assert.ok(!configured.sources.has('node_modules/module-resolver/index.js'))
 }))
 
@@ -4765,12 +4765,12 @@ test('buildBundle --metro traces Metro\'s minifier as its transform worker finds
   }
   const bundle = await project(join(tmp, 'terser'), pkgFiles(minifierDir, 'metro-minify-terser', 'src/index.js', "module.exports = require('terser')\n"))
   const minifier = [`${minifierDir}/src/index.js`, 'node_modules/terser/dist/bundle.min.js']
-  t.assert.deepStrictEqual(minifier.filter((rel) => !bundle.reason.bundle.includes(rel)), [])
+  t.assert.deepStrictEqual(minifier.filter((rel) => !bundle.reason['bundle:metro:build'].includes(rel)), [])
   t.assert.equal(bundle.formats.get(minifier[0]), 'commonjs')
 
   // A pnpm override linking it to a stub of the project's: that stub, and nothing of terser's.
   const stubbed = await project(join(tmp, 'stubbed'), { 'stubs/minifier/index.js': 'module.exports = {}\n' }, join('..', '..', '..', 'stubs', 'minifier'))
-  t.assert.ok(stubbed.reason.bundle.includes('stubs/minifier/index.js'))
+  t.assert.ok(stubbed.reason['bundle:metro:build'].includes('stubs/minifier/index.js'))
   t.assert.ok(!stubbed.sources.has(minifier[1]))
 }))
 
@@ -4818,7 +4818,7 @@ test('buildBundle --metro traces what a Babel config\'s modules name as Babel pl
   }
   writeTree(tmp, files)
   const bundle = await buildBundle({ cwd: tmp, entries: ['index.js'], metro: true, platforms: ['ios'], babelAliases: 'aliases.json' })
-  t.assert.deepStrictEqual([...bundle.reason.bundle].toSorted(), [
+  t.assert.deepStrictEqual([...bundle.reason['bundle:metro:build']].toSorted(), [
     'aliases.js',
     'babel.config.js',
     'create-babel-config.js',
@@ -4942,7 +4942,7 @@ test('buildBundle --metro traces the plugins and presets a Babel config\'s modul
   }
   writeTree(tmp, files)
   const bundle = await buildBundle({ cwd: tmp, entries: ['index.js'], metro: true, platforms: ['ios'], babelAliases: 'aliases.json' })
-  t.assert.deepStrictEqual([...bundle.reason.bundle].toSorted(), [
+  t.assert.deepStrictEqual([...bundle.reason['bundle:metro:build']].toSorted(), [
     'babel.config.js',
     'create-babel-config.js',
     'node_modules/@org/babel-config-shared/index.js',
@@ -5030,7 +5030,7 @@ test('buildBundle --metro traces the CLI an app runs Metro through, Metro, what 
   writeTree(tmp, files)
   symlinkSync(join(tmp, someLib, 'some-lib'), join(tmp, 'node_modules', 'some-lib'), 'dir')
   const bundle = await buildBundle({ cwd: tmp, entries: ['index.js'], metro: true, platforms: ['ios'] })
-  t.assert.deepStrictEqual([...bundle.reason.bundle].toSorted(), [
+  t.assert.deepStrictEqual([...bundle.reason['bundle:metro:build']].toSorted(), [
     `${cliPlugin}/dist/index.js`,
     `${cliPlugin}/node_modules/metro/src/index.js`,
     `${cliPlugin}/node_modules/metro/src/DeltaBundler/Worker.js`,
@@ -5242,7 +5242,7 @@ test('buildBundle --metro carries the file the Metro plugin auto-includes as the
   // the bundler's, as the plugin's run is, and executable, as the CLI runs it. No edge to either.
   t.assert.equal(bundle.formats.get(ASYNC_REQUIRE), 'generic-javascript')
   t.assert.equal(bundle.formats.get(SETUP_ENV), 'shell')
-  t.assert.deepStrictEqual(bundle.reason.bundle, [SETUP_ENV])
+  t.assert.deepStrictEqual(bundle.reason['bundle:metro:build'], [SETUP_ENV])
   t.assert.deepStrictEqual(bundle.reason['bundle:metro'].toSorted(), ['index.js', 'lazy.js', ASYNC_REQUIRE].toSorted())
   t.assert.deepStrictEqual([...bundle.executable], [SETUP_ENV])
   t.assert.deepStrictEqual(Object.fromEntries(bundle.imports.get('*').get('index.js')), { './lazy.js': 'lazy.js' })
@@ -5350,7 +5350,7 @@ test('buildBundle --metro takes Metro\'s resolver lists from rn.config.json, and
   }
   let last
   // The configs carried with the bundle, as the build's: rn.config.json, and the Metro config it names.
-  const configs = () => ['rn.config.json', 'metro.config.js', 'config/metro.js'].filter((rel) => last.reason.bundle?.includes(rel))
+  const configs = () => ['rn.config.json', 'metro.config.js', 'config/metro.js'].filter((rel) => last.reason['bundle:metro:build']?.includes(rel))
   const common = { './util': 'util.mjs', './img/logo.png': 'img/logo.png' }
 
   t.assert.deepStrictEqual(await build({}), { ...common, './anim/wave.lottie': 'anim/wave.lottie' })

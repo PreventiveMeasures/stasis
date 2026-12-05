@@ -1848,7 +1848,7 @@ process.exit(1)
     // In add: the stasis.lock.json the run wrote attests no file of the bundler's, which the static build carries.
     const bundle = await buildBundle({ cwd: tmp, entries: ['src/entry.js'], metro: true, platforms: ['ios', 'android'], env: { ...process.env, EXODUS_STASIS_LOCK: 'add' } })
     // What the static build carries as the bundler's (React Native's CLI, cli.js) aside: this run isn't one of it.
-    const bundler = new Set(bundle.reason.bundle)
+    const bundler = new Set(bundle.reason['bundle:metro:build'])
     for (const dir of ['node_modules/react-native-native-lib', 'node_modules/react-native']) {
       const captured = Object.keys(lock.modules[dir].files).toSorted()
       t.assert.deepStrictEqual(Object.keys(bundle.modules.get(dir).files).filter((f) => !bundler.has(`${dir}/${f}`)).toSorted(), captured, dir)

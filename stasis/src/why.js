@@ -21,6 +21,9 @@ export function* packageRecords(modules) {
   }
 }
 
+// `--reason=build` takes every build's deps: `build` and each `*:build` (`bundle:metro:build`). Any other, itself.
+export const reasonMatches = (filter, consumer) => consumer === filter || (filter === 'build' && consumer.endsWith(':build'))
+
 // Diamond dependencies compound into a combinatorial number of simple paths; a cut is marked, not silently dropped.
 const PATH_CAP = 2000
 
@@ -194,12 +197,13 @@ export function collectWhy(files, targetKeys, reasonFilter = null, { deep = fals
         // As reasonIndex: a consumer importing it that recorded none of its evidence files is none.
         const own = fileReasons === null ? [''] : new Set(dirInfo.get(targetDir).evidence.values().flatMap((f) => fileReasons.get(f) ?? []))
         for (const bucket of own) {
-          if (reasonFilter !== null && bucket !== reasonFilter) continue
+          if (reasonFilter !== null && !reasonMatches(reasonFilter, bucket)) continue
           const { adjRev, srcImporters } = graphs.get(bucket) ?? EMPTY_GRAPH
           const isHead = (node) => srcImporters.has(node) || !adjRev.has(node)
           const { results, truncated } = pathsTo(adjRev, isHead, isTerminal, targetDir)
           if (truncated) truncatedKeys.add(key)
-          for (const p of results) addChain(key, reasonFilter !== null ? '' : bucket, p.map((d) => dirInfo.get(d)?.name ?? d))
+          // Bare where the filter names the one consumer; `build`'s keep theirs.
+          for (const p of results) addChain(key, bucket === reasonFilter ? '' : bucket, p.map((d) => dirInfo.get(d)?.name ?? d))
         }
       }
     }

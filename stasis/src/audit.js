@@ -6,7 +6,7 @@ import { isEvidenceFile } from './audit-corrections.js'
 import { DIM, formatTable, painter } from './table.js'
 import { parseFile, parseFileWithKind } from './parse.js'
 import { logos } from './sixel.js'
-import { collectWhy, invertReason, packageRecords } from './why.js'
+import { collectWhy, invertReason, packageRecords, reasonMatches } from './why.js'
 
 // OSV has a GitHub repo's advisories as a GitHub Action's.
 const SOURCES = { npm: ['npm'], cargo: ['OSV'], composer: ['OSV', 'Packagist'], soldeer: ['Soldeer', 'GitHub'], github: ['OSV', 'GitHub'] }
@@ -166,7 +166,7 @@ function reasonCell(adv, reasonsByPkg, whyByPkg, reasonFilter) {
     const byConsumer = Map.groupBy(parts, (line) => /^(.*?): /su.exec(line)?.[1] ?? '')
     return [...byConsumer.keys()].toSorted(byConsumerOrder).flatMap((c) => byConsumer.get(c)).join('\n')
   }
-  return [...parts].filter((c) => !reasonFilter || c === reasonFilter).toSorted(byConsumerOrder).join(', ')
+  return [...parts].filter((c) => !reasonFilter || reasonMatches(reasonFilter, c)).toSorted(byConsumerOrder).join(', ')
 }
 
 function installedCell(adv, version, vendoredByKey) {
@@ -203,16 +203,16 @@ export async function audit(files, { why = false, whyDeep = false, whyFull = fal
   why = why || whyDeep || whyFull
   const { byPkg: reasons, consumers, name: consumerName } = reasonIndex(files)
   if (reason) {
-    if (!consumers.has(consumerName(reason))) {
+    reason = consumerName(reason)
+    if (!consumers.values().some((consumer) => reasonMatches(reason, consumer))) {
       const known = [...consumers].toSorted(byConsumerOrder)
       throw new AuditError(`--reason=${reason}: ${known.length === 0
         ? 'the files record no consumers (only a bundle does)'
         : `no file records that consumer; they record ${known.join(', ')}`}`)
     }
-    reason = consumerName(reason)
   }
   const all = collectPackages(files)
-  const packages = reason ? all.filter((pkg) => reasons.get(packageKey(pkg, pkg.vendoredIn?.[0]))?.has(reason)) : all
+  const packages = reason ? all.filter((pkg) => reasons.get(packageKey(pkg, pkg.vendoredIn?.[0]))?.values().some((consumer) => reasonMatches(reason, consumer))) : all
   const skipped = packages.map((pkg) => ({ ...pkg, because: unaudited(pkg) })).filter((pkg) => pkg.because !== undefined)
   const asked = packages.filter((pkg) => unaudited(pkg) === undefined)
   // Malware is looked for in every npm dependency, whatever `reason`, and in `lockfile`'s too.
@@ -304,8 +304,8 @@ export function printAuditReport({ packages, skipped = [], rows, npmMalware = []
   }
   if (rows.length > 0) {
     const columns = ['severity', ...(rows.some((r) => r.ecosystem !== 'npm') ? ['ecosystem'] : []), 'package', 'installed', 'vulnerable', 'title', 'id']
-    // Under --reason without --why, every cell would be that consumer.
-    if (rows.some((r) => r.reason) && !(reason && !why)) columns.splice(columns.indexOf('installed') + 1, 0, 'reason')
+    // Under --reason without --why, every cell would be that consumer, unless it is `build`, which matches several.
+    if (rows.some((r) => r.reason) && !(reason && !why && rows.every((r) => r.reason === reason))) columns.splice(columns.indexOf('installed') + 1, 0, 'reason')
     const iconOf = (row) => icons?.[SOURCE_LOGOS[row.source]]
     const paint = (text, column, row) => {
       if (column === 'id' && iconOf(row)) return drawIcon(iconOf(row)) + text.slice(ICON_CELLS)
