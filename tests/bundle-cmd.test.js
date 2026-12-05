@@ -5669,6 +5669,20 @@ test('buildBundle resolves an import\'s query as Vite does, as Node and --mainFi
     /unresolved import \.\/icon\.svg\?react from index\.jsx \(MODULE_NOT_FOUND\)/)
 }))
 
+// Behind an import() or a require() too, where a miss would only warn, the bundle building without the file.
+test('buildBundle resolves a query behind an import() or require() as a static import\'s, held to --resources alike', withTmp(async (t, tmp) => {
+  jsProject(tmp, { 'lazy.js': "export const Logo = () => import('./icon.svg?svgr')\n", 'raw.cjs': "module.exports = require('./icon.svg?raw')\n" })
+  writeAssets(tmp)
+  const edgesOf = (bundle) => Object.fromEntries([...bundle.imports.values()].flatMap((byParent) => [...byParent].flatMap(([parent, specs]) => [...specs].map(([spec, file]) => [`${parent} ${spec}`, file]))))
+  await Promise.all([{}, { mainFields: ['browser', 'module', 'main'] }].map(async (options) => {
+    const bundle = await buildBundle({ cwd: tmp, entries: ['lazy.js', 'raw.cjs'], resources: ['svg'], ...options })
+    t.assert.deepStrictEqual([...bundle.sources.keys()].toSorted(), ['icon.svg', 'lazy.js', 'raw.cjs'])
+    t.assert.deepStrictEqual(edgesOf(bundle), { 'lazy.js ./icon.svg?svgr': 'icon.svg', 'raw.cjs ./icon.svg?raw': 'icon.svg' })
+    await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['lazy.js', 'raw.cjs'], resources: [], ...options }),
+      /\.\/icon\.svg\?svgr from lazy\.js resolves to icon\.svg, which a source bundle can't carry/)
+  }))
+}))
+
 cliTest('CLI: bundle carries the native addons a require() names by a path spelled in part, as resources', withTmp(async (t, tmp) => {
   jsProject(tmp, {
     'index.js': 'const target = `${process.platform}-${process.arch}`\nmodule.exports = require(`./native/lib_${target}_nodejs.node`)\n',

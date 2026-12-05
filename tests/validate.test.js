@@ -1735,18 +1735,23 @@ test('validate: a github-bundle\'s Prisma Client, which its repository doesn\'t 
   t.assert.equal(tampered.status, 'invalid')
   t.assert.deepStrictEqual(tampered.problems, [{ path: 'src/generated/prisma/internal/class.ts', kind: 'differs', of: 'own', reason: 'generated' }])
 
-  // An edge runtime's client, which carries the query compiler of the prisma its lockfile installs (the bundle its
-  // bindings, which the scan reaches): generated as copied from there.
+  // An edge runtime's client, which carries the query compiler of the prisma its lockfile installs (its bindings, and
+  // the `.wasm` it imports as `./query_compiler_fast_bg.wasm?module`, a resource): generated as copied from there.
   const compiler = 'vendor/prisma/build/query_compiler_fast_bg.postgresql'
   const edge = { ...PRISMA_REPO, 'prisma/schema.prisma': PRISMA_REPO['prisma/schema.prisma'].replace('  output', '  runtime  = "workerd"\n  output'), [`${compiler}.wasm`]: '\0asm stand-in', [`${compiler}.mjs`]: 'export default {}\n',
     'vendor/client/package.json': json({ name: '@prisma/client', version: '7.9.0', exports: { './runtime/client': './runtime/client.js', './runtime/wasm-compiler-edge': './runtime/client.js' } }) }
-  await githubBundleCommand({ cwd: tmp, github: 'org/repo', sha: commit, packageManager: 'pnpm', client: fakeClient(edge), entries: ['index.ts'], output: 'edge.stasis.code.br' })
+  const edgeBundle = (more) => githubBundleCommand({ cwd: tmp, github: 'org/repo', sha: commit, packageManager: 'pnpm', client: fakeClient(edge), entries: ['index.ts'], output: 'edge.stasis.code.br', ...more })
+  await t.assert.rejects(edgeBundle(), /\.\/query_compiler_fast_bg\.wasm\?module from src\/generated\/prisma\/internal\/class\.ts resolves to src\/generated\/prisma\/internal\/query_compiler_fast_bg\.wasm, which a source bundle can't carry/)
+  await edgeBundle({ resources: ['wasm'] })
   const edgeReport = await validate(join(tmp, 'edge.stasis.code.br'), { client: repoClient(edge) })
   t.assert.deepStrictEqual([edgeReport.status, edgeReport.generated[0].files.filter((path) => path.includes('query_compiler'))],
-    ['valid', ['src/generated/prisma/internal/query_compiler_fast_bg.js']])
-  // Its prisma's bindings other than the bundle's: not as the schema generates the client.
-  const other = await validate(join(tmp, 'edge.stasis.code.br'), { client: repoClient({ ...edge, [`${compiler}.mjs`]: 'export default 1\n' }) })
-  t.assert.deepStrictEqual(other.problems, [{ path: 'src/generated/prisma/internal/query_compiler_fast_bg.js', kind: 'differs', of: 'own', reason: 'generated' }])
+    ['valid', ['src/generated/prisma/internal/query_compiler_fast_bg.js', 'src/generated/prisma/internal/query_compiler_fast_bg.wasm']])
+  // Its prisma's bindings or compiler other than the bundle's: not as the schema generates the client.
+  const other = await validate(join(tmp, 'edge.stasis.code.br'), { client: repoClient({ ...edge, [`${compiler}.mjs`]: 'export default 1\n', [`${compiler}.wasm`]: '\0asm other' }) })
+  t.assert.deepStrictEqual(other.problems, [
+    { path: 'src/generated/prisma/internal/query_compiler_fast_bg.js', kind: 'differs', of: 'own', reason: 'generated' },
+    { path: 'src/generated/prisma/internal/query_compiler_fast_bg.wasm', kind: 'differs', of: 'own', reason: 'generated' },
+  ])
 }))
 
 test("validate: a github-bundle of the tree its stasis.config.json's entry is installed by, no lockfile installing the root, generates its Prisma Client from that tree", withTmp(async (t, tmp) => {

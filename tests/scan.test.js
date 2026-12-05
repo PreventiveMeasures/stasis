@@ -392,7 +392,7 @@ test('withoutSuffix: the specifier before its query or fragment, a leading `#` k
 })
 
 // Vite (svgr's `?react`, its own `?url`/`?raw`/`?inline`), esbuild and webpack resolve the file before the suffix.
-test('scan resolves a static import that misses again without its query or fragment, keyed as written, but onto a module', withTmp((t, tmp) => {
+test('scan resolves an import that misses again without its query or fragment, by require() and import() too, keyed as written, but onto a module', withTmp((t, tmp) => {
   const files = {
     'package.json': JSON.stringify({ name: 'app', version: '0.0.0', type: 'module', imports: { '#icons/*': './icons/*' } }),
     'entry.js': [
@@ -408,7 +408,9 @@ test('scan resolves a static import that misses again without its query or fragm
       "export { default as raw } from './logo.svg?raw'",
       "const required = require('./logo.svg?raw')",
       "const wasm = () => import('./logo.svg?module')",
-      'export default [Logo, url, worker, data, css, check, star, pkgIcon, odd, required, wasm]',
+      "const svgr = () => import('./logo.svg?svgr')",
+      "const lazyWorker = () => import('./worker.js?worker')",
+      'export default [Logo, url, worker, data, css, check, star, pkgIcon, odd, required, wasm, svgr, lazyWorker]',
       '',
     ].join('\n'),
     'logo.svg': '<svg/>',
@@ -430,13 +432,12 @@ test('scan resolves a static import that misses again without its query or fragm
   const result = scan([join(tmp, 'entry.js')], { resources: new Set(['svg']) })
   const { files: scanned, imports, unresolved } = result.toRelative(tmp)
   // Not onto a module Node evaluates, which it loads apart from the file (`./dep.mjs?a` isn't `./dep.mjs`), where the
-  // bundle's would be one; behind a require() or import(), a miss warns as any does (Prisma's edge `./x.wasm?module`).
+  // bundle's would be one: a miss, which behind an import() warns as any does.
   const SUFFIXED_MODULE = 'a query or fragment on a JS or JSON module, which Node loads as a module of its own'
   t.assert.deepStrictEqual(unresolved.map(({ kind, spec, reason }) => [kind, spec, reason]), [
     ['import', './worker.js?worker&url', SUFFIXED_MODULE],
     ['import', './data.json?raw', SUFFIXED_MODULE],
-    ['require', './logo.svg?raw', 'MODULE_NOT_FOUND'],
-    ['dynamic-import', './logo.svg?module', 'MODULE_NOT_FOUND'],
+    ['dynamic-import', './worker.js?worker', SUFFIXED_MODULE],
   ])
   t.assert.deepStrictEqual(Object.fromEntries(flattenImports(imports).get('entry.js')), {
     './logo.svg?react': 'logo.svg',
@@ -447,7 +448,10 @@ test('scan resolves a static import that misses again without its query or fragm
     'pkg/icon.svg?url': join('node_modules', 'pkg', 'assets', 'icon.svg'),
     // A file named so is the whole specifier's.
     './odd?name.js': 'odd?name.js',
+    // An export-from's and a require()'s.
     './logo.svg?raw': 'logo.svg',
+    './logo.svg?module': 'logo.svg',
+    './logo.svg?svgr': 'logo.svg',
   })
   // What a suffix names is scanned as its file is: a stylesheet as one.
   t.assert.equal(scanned.get('logo.svg').resource, true)
@@ -456,7 +460,7 @@ test('scan resolves a static import that misses again without its query or fragm
 
   // Without suffixes (Metro), each misses as written, but where Node's resolution makes a URL of the pattern's target.
   const strict = scan([join(tmp, 'entry.js')], { resources: new Set(['svg']), suffixes: false }).toRelative(tmp)
-  t.assert.deepStrictEqual(strict.unresolved.map((u) => u.spec), ['./logo.svg?react', './logo.svg?url', './worker.js?worker&url', './data.json?raw', './style.css?inline', './icons/check.svg#mark', 'pkg/icon.svg?url', './logo.svg?raw', './logo.svg?raw', './logo.svg?module'])
+  t.assert.deepStrictEqual(strict.unresolved.map((u) => u.spec), ['./logo.svg?react', './logo.svg?url', './worker.js?worker&url', './data.json?raw', './style.css?inline', './icons/check.svg#mark', 'pkg/icon.svg?url', './logo.svg?raw', './logo.svg?raw', './logo.svg?module', './logo.svg?svgr', './worker.js?worker'])
 }))
 
 test('scan reports a suffixed import missing either way as written, its targets and tsc\'s hint without the suffix, but a module', withTmp((t, tmp) => {
