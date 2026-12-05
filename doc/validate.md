@@ -183,6 +183,13 @@ repository at the commit, found at or above it as
 Lockfiles of two package managers, a `bun.lock`, or none is refused (give one
 with `--lockfile`), as is an unreadable one (yarn 2's, say).
 
+Where no npm lockfile installs the directory, the npm lockfiles used are those
+installing the bundle's entries, found at or above each entry's directory, as
+`github-bundle` lays out [the entries'
+lockfiles](github-bundle.md#the-entries-lockfiles): each copy held to the one
+holding it. An entry in the directory itself, or one that none installs, is
+refused as the directory is.
+
 Where the repository's `stasis.config.json` in the bundle's directory names
 [`lockfiles`](github-bundle.md#several-lockfiles-lockfiles), those are used
 instead, several of one ecosystem allowed: each copy is held only to the
@@ -322,7 +329,7 @@ to its id or integrity when read.
 | `lockedBy(lockfiles)` | `locked`, from lockfiles' paths and texts, each with `root` (the bundle's directory's path from the lockfile's) and `at` (the lockfile's directory's path from the bundle's; `''`, the default, for the same). Several of one ecosystem are allowed where each is `at` another: a copy is installed where the innermost holding it says, and a version is locked as any of them locks it. |
 | `configuredLockfiles({ directory, list, read })` | The lockfiles the repository's `stasis.config.json` in `directory` names, by their paths from its root, undefined for none. |
 | `lockedNpmPackages(dir)` | The registry npm versions locked by each lockfile installing a directory on disk, `[{ path, name, packages }]`: those its `stasis.config.json` names, else the one found (what `stasis audit` uses with no file). |
-| `repositoryLockfiles({ directory, ecosystems, list, read })` | The repository's lockfiles that install `directory`, as `lockedBy` takes them. |
+| `repositoryLockfiles({ directory, ecosystems, entries, list, read })` | The repository's lockfiles that install `directory`, as `lockedBy` takes them; where no npm one does, those installing `entries` (the bundle's, by path from `directory`). |
 | `repositoryFiles`, `fetchPackage`, `fetchFailure`, `tarballFiles`, `gitBlobId`, `parsePatch`, `patchedFiles`, `isPatchOf` | The pieces those use. |
 
 `@exodus/stasis/validate-notes` words a report as `printValidationReport` does,

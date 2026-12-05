@@ -1386,6 +1386,31 @@ test("validate: the dependencies held to the lockfiles the repository's stasis.c
   t.assert.deepStrictEqual((await validate(file, { client: repoClient({ ...files, ...config(['package-lock.json', 'tools/package-lock.json']) }), fetch: upstream(), lockfile: [given] })).lockfiles, [given])
 }))
 
+test("validate: a bundle rooted where no lockfile installs it holds each copy to the lockfile installing an entry it records, as github-bundle lays that tree out", withTmp(async (t, tmp) => {
+  const pnpm = `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      ms:\n        specifier: 2.1.3\n        version: 2.1.3\n\npackages:\n\n  ms@2.1.3:\n    resolution: {integrity: ${SRI}}\n\nsnapshots:\n\n  ms@2.1.3: {}\n`
+  const files = {
+    'package.json': '{"name":"root","version":"1.0.0"}\n',
+    'stasis.config.json': `${JSON.stringify({ entries: { 'app/src/main.js': {} } })}\n`,
+    'app/package.json': '{"name":"app","version":"1.0.0","dependencies":{"ms":"2.1.3"}}\n',
+    'app/pnpm-lock.yaml': pnpm,
+    'app/src/main.js': 'main\n',
+  }
+  const file = join(tmp, 'root.stasis.code.br')
+  const write = (entries) => writeBundle(file, { repo: { github: 'org/repo', commit }, entries: new Set(entries), modules: new Map([
+    ['app', { name: 'app', version: '1.0.0', files: { 'src/main.js': 'main\n' } }],
+    ['app/node_modules/.pnpm/ms@2.1.3/node_modules/ms', { name: 'ms', version: '2.1.3', files: { 'index.js': MS['index.js'] } }],
+  ]) })
+  write(['app/src/main.js'])
+  const report = await validate(file, { client: repoClient(files), fetch: upstream() })
+  t.assert.deepStrictEqual([report.status, report.lockfiles, report.problems], ['valid', ['app/pnpm-lock.yaml'], []])
+  // An entry none installs is refused, as the build refuses it: one of the root's own, or one below it.
+  const refused = (where) => (error) => error.code === 'no-lockfile' && error.message.startsWith(`no lockfile at or above ${where} locks its npm packages`)
+  write(['app/src/main.js', 'main.js'])
+  await t.assert.rejects(validate(file, { client: repoClient({ ...files, 'main.js': '' }), fetch: upstream() }), refused("the repository's root"))
+  write(['app/src/main.js', 'lib/x.js'])
+  await t.assert.rejects(validate(file, { client: repoClient({ ...files, 'lib/x.js': '' }), fetch: upstream() }), refused('lib'))
+}))
+
 test("validate: of several lockfiles, each copy held to the one of its tree alone, a version another tree's locks not locked by its own", withTmp(async (t, tmp) => {
   const pnpm = `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      ms:\n        specifier: 2.1.3\n        version: 2.1.3\n\npackages:\n\n  ms@2.1.3:\n    resolution: {integrity: ${SRI}}\n\nsnapshots:\n\n  ms@2.1.3: {}\n`
   const files = {

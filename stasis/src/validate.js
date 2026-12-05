@@ -100,7 +100,7 @@ export function validationPlan(bundle, { lockfile = false } = {}) {
     if (info.directory) pkg.directories.set(dir, info.directory)
   }
   const listed = [...packages.values()]
-  return { files: listed.reduce((sum, pkg) => sum + pkg.files.length, own.length), own, packages: listed, patches }
+  return { files: listed.reduce((sum, pkg) => sum + pkg.files.length, own.length), own, packages: listed, patches, entries: [...bundle.entries ?? []] }
 }
 
 export const gitBlobId = (bytes) => createHash('sha1').update(`blob ${bytes.byteLength}\0`).update(bytes).digest('hex')
@@ -926,7 +926,7 @@ async function besideLockfiles({ directory, names, list, read }) {
 }
 
 // As the build finds them, in a sparse tree of the directories at and above `directory`.
-export async function repositoryLockfiles({ directory = '', ecosystems, list, read }) {
+export async function repositoryLockfiles({ directory = '', ecosystems, entries = [], list, read }) {
   const dirs = []
   for (let dir = directory; ; dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '') {
     dirs.push(dir)
@@ -950,6 +950,7 @@ export async function repositoryLockfiles({ directory = '', ecosystems, list, re
   const fromRoot = (path) => path.slice(1)
 
   const chosen = []
+  const ofEntries = []
   if (ecosystems.has('npm')) {
     const found = []
     for (const pm of ['pnpm', 'npm', 'yarn1']) {
@@ -958,21 +959,29 @@ export async function repositoryLockfiles({ directory = '', ecosystems, list, re
       const names = listed[dirs.indexOf(fromRoot(root))]
       found.push(pathIn(fromRoot(root), pm === 'npm' && names.includes('npm-shrinkwrap.json') ? 'npm-shrinkwrap.json' : lockfileOf(pm)))
     }
-    if (found.length === 0) {
-      const bun = ['bun.lock', 'bun.lockb'].find((name) => lists(name))
-      throw bun === undefined
-        ? new ValidateError('no-lockfile', `no lockfile at or above ${where} locks its npm packages (pnpm-lock.yaml, package-lock.json, npm-shrinkwrap.json, yarn.lock): give --lockfile=path, or --no-lockfile to hold them to their registry alone`)
-        : new ValidateError('lockfile-unsupported', `${bun}, which validate doesn't read, locks its npm packages: give --lockfile=path, or --no-lockfile to hold them to their registry alone`)
+    // Where none installs the directory, the build lays out the tree of each lockfile installing an entry: one of
+    // the directory's own is refused as the directory is.
+    const entryDirs = [...new Set(entries.map((entry) => repoDir(posix.dirname(pathIn(directory, entry)))))]
+    if (found.length === 0 && entryDirs.length > 0 && !entryDirs.includes(directory)) {
+      const each = await Promise.all(entryDirs.map((dir) => repositoryLockfiles({ directory: dir, ecosystems: new Set(['npm']), list, read })))
+      ofEntries.push(...new Map(each.flat().map((one) => [one.path, one])).values())
+    } else {
+      if (found.length === 0) {
+        const bun = ['bun.lock', 'bun.lockb'].find((name) => lists(name))
+        throw bun === undefined
+          ? new ValidateError('no-lockfile', `no lockfile at or above ${where} locks its npm packages (pnpm-lock.yaml, package-lock.json, npm-shrinkwrap.json, yarn.lock): give --lockfile=path, or --no-lockfile to hold them to their registry alone`)
+          : new ValidateError('lockfile-unsupported', `${bun}, which validate doesn't read, locks its npm packages: give --lockfile=path, or --no-lockfile to hold them to their registry alone`)
+      }
+      if (found.length > 1) throw new ValidateError('lockfile-ambiguous', `more than one lockfile installs ${where}: ${found.join(', ')}; give --lockfile=path`)
+      chosen.push(found[0])
     }
-    if (found.length > 1) throw new ValidateError('lockfile-ambiguous', `more than one lockfile installs ${where}: ${found.join(', ')}; give --lockfile=path`)
-    chosen.push(found[0])
   }
   if (ecosystems.has('cargo')) {
     const lock = ofLockfile(`${where}'s Cargo workspace`, () => findCargoLock(cwd, host))
     if (lock === null) throw new ValidateError('no-lockfile', `no Cargo.lock beside ${where}'s workspace root locks its crates: give --lockfile=path, or --no-lockfile to hold them to crates.io alone`)
     chosen.push(fromRoot(lock))
   }
-  return Promise.all(chosen.map(async (path) => ({ path, text: await read(path) })))
+  return [...ofEntries, ...await Promise.all(chosen.map(async (path) => ({ path, text: await read(path) })))]
 }
 
 export async function installedNpmPackages(dir) {
@@ -1160,7 +1169,7 @@ export async function validateRepository(plan, { repository = null, commit, dire
       : configured !== undefined
         ? await Promise.all(configured.filter((path) => LOCKFILES.has(posix.basename(path))).map(async (path) => ({ path, text: await readLockfileText(readRepository, path), git, ...ofRepository(path, [pathIn(repoDir(posix.dirname(path)), 'patches')]) })))
         : (await Promise.all([
-          ecosystems.size > 0 ? repositoryLockfiles({ directory, ecosystems, list, read: readRepository }) : [],
+          ecosystems.size > 0 ? repositoryLockfiles({ directory, ecosystems, entries: plan.entries, list, read: readRepository }) : [],
           directoriesAlone ? repositoryLockfiles({ directory, ecosystems: new Set(['npm']), list, read: readRepository })
             .catch(unless((error) => error instanceof ValidateError && error.code === 'no-lockfile', [])) : [],
           readsBeside ? besideLockfiles({ directory, names: beside, list, read: readRepository }) : [],

@@ -204,6 +204,7 @@ export function validationPlan(bundle: PlannedBundle, options?: { lockfile?: boo
 export interface PlannedBundle {
   modules: Map<string, PlannedModule>
   formats?: Map<string, string>
+  entries?: Set<string>
 }
 
 export interface PlannedModule {
@@ -230,6 +231,8 @@ export interface ValidationPlan {
   own: PlanFile[]
   packages: PlanPackage[]
   patches: Map<string, string>
+  /** The bundle's entries, by path from its root. */
+  entries: string[]
 }
 
 /** A bundle's file has its bytes; a lockfile's, their integrity. */
@@ -390,10 +393,12 @@ export interface Lock {
 /** By its path, or by its hash alone, in a file of one of `names` in a patches directory. */
 export type LockedPatch = { hash: string; path: string } | { hash: string; names: string[] }
 
-/** The repository's lockfiles that install `directory`, as `lockedBy` takes them. */
+/** The repository's lockfiles that install `directory`, as `lockedBy` takes them; where no npm one does, those installing `entries`. */
 export function repositoryLockfiles(options: {
   directory?: string
   ecosystems: Set<string>
+  /** The bundle's entries, by path from `directory`. */
+  entries?: string[]
   list: (dir: string) => Promise<string[]>
   read: (path: string) => Promise<string>
 }): Promise<{ path: string; text: string }[]>

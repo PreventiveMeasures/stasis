@@ -151,7 +151,8 @@ one in a package of its own that is none of its lockfile's projects.
 of these. A `stasis.config.json` with no `package.json` beside it is still
 refused, as `stasis bundle` and `stasis run` refuse it.
 [`stasis validate`](validate.md#generated-prisma-clients) lays out the trees of
-the config's entries likewise to generate the bundle's Prisma Clients.
+the config's entries likewise to generate the bundle's Prisma Clients, and
+[holds](validate.md#lockfiles) the bundle's dependencies to their lockfiles.
 
 ### devDependencies (`installDevDependencies`)
 
