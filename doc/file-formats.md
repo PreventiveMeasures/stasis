@@ -32,7 +32,8 @@ writing an artifact or reading one).
 | `extra` | array of paths and glob patterns | unset | none |
 | `entries` | object of each entry's `stasis bundle` options, by its path or a glob pattern (see [Entry options](bundle.md#entry-options-stasisconfigjson)) | unset | none |
 | `define` | `"K=V"` or an array of them: every JS entry's `--define`s; no entry may then set its own `define` (see [Defines](bundle.md#defines---define)) | unset | none |
-| `installDevDependencies` | boolean | `true` | none |
+| `production` | boolean: a production build (see [Production builds](#production-builds-production)) | `false` | none |
+| `installDevDependencies` | boolean | `true`, `false` under `production` | none |
 | `lazyDependencies` | boolean | `true` | none |
 | `generatePrisma` | boolean | `true` | none |
 | `lockfiles` | array of lockfile paths (see [Several lockfiles](github-bundle.md#several-lockfiles-lockfiles)) | unset: the one detected | none |
@@ -151,8 +152,9 @@ what a bare `stasis bundle` would build of them, without writing it (see
 the trees stasis lays out from the lockfile itself, so a build that reaches one
 fails to resolve it (see
 [`stasis github-bundle`](github-bundle.md#devdependencies-installdevdependencies)).
-It doesn't set `process.env.NODE_ENV` or `__DEV__`. `stasis run` and `stasis
-bundle` read `node_modules` as installed and ignore it.
+It doesn't set `process.env.NODE_ENV` or `__DEV__` (`production` does).
+`stasis run` and `stasis bundle` read `node_modules` as installed and ignore
+it.
 
 `lazyDependencies: false` (`--no-lazy`) has `stasis github-bundle` fetch and
 unpack every package before the build, not only those the build reads (see
@@ -177,11 +179,35 @@ path from the config's directory, which may climb, to a `pnpm-lock.yaml`,
 `stasis run` ignores it, but refuses one that isn't a non-empty array of paths.
 
 Unknown keys are rejected. A key set by both file and env var must match.
-`extra`, `entries`, `installDevDependencies`, `lazyDependencies`,
-`generatePrisma`, `lockfiles`, the four rules below and `excludeModules` can be
-set only in the file. Only `scope` is persisted into the lockfile/bundle
-`config` block; `debug`, `childProcess`, `packageJSON`, `fs` and `brotliQuality`
-are run-time flags, and the other keys show only through their effects.
+`extra`, `entries`, `production`, `installDevDependencies`,
+`lazyDependencies`, `generatePrisma`, `lockfiles`, the four rules below and
+`excludeModules` can be set only in the file. Only `scope` is persisted into
+the lockfile/bundle `config` block; `debug`, `childProcess`, `packageJSON`,
+`fs` and `brotliQuality` are run-time flags, and the other keys show only
+through their effects.
+
+### Production builds (`production`)
+
+`production: true` makes the builds of the config's directory production
+builds:
+
+```json
+{ "production": true }
+```
+
+- Every JS entry, named in `entries` or not, is built with `__DEV__`
+  [defined](bundle.md#defines---define) as `false` and
+  `process.env.NODE_ENV` as `"production"`, whether or not a define is given
+  otherwise: by `stasis bundle`, `stasis github-bundle` and `stasis audit`, and
+  by `stasis build` where the artifact carries the config. A define of either
+  name (the config's `define`, an entry's, or `--define`) replaces that one
+  alone (`--define=__DEV__=true` keeps `process.env.NODE_ENV` as
+  `"production"`); one of any other name is kept beside them.
+- `installDevDependencies` defaults to `false`, so the trees laid out from the
+  lockfile are production installs. Set `"installDevDependencies": true` to
+  keep devDependencies.
+
+`stasis run` ignores it.
 
 ### Allowed and disallowed paths and modules
 

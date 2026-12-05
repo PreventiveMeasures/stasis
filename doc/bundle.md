@@ -1008,6 +1008,14 @@ set its own (the config is refused), nor may `--define` be given:
 { "define": ["__DEV__=false", "process.env.NODE_ENV=\"production\""], "entries": { "index.js": { "metro": true, "platforms": ["ios"] }, "cli.js": {} } }
 ```
 
+The config's
+[`production: true`](file-formats.md#production-builds-production) defines
+`__DEV__` as `false` and `process.env.NODE_ENV` as `"production"` for every JS
+entry, beneath any other define, as `--metro` defines them: a define of either
+name, by `--define`, the config's `define` or an entry's, replaces that one
+alone, and one of another name is kept beside them. Unlike the config's
+`define`, it leaves `--define` and an entry's own `define` allowed.
+
 A bundle built with defines holds only what those values run: where they
 don't hold (a dev build against a release bundle, `stasis run --bundle=load`
 under another `NODE_ENV`), importing a file it left out fails.

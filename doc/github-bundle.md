@@ -157,7 +157,10 @@ the config's entries likewise to generate the bundle's Prisma Clients, and
 ### devDependencies (`installDevDependencies`)
 
 Where the bundled directory's `stasis.config.json` sets `installDevDependencies`
-to `false`, the tree is laid out as a production install:
+to `false`, or sets
+[`production`](file-formats.md#production-builds-production) to `true` and
+leaves `installDevDependencies` unset, the tree is laid out as a production
+install:
 
 ```json
 { "installDevDependencies": false }
@@ -302,7 +305,10 @@ config:
   is refused (`--platforms=ios` for an entry built with
   `--platforms=ios,android`); one left out keeps each entry's own.
 - A `--define` given must match the config's own
-  [`define`](bundle.md#defines---define), or the build is refused.
+  [`define`](bundle.md#defines---define), or the build is refused. Under
+  [`production`](file-formats.md#production-builds-production), both are
+  taken with `__DEV__` as `false` and `process.env.NODE_ENV` as
+  `"production"` beneath them.
 - An entry setting `babel`, `metro-resolver`, `cargo` or `cargo-target` is
   refused, whatever the flags, as each runs a program.
 - The config's `allowedPaths`, `disallowedPaths`, `allowedModules` and

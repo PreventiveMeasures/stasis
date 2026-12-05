@@ -4,8 +4,8 @@ import { diskHost } from '@exodus/stasis-core/host'
 import { POLICY_KEYS, parsePolicy } from '@exodus/stasis-core/policy'
 import { CONFIG_FILE, entryGlob, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, parseBrotliQuality, parseResourcesOption, relativeEscapes, SCOPES, sortedByPath, stylesheetFormat, toPosix } from '@exodus/stasis-core/util'
 import { parseFeatureList } from '../loaders/cargo.js'
-import { parseDefineFlags } from '../define.js'
-import { directoryEntryError, isSolidityEntry, readConfigFile } from './bundle.js'
+import { PRODUCTION_DEFINE, parseDefineFlags } from '../define.js'
+import { directoryEntryError, isProduction, isSolidityEntry, readConfigFile } from './bundle.js'
 import { bundleFormat } from './output.js'
 
 export const BUNDLE_FLAGS = {
@@ -231,6 +231,12 @@ function configDefine(config) {
 
 export const readConfigDefine = (cwd = process.cwd(), host = diskHost) => configDefine(readConfigFile(undefined, cwd, host))
 
+// The config's production: __DEV__ defined as false and process.env.NODE_ENV as "production", beneath every other define
+// of a JS build, the config's, an entry's or --define, any of which may give either name another value.
+const readConfigProduction = (name, cwd, host = diskHost) => isProduction(readConfigFile(name, cwd, host))
+const underProduction = (production, define) => (production ? { ...PRODUCTION_DEFINE, ...define } : define)
+const produced = (production, entries, options) => (production && entries.every(isJsEntry) ? { ...options, define: underProduction(production, options.define) } : options)
+
 // Node's glob `*` skips dotfiles. None in a node_modules: a build laying its tree out from the lockfile globs before
 // any is there. A brace list may yet climb out of `cwd` (`..{,a}/b.js`).
 function keysNamed(what, cwd, entry, host) {
@@ -273,14 +279,15 @@ export function bundlePlan({ cwd = process.cwd(), entries, values, config = null
   const output = outputOptions(values, lang)
   const define = readConfigDefine(cwd)
   if (define !== undefined && values.define !== undefined) throw new Error(`--define can't be given, as ${CONFIG_FILE}'s define gives every entry's: set it there`)
+  const production = readConfigProduction(undefined, cwd)
   // As readConfigEntries gives it to the entries it names.
   const defined = (part) => (define !== undefined && part.every(isJsEntry) ? { ...values, define } : values)
   const { named, first } = namedIn(cwd, entries, config)
-  if (first === undefined && !lang.jsAndSol) return { ...output, entries, ...buildOptions(defined(entries), lang) }
+  if (first === undefined && !lang.jsAndSol) return { ...output, entries, ...produced(production, entries, buildOptions(defined(entries), lang)) }
   if (first === undefined) {
     return { ...output, builds: [...Map.groupBy(entries, isJsEntry).values()].map((part) => {
       try {
-        return { entries: part, ...buildOptions(defined(part), entriesLanguage(part, cwd)) }
+        return { entries: part, ...produced(production, part, buildOptions(defined(part), entriesLanguage(part, cwd))) }
       } catch (cause) {
         throw new Error(`${cause.message}, and ${part[0]} is not of one: give the JS and .sol entries' options apart, in ${CONFIG_FILE}'s entries`, { cause })
       }
@@ -301,13 +308,13 @@ export function bundlePlan({ cwd = process.cwd(), entries, values, config = null
       const consent = flagText(unconsented, flags[unconsented])
       throw new Error(`${CONFIG_FILE}: entries ${JSON.stringify(name)} sets ${consent.slice(2)}, which runs ${CONSENT_FLAGS.get(unconsented)}: pass ${consent} to allow it`)
     }
-    return entryBuild(`${CONFIG_FILE}: entries ${JSON.stringify(name)}: `, entry, named[i], cwd)
+    return entryBuild(`${CONFIG_FILE}: entries ${JSON.stringify(name)}: `, entry, named[i], cwd, { production })
   })) }
 }
 
-function entryBuild(what, entry, named, cwd, host = diskHost) {
+function entryBuild(what, entry, named, cwd, { host = diskHost, production }) {
   const language = prefixed(what, () => entriesLanguage([entry], cwd, host))
-  return { entry, named, language, options: prefixed(what, () => buildOptions(named.values, language)) }
+  return { entry, named, language, options: produced(production, [entry], prefixed(what, () => buildOptions(named.values, language))) }
 }
 
 function grouped(prefix, built) {
@@ -335,35 +342,42 @@ const optionText = (key, value) => (key === 'define'
   ? Object.entries(value).map(([name, v]) => `--define=${name}=${JSON.stringify(v)}`).join(' ')
   : flagText(OPTION_FLAGS[key], Array.isArray(value) ? value.join(',') : value))
 
-function configuredDefine(name, { cwd, host, options }) {
+// A define given is compared with the config's as each would build: beneath production's, where it is set.
+const heldDefine = (production, define) => (comparable('define', define) === 'null' ? define : underProduction(production, define))
+
+function configuredDefine(name, { cwd, host, options, production }) {
   const flags = prefixed(`${name}: `, () => readConfigDefine(cwd, host))
   if (flags === undefined) return undefined
   const define = parseDefineFlags(null, flags)
-  const given = comparable('define', options.define)
-  if (given !== 'null' && given !== comparable('define', define)) {
-    throw new Error(`${name}: ${optionText('define', options.define)} is given, but ${CONFIG_FILE}'s define builds every entry with ${optionText('define', define)}`)
+  const given = comparable('define', heldDefine(production, options.define))
+  if (given !== 'null' && given !== comparable('define', underProduction(production, define))) {
+    throw new Error(`${name}: ${optionText('define', options.define)} is given, but ${CONFIG_FILE}'s define builds every entry with ${optionText('define', underProduction(production, define))}`)
   }
   return define
 }
 
 // For vfs-bundle's builds of entries the config doesn't name, as configuredBuilds gives the entries it names.
 export function withConfigDefine(name, options, { cwd, host = diskHost }) {
-  const define = configuredDefine(name, { cwd, host, options })
-  return define === undefined || !Array.isArray(options.entries) || !options.entries.every(isJsEntry) ? options : { ...options, define }
+  const production = readConfigProduction(name, cwd, host)
+  const define = configuredDefine(name, { cwd, host, options, production })
+  if (!Array.isArray(options.entries) || !options.entries.every(isJsEntry)) return options
+  return produced(production, options.entries, define === undefined ? options : { ...options, define })
 }
 
 // For vfs-bundle's bundle of a project it runs nothing of; null where the config names none of `entries`.
 export function configuredBuilds(name, { cwd, host = diskHost, entries, options = {} }) {
   const config = prefixed(`${name}: `, () => readConfigEntries(cwd, host))
   if (config === null || (entries !== undefined && !Array.isArray(entries))) return null
+  const production = readConfigProduction(name, cwd, host)
   // Before each entry's, which takes it as its own.
-  configuredDefine(name, { cwd, host, options })
+  configuredDefine(name, { cwd, host, options, production })
   if (entries === undefined) {
     entries = [...config.keys()]
     if (entries.length === 0) return { entries, builds: [] }
   }
   const { named, first } = namedIn(cwd, entries, config, `${name}: `)
   if (first === undefined) return null
+  const held = { ...options, define: heldDefine(production, options.define) }
   const given = Object.keys(OPTION_FLAGS).filter((key) => options[key] !== undefined && comparable(key, options[key]) !== comparable(key, DEFAULT_OPTIONS[key]))
   const compared = given.filter((key) => !CONSENT_FLAGS.has(OPTION_FLAGS[key]))
   const built = entries.map((entry, i) => {
@@ -371,8 +385,8 @@ export function configuredBuilds(name, { cwd, host = diskHost, entries, options 
     const what = `${name}: ${CONFIG_FILE}: entries ${JSON.stringify(written)}`
     const running = [...CONSENT_FLAGS.keys()].find((flag) => values[flag] !== undefined)
     if (running !== undefined) throw new Error(`${what} sets ${running}, which runs ${CONSENT_FLAGS.get(running)}, and nothing of the project runs here`)
-    const build = entryBuild(`${what}: `, entry, named[i], cwd, host)
-    const differing = compared.find((key) => comparable(key, options[key]) !== comparable(key, build.options[key]))
+    const build = entryBuild(`${what}: `, entry, named[i], cwd, { host, production })
+    const differing = compared.find((key) => comparable(key, held[key]) !== comparable(key, build.options[key]))
     if (differing !== undefined) {
       const set = build.options[differing]
       const as = comparable(differing, set) === comparable(differing, DEFAULT_OPTIONS[differing]) ? `without --${OPTION_FLAGS[differing]}` : `with ${optionText(differing, set)}`

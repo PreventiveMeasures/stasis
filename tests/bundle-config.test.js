@@ -639,6 +639,56 @@ test("bundlePlan builds every JS entry with the config's own define, named in it
   }
 }))
 
+test("bundlePlan defines __DEV__ as false and process.env.NODE_ENV as \"production\" for every JS entry where the config sets production, beneath the config's define, an entry's or --define", withTmp((t, tmp) => {
+  const NODE_ENV = 'process.env.NODE_ENV'
+  const PRODUCTION = { __DEV__: false, [NODE_ENV]: 'production' }
+  const plan = (config, values = {}, entries = ['src/a.js']) => {
+    writeTree(tmp, { 'stasis.config.json': config })
+    return bundlePlan({ cwd: tmp, entries, values, config: readConfigEntries(tmp) })
+  }
+  mixed(tmp)
+  // Whether or not a define is given: beside one of another name.
+  t.assert.deepStrictEqual(plan({ production: true }).define, PRODUCTION)
+  t.assert.deepStrictEqual(plan({ production: true }, { define: ['LEVEL=2'] }).define, { ...PRODUCTION, LEVEL: 2 })
+  t.assert.deepStrictEqual(plan({ production: true, define: 'LEVEL=2' }).define, { ...PRODUCTION, LEVEL: 2 })
+  // A define of either name replaces that one alone: the config's, --define, or an entry's.
+  t.assert.deepStrictEqual(plan({ production: true, define: `${NODE_ENV}="development"` }).define, { __DEV__: false, [NODE_ENV]: 'development' })
+  t.assert.deepStrictEqual(plan({ production: true, define: '__DEV__=true' }).define, { __DEV__: true, [NODE_ENV]: 'production' })
+  t.assert.deepStrictEqual(plan({ production: true }, { define: [`${NODE_ENV}="development"`] }).define, { __DEV__: false, [NODE_ENV]: 'development' })
+  t.assert.deepStrictEqual(plan({ production: true }, { define: ['__DEV__=true'] }).define, { __DEV__: true, [NODE_ENV]: 'production' })
+  t.assert.deepStrictEqual(plan({ production: true }, { define: ['__DEV__=true', `${NODE_ENV}="development"`] }).define, { __DEV__: true, [NODE_ENV]: 'development' })
+  const named = plan({ production: true, entries: { 'src/a.js': { define: [`${NODE_ENV}=null`, '__DEV__=null'] }, 'src/b.js': { jsx: true } } }, {}, ['src/a.js', 'src/b.js'])
+  t.assert.deepStrictEqual(named.builds.map((b) => [b.entries, b.define]), [[['src/a.js'], { __DEV__: null, [NODE_ENV]: null }], [['src/b.js'], PRODUCTION]])
+  // JS entries alone: a .sol entry has no defines.
+  const both = plan({ production: true }, {}, ['src/a.js', 'src/A.sol'])
+  t.assert.deepStrictEqual(both.builds.map((b) => [b.entries, b.define]), [[['src/a.js'], PRODUCTION], [['src/A.sol'], undefined]])
+  t.assert.equal(plan({ production: true }, {}, ['src/A.sol']).define, undefined)
+  t.assert.equal(plan({ production: false }).define, undefined)
+  t.assert.throws(() => plan({ production: 'yes' }), (err) => err instanceof TypeError && err.message === 'stasis.config.json: production must be true or false, got "yes"')
+}))
+
+test("CLI: stasis bundle leaves out what __DEV__ and process.env.NODE_ENV !== 'production' import where stasis.config.json sets production", withTmp(async (t, tmp) => {
+  writeTree(tmp, {
+    'package.json': { name: 'app', version: '1.0.0' },
+    'index.js': "if (__DEV__) require('./dev.js')\nif (process.env.NODE_ENV !== 'production') require('./notProd.js')\nrequire('./b.js')\n",
+    'dev.js': 'module.exports = 1\n',
+    'notProd.js': 'module.exports = 1\n',
+    'b.js': 'module.exports = 1\n',
+  })
+  const bundled = async (config, args = []) => {
+    writeTree(tmp, { 'stasis.config.json': config })
+    const r = await runCli(['bundle', '--output=out.br', ...args, 'index.js'], tmp)
+    t.assert.equal(r.status, 0, r.stderr)
+    return [...readBundle(join(tmp, 'out.br')).sources.keys()].toSorted()
+  }
+  t.assert.deepStrictEqual(await bundled({ production: true }), ['b.js', 'index.js'])
+  t.assert.deepStrictEqual(await bundled({ production: true }, ['--define=LEVEL=2']), ['b.js', 'index.js'])
+  t.assert.deepStrictEqual(await bundled({ production: true }, ['--define=__DEV__=true']), ['b.js', 'dev.js', 'index.js'])
+  t.assert.deepStrictEqual(await bundled({ production: true }, ['--define=process.env.NODE_ENV="development"']), ['b.js', 'index.js', 'notProd.js'])
+  t.assert.deepStrictEqual(await bundled({ production: true, define: ['__DEV__=true', 'process.env.NODE_ENV="development"'] }), ['b.js', 'dev.js', 'index.js', 'notProd.js'])
+  t.assert.deepStrictEqual(await bundled({}), ['b.js', 'dev.js', 'index.js', 'notProd.js'])
+}))
+
 test("CLI: stasis bundle builds every entry with stasis.config.json's own define, named in its entries or not", withTmp(async (t, tmp) => {
   writeTree(tmp, {
     'package.json': { name: 'app', version: '1.0.0' },
