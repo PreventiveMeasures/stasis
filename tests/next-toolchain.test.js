@@ -189,6 +189,22 @@ test('next: true warns of a plugin a config names that isn\'t installed, and ref
   await t.assert.rejects(build({ '.postcssrc.yaml': 'plugins:\n  css-plugin: {}\n' }), /is YAML, whose plugins aren't read/u)
 }))
 
+test('next: true leaves out a per-platform build excludeModules excludes', withTmp(async (t, tmp) => {
+  writeTree(tmp, { ...app, 'stasis.config.json': json({ excludeModules: ['@next/swc-linux-x64-gnu', '@img/sharp-libvips-linux-x64'] }) })
+  const bundle = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })
+  const files = new Set(bundle.sources.keys())
+  for (const file of ['node_modules/@next/swc-linux-x64-gnu/package.json', 'node_modules/@img/sharp-libvips-linux-x64/lib/index.js']) t.assert.equal(files.has(file), false, file)
+  t.assert.ok(files.has('node_modules/@img/sharp-linux-x64/lib/sharp-linux-x64.node'))
+}))
+
+// A config Next loads through a TypeScript-aware loader (jiti, Turbopack) resolves as the app's own files do.
+test('next: true resolves a TypeScript config\'s imports as the app\'s files resolve', withTmp(async (t, tmp) => {
+  writeTree(tmp, { ...app, 'tailwind.config.ts': "import theme from './theme'\nexport default { theme }\n", 'theme.ts': 'export default {}\n' })
+  const bundle = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })
+  for (const file of ['tailwind.config.ts', 'theme.ts']) t.assert.ok(bundle.sources.has(file), file)
+  await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['next.config.mjs'], next: true }), (error) => /theme from tailwind\.config\.ts .*resolves to theme\.ts under --typescript/u.test(error.message))
+}))
+
 test('next: true takes a next.config.* entry, a full-scope build, and Next installed for the app', withTmp(async (t, tmp) => {
   writeTree(tmp, { ...app, 'lib/cli.ts': 'export {}\n' })
   await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['lib/cli.ts'], next: true }), /--next takes a next\.config\.\* entry, which none of the entries is/u)

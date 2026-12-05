@@ -216,9 +216,11 @@ function platformPackages(dir, host) {
   })
 }
 
-// Traced by Node's resolution; with what's carried whole, closed over the per-platform packages of every package
-// reached, the app's (`reached`) too. `present` drops what excludeModules excludes.
-export function traceNextToolchain(name, entries, { host = diskHost, root, reached = [], excludes = null, memo = null, shown } = {}) {
+// Traced by Node's resolution, a config's imports as the app's files resolve (`typescript`, `typescriptPaths`: a
+// TypeScript config's loader resolves its imports as TypeScript does); with what's carried whole, closed over the
+// per-platform packages of every package reached, the app's (`reached`) too. `present` drops what excludeModules
+// excludes.
+export function traceNextToolchain(name, entries, { host = diskHost, root, reached = [], excludes = null, typescript = false, typescriptPaths = null, memo = null, shown } = {}) {
   const apps = entries.filter(isNextConfig).map((configFile) => ({ configFile, entries: entries.filter((entry) => isPathWithin(dirname(configFile), entry)) }))
   const { packages, roots, files } = nextToolchain(name, apps, { host, root, shown })
   const present = (path) => excludes?.(path, { installed: true }) === undefined
@@ -237,12 +239,15 @@ export function traceNextToolchain(name, entries, { host = diskHost, root, reach
     const holder = split === null ? '' : split.dir.slice(0, -`/node_modules/${split.name}`.length)
     return holder !== '' && holder !== split.dir && bundledOf(join(root, holder)).has(split.name)
   }
-  const scanner = new Scan({ resources: ANY_RESOURCE, host, excludes: (path, options) => excludes?.(path, options) ?? (inBundled(path) ? BUNDLED : undefined), memo })
+  const scanner = new Scan({ resources: ANY_RESOURCE, typescript, typescriptPaths, host, excludes: (path, options) => excludes?.(path, options) ?? (inBundled(path) ? BUNDLED : undefined), memo })
   const whole = new Set()
+  // Each package taken up once, one excludeModules excludes too, which stays reached by its parent's.
+  const seen = new Set()
   const platformsOf = memoized((dir) => platformPackages(dir, host))
   let pending = [...packages]
   let walking = [...roots].filter(present)
   for (;;) {
+    for (const dir of pending) seen.add(dir)
     for (const dir of pending.filter((at) => present(join(at, 'package.json')))) {
       if (!isPathWithin(root, dir)) throw new Error(`${name}: --next carries ${dir}, which is outside the project root`)
       whole.add(dir)
@@ -255,7 +260,7 @@ export function traceNextToolchain(name, entries, { host = diskHost, root, reach
     scanner.walk(walking)
     walking = []
     const dirs = new Set([...whole, ...[...scanner.files.keys(), ...reached].map((url) => packageDir(fileURLToPath(url))).filter((dir) => dir !== null)])
-    pending = [...dirs].flatMap(platformsOf).filter((dir) => !whole.has(dir))
+    pending = [...new Set([...dirs].flatMap(platformsOf))].filter((dir) => !seen.has(dir))
     if (pending.length === 0) break
   }
   return {

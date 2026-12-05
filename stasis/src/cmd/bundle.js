@@ -513,7 +513,7 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   })
   reportScanIssues(scanner, leftOut, { baseDir, generated, root })
   // Its toolchain's graph beside the app's, which takes a file of both, and its edges.
-  const traced = next ? nextToolchainOf(state, { scanner, baseDir, root, host, excludes, memo }) : { scanned: [], files: [] }
+  const traced = next ? nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typescriptOptions, memo }) : { scanned: [], files: [] }
   const scans = [...traced.scanned, { scanner, leftOut }]
   for (const [url, info] of scans.flatMap((one) => [...one.scanner.files])) {
     state.addFile(url, info.resource ? { resource: true, reason: 'bundle' } : { format: info.format, isEntry: scanner.entries.has(url), reason: 'bundle' })
@@ -546,11 +546,11 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
 }
 
 // --next: what `next build` and `next start` read besides the app's imports, traced as Node runs it.
-function nextToolchainOf(state, { scanner, baseDir, root, host, excludes, memo }) {
+function nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typescriptOptions, memo }) {
   if (!state.config.full) throw new Error(`buildJsBundle: --next can't build a ${state.config.scope}-scope bundle`)
   const label = "Next's toolchain"
   const traced = traceNextToolchain('buildJsBundle', [...scanner.entries].map((url) => fileURLToPath(url)), {
-    host, root: state.root, reached: [...scanner.files.keys()], excludes, memo: memo ? nestedMap(memo, label) : null, shown: (path) => toPosix(relative(baseDir, path)),
+    host, root: state.root, reached: [...scanner.files.keys()], excludes, ...typescriptOptions, memo: memo ? nestedMap(memo, label) : null, shown: (path) => toPosix(relative(baseDir, path)),
   })
   if (memo && host.touches() > 0) throw new Error('buildJsBundle: this round reads a package not unpacked yet')
   const within = (url) => isPathWithin(state.root, fileURLToPath(url))
