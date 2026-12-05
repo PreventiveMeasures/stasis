@@ -788,9 +788,12 @@ own imports:
   `index.js` lists (read, never run);
 - with an `import()`: `metro-runtime/src/modules/asyncRequire.js`;
 - with JSX: `react/jsx-runtime`;
-- with an asset: `react-native/Libraries/Image/AssetRegistry`, resolved from
-  its directory with no Babel alias (a project's own `assetRegistryPath` isn't
-  read).
+- with an asset: React Native's asset registry, resolved from its directory
+  with no Babel alias, as React Native's Metro config names it:
+  `react-native/asset-registry` (react-native 0.87 on, whose `exports` maps it
+  to `src/asset-registry.js`) where that resolves, else
+  `react-native/Libraries/Image/AssetRegistry` (a project's own
+  `assetRegistryPath` isn't read).
 
 `metro-runtime` and `@react-native/js-polyfills` resolve from the project,
 else as Metro requires them: through `metro`, `@react-native/metro-config` (and

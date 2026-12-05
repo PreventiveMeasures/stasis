@@ -15,7 +15,7 @@ import { assetData, assetModule } from '@preventive/rn/metro-assets.js'
 import { HERMES_UNSUPPORTED, createBabelConfigTransform, createHermesTransform } from '../babel.js'
 import { METRO_RELEASE_DEFINE } from '../define.js'
 import { FLOW_EXTS, hasFlowPragma, stripFlow } from '../flow.js'
-import { ASSET_REGISTRY, assetRegistryResolver } from '../metro-resolver.js'
+import { assetRegistryResolver } from '../metro-resolver.js'
 import { parseFileWithKind } from '../parse.js'
 import { getParser, syntaxErrors } from '../scan.js'
 import { writeFile } from './output.js'
@@ -140,9 +140,10 @@ function metroAssetResource(state, platform, built) {
       readFile: (file) => (file === path ? asBytes(source) : readCarried(state, file)),
     }
     const data = assetData(path, { urlPath: rel, platform, host })
-    state.addImport(pathToFileURL(path).href, ASSET_REGISTRY, pathToFileURL(resolve(state.root, registryFor(rel))).href)
+    const registry = registryFor(rel)
+    state.addImport(pathToFileURL(path).href, registry.specifier, pathToFileURL(resolve(state.root, registry.file)).href)
     built.set(rel, data)
-    return { contents: assetModule(data, ASSET_REGISTRY), loader: 'js' }
+    return { contents: assetModule(data, registry.specifier), loader: 'js' }
   }
 }
 

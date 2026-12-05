@@ -5456,7 +5456,7 @@ test('buildBundle --metro holds the app\'s Metro graph to rn.config.json\'s rest
 test('buildBundle --metro carries the asset registry the module Metro builds of an asset requires, though the source imports none', withTmp(async (t, tmp) => {
   // Metro builds `require('./img/logo.png')` into a module of its own,
   // `module.exports = require('react-native/Libraries/Image/AssetRegistry').registerAsset({...})`, React
-  // Native's Metro config's registry: carried, with what it imports, and no edge from the asset.
+  // Native's Metro config's registry before 0.87: carried, with what it imports, and no edge from the asset.
   jsProject(tmp, { 'index.js': "module.exports = require('./img/logo.png')\n", 'plain.js': 'export default 1\n' }, { name: 'app', version: '0.0.0' })
   const files = {
     'img/logo.png': '\x89PNG\r\n',
@@ -5489,6 +5489,48 @@ test('buildBundle --metro carries the asset registry the module Metro builds of 
   const aliased = await buildBundle({ ...options, babelAliases: 'aliases.json' })
   t.assert.ok(aliased.sources.has(registry[1]), 'React Native\'s registry')
   t.assert.ok(!aliased.sources.has('node_modules/react-native-web/Libraries/Image/AssetRegistry.js'), 'not the alias\'s')
+}))
+
+test('buildBundle --metro carries react-native 0.87\'s asset registry, react-native/asset-registry, where it resolves', withTmp(async (t, tmp) => {
+  // From 0.87, React Native's Metro config's registry is `react-native/asset-registry`, which react-native's
+  // `exports` maps to src/asset-registry.js; 0.88 has no Libraries/Image/AssetRegistry left.
+  jsProject(tmp, { 'index.js': "module.exports = require('./img/logo.png')\n" }, { name: 'app', version: '0.0.0' })
+  const exports = { '.': './index.js', './asset-registry': './src/asset-registry.js', './package.json': './package.json' }
+  writeTree(tmp, {
+    'img/logo.png': '\x89PNG\r\n',
+    'node_modules/react-native/package.json': JSON.stringify({ name: 'react-native', version: '0.88.1', exports }),
+    'node_modules/react-native/index.js': 'module.exports = {}\n',
+    'node_modules/react-native/src/asset-registry.js': "export * from './private/assets/AssetRegistry'\n",
+    'node_modules/react-native/src/private/assets/AssetRegistry.js': "export { registerAsset, getAssetByID } from '@react-native/assets-registry/registry'\n",
+    'node_modules/@react-native/assets-registry/package.json': JSON.stringify({ name: '@react-native/assets-registry', version: '0.88.1' }),
+    'node_modules/@react-native/assets-registry/registry.js': 'module.exports = { registerAsset: () => 1, getAssetByID: () => null }\n',
+  })
+  const options = { cwd: tmp, entries: ['index.js'], metro: true, platforms: ['ios', 'android'], resources: ['png'] }
+  const registry = [
+    'node_modules/react-native/src/asset-registry.js',
+    'node_modules/react-native/src/private/assets/AssetRegistry.js',
+    'node_modules/@react-native/assets-registry/registry.js',
+  ]
+
+  const bundle = await buildBundle(options)
+  t.assert.deepStrictEqual(registry.filter((rel) => !bundle.sources.has(rel)), [], 'the registry and what it re-exports')
+  t.assert.ok(registry.every((rel) => bundle.reason['bundle:metro'].includes(rel)), 'each a file the app ships')
+  t.assert.equal(bundle.imports.get('*').get('img/logo.png'), undefined, 'no edge from the asset')
+  t.assert.equal(importTarget(bundle, registry[0], './private/assets/AssetRegistry'), registry[1])
+  t.assert.equal(bundle.formats.get(registry[0]), 'generic-javascript', 'Metro\'s code: generic')
+
+  // 0.87 still has the old module: not carried, as Metro's config requires the new one.
+  const legacy = 'node_modules/react-native/Libraries/Image/AssetRegistry.js'
+  writeTree(tmp, { [legacy]: "module.exports = require('@react-native/assets-registry/registry')\n" })
+  const both = await buildBundle(options)
+  t.assert.deepStrictEqual(registry.filter((rel) => !both.sources.has(rel)), [], 'the registry and what it re-exports')
+  t.assert.ok(!both.sources.has(legacy), 'not the old registry')
+
+  // A react-native whose `exports` doesn't map it: the old module, as before 0.87.
+  writeFileSync(join(tmp, 'node_modules', 'react-native', 'package.json'), JSON.stringify({ name: 'react-native', version: '0.86.0' }))
+  const old = await buildBundle(options)
+  t.assert.ok(old.sources.has(legacy) && old.reason['bundle:metro'].includes(legacy), 'the old registry')
+  t.assert.ok(!old.sources.has(registry[0]), 'not the new one')
 }))
 
 // --- the empty module under --metro --------------------------------------------------------
