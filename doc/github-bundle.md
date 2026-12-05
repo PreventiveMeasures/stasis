@@ -143,8 +143,9 @@ stasis github-bundle owner/name                  # the root, app/'s tree laid ou
 stasis github-bundle owner/name/app/src/index.js # app/, see A file's project
 ```
 
-An entry is installed as the nearest directory at or above it in the tree. One
-that none installs, or more than one, is refused as the directory is, and so is
+An entry is installed as the nearest directory at or above it in the tree, or,
+for a symlink, above its target, which Node loads in its place. One that none
+installs, or more than one, is refused as the directory is, and so is
 one in a package of its own that is none of its lockfile's projects.
 `--package-manager` names the directory's package manager, so it lays out none
 of these. A `stasis.config.json` with no `package.json` beside it is still

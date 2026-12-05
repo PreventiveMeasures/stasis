@@ -262,7 +262,9 @@ export function entryTrees(name, host, cwd, entriesOf, { os, why } = {}) {
   if (!entries?.length) return undefined
   const trees = new Map()
   for (const entry of entries) {
-    const dir = host.realpath(ancestors(posix.resolve(real, entry)).find((at) => host.stat(at)?.isDirectory()))
+    // Where the build reads it: a link's target, as the scanner follows it.
+    const at = posix.resolve(real, entry)
+    const dir = host.realpath(ancestors(host.stat(at) === null ? at : host.realpath(at)).find((up) => host.stat(up)?.isDirectory()))
     const [packageManager, root] = installer(name, host, dir, { os, why })
     const path = posix.relative(real, join(root, lockfileOf(packageManager)))
     if (!trees.has(path)) trees.set(path, { packageManager, cwd: root, path, installing: new Set() })

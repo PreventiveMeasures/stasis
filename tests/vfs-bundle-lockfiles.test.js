@@ -398,6 +398,22 @@ test('buildGitHubBundle lays out, where no lockfile installs the repo root, the 
   await t.assert.rejects(buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient(bare), cache: store() }), /^Error: Unexpected stasis config without package\.json$/u)
 })
 
+test("buildVfsBundle and buildGitHubBundle lay out, where no lockfile installs the directory, the lockfile installing an entry's link's target", async (t) => {
+  const files = { 'package.json': manifest('root'), ...APP, 'entry.js': { symlink: 'app/a.js' } }
+  const sources = ['app/node_modules/.pnpm/used@1.0.0/node_modules/used/index.js', 'entry.js']
+  const check = ({ bundle, packageManagers }) => {
+    t.assert.deepStrictEqual([...bundle.entries], ['entry.js'])
+    t.assert.deepStrictEqual([...bundle.sources.keys()].toSorted(), sources)
+    t.assert.deepStrictEqual(packageManagers, ['pnpm'])
+  }
+  check(await buildVfsBundle({ vfs: vfsOf(files), cache: store(), entries: ['entry.js'] }))
+  // Given, the listing showing it a link: it may lead below, where no listing shows a lockfile.
+  check(await buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient(files), cache: store(), entries: ['entry.js'] }))
+  check(await buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient(configured(files, { entries: { 'entry.js': {} } })), cache: store() }))
+  // A file there, no link, is refused from the listing, as the directory is.
+  await t.assert.rejects(buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient({ ...files, 'entry.js': '' }), cache: store(), entries: ['entry.js'] }), new RegExp(`^Error: buildGitHubBundle: ${GITHUB}@${SHA}: no packageManager given, and none of pnpm-lock\\.yaml, yarn\\.lock, package-lock\\.json, soldeer\\.lock installs /$`, 'u'))
+})
+
 test("stasis bundle --deptree lays out the lockfiles stasis.config.json names, of which detection can't tell one", withTmp(async (t, tmp) => {
   const files = {
     'package.json': manifest('p'),

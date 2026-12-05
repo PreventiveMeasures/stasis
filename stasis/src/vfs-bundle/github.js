@@ -92,8 +92,9 @@ async function listedPackageManager(list, { directory, entries, where }) {
   if (listings === null) return { listed: undefined, configured: false }
   const configured = listsFile(listings[0], CONFIG_FILE)
   const listed = lockfilesListed(listings)
-  // An entry below the directory may be installed by a lockfile below it too, which no listing shows.
-  const below = entries?.some((entry) => posix.normalize(entry).includes('/') && !posixPathEscapes(entry))
+  // An entry below the directory, or a link maybe there, may be installed by a lockfile below it too, which no listing shows.
+  const linked = (entry) => listings[0].some((item) => item.path === entry && item.mode === SYMLINK)
+  const below = entries?.some((entry) => !posixPathEscapes(entry) && (posix.normalize(entry).includes('/') || linked(posix.normalize(entry))))
   if (listed.length === 0 && !configured && !below) throw noLockfile(where, posix.resolve('/', directory || '.'))
   return { listed: listed.length === 1 ? listed[0] : undefined, configured }
 }
