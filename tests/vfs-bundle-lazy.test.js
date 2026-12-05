@@ -23,7 +23,7 @@ import { captureWarningsAsync } from './warnings.helper.js'
 // and `broken`'s tarball is not the lockfile's. `phantom` requires `deep`, which it does not
 // declare; `declares` depends on `deep` and `broken`, and requires `deep` alone; `top` requires
 // `used`. `mconf` is what a Metro config requires, and `babel-plugin-plug` the plugin a Babel config
-// names.
+// names. `gyp` loads its addon through `node-gyp-build`, as bufferutil does.
 
 const here = dirname(fileURLToPath(import.meta.url))
 const encoder = new TextEncoder()
@@ -48,9 +48,13 @@ const PACKAGES = await Promise.all([
   published('mconf', { 'index.js': 'module.exports = {}\n' }),
   published('babel-plugin-plug', { 'index.js': 'module.exports = () => ({})\n' }),
   published('top', { 'index.js': "module.exports = require('used')\n" }, { manifest: { dependencies: { used: '1.0.0' } } }),
+  published('node-gyp-build', { 'index.js': "module.exports = require('./node-gyp-build.js')\n", 'node-gyp-build.js': 'const runtimeRequire = require\nmodule.exports = (dir) => runtimeRequire(dir)\n' }),
+  published('gyp', {
+    'index.js': "module.exports = require('node-gyp-build')(__dirname)\n", 'prebuilds/linux-x64/gyp.node': 'ELF\n', 'prebuilds/darwin-arm64/gyp.node': 'Mach-O\n',
+  }, { manifest: { dependencies: { 'node-gyp-build': '1.0.0' } } }),
 ])
 const BY_NAME = Object.fromEntries(PACKAGES.map((pkg) => [pkg.name, pkg]))
-const DEPENDENCIES = { used: { deep: '1.0.0' }, declares: { deep: '1.0.0', broken: '1.0.0' }, top: { used: '1.0.0' } }
+const DEPENDENCIES = { used: { deep: '1.0.0' }, declares: { deep: '1.0.0', broken: '1.0.0' }, top: { used: '1.0.0' }, gyp: { 'node-gyp-build': '1.0.0' } }
 // What the lockfile holds broken to, which its tarball is not.
 const LOCKED = { ...Object.fromEntries(PACKAGES.map(({ name, integrity }) => [name, integrity])), broken: BY_NAME.unused.integrity }
 
@@ -398,6 +402,22 @@ test('buildGitHubBundle lazily: the repo as fetched, its dependencies as the bui
   const byDefault = store()
   await buildGitHubBundle({ github: 'o/n', client: fakeClient(files), packageManager: 'pnpm', entries: ['src/a.js'], cache: byDefault })
   t.assert.deepStrictEqual(tarballs(byDefault), ['deep', 'used'])
+})
+
+test('buildGitHubBundle carries the prebuilds node-gyp-build loads, lazily as not, by the edges a run records of its loader', async (t) => {
+  const files = projectFiles('pnpm', { names: ['gyp', 'unused'], entry: "require('gyp')\n" })
+  const cache = store()
+  const lazy = await buildGitHubBundle({ github: 'o/n', client: fakeClient(files), packageManager: 'pnpm', entries: ['src/a.js'], cache, lazy: true })
+  const full = await buildGitHubBundle({ github: 'o/n', client: fakeClient(files), packageManager: 'pnpm', entries: ['src/a.js'], cache: store(), lazy: false })
+  t.assert.equal(lazy.bundle.serialize(), full.bundle.serialize())
+  t.assert.equal(lazy.lockfile.serialize(), full.lockfile.serialize())
+  t.assert.deepStrictEqual(tarballs(cache), ['gyp', 'node-gyp-build'])
+  const gyp = 'node_modules/.pnpm/gyp@1.0.0/node_modules/gyp'
+  const loader = 'node_modules/.pnpm/node-gyp-build@1.0.0/node_modules/node-gyp-build/node-gyp-build.js'
+  const loaded = ['package.json', 'prebuilds/darwin-arm64/gyp.node', 'prebuilds/linux-x64/gyp.node']
+  t.assert.deepStrictEqual(JSON.parse(lazy.lockfile.serialize()).imports['*'][loader], Object.fromEntries(loaded.map((name) => [`../../../gyp@1.0.0/node_modules/gyp/${name}`, `${gyp}/${name}`])))
+  const carried = JSON.parse(lazy.bundle.serialize()).modules[gyp].files
+  t.assert.deepStrictEqual(Object.keys(carried).filter((name) => name.endsWith('.node')).toSorted(), loaded.slice(1))
 })
 
 test('stasis github-bundle says how many packages it unpacked, of those installed, lazily or not', withTmp(async (t, dir) => {

@@ -427,11 +427,36 @@ that spells it, as a [resource](#resources-and-manifests) needing no
 - Under `--mainFields` and `--metro` none is followed, except in the configs
   and toolchain a `--metro` bundle traces as Node code.
 
+A package whose addon
+[`node-gyp-build`](https://github.com/prebuild/node-gyp-build) loads names no
+path at all, as `bufferutil` and `utf-8-validate` (which `ws` requires where
+installed) do:
+
+```js
+module.exports = require('node-gyp-build')(__dirname)
+```
+
+node-gyp-build lists the package's `prebuilds/` at load, picks one for the
+platform, and requires it by its absolute path. Resolving as Node, each
+`prebuilds/*/*.node` beside the calling file is bundled, for every platform, as
+a resource needing no `--resources` entry, with the package's `package.json`
+it also reads. Each edge is node-gyp-build's, keyed from the file making the
+`require()` as a run keys it: its `node-gyp-build.js` (its `index.js` before
+4.6.0), so `../bufferutil/prebuilds/linux-x64/bufferutil.node`.
+
+- The call is exactly `require('node-gyp-build')(__dirname)`, where
+  `node-gyp-build` resolves to the package of that name. Another directory, or
+  a `require()`d function called apart (`load(__dirname)`), names none.
+- An addon the install built in `build/Release` or `build/Debug`, which
+  node-gyp-build loads first, is not carried: `stasis github-bundle` runs no
+  install script, so has none.
+- Under `--mainFields` and `--metro`, as above.
+
 A `.node` file named by a string literal needs `node` in
-[`--resources`](#resources-and-manifests), unless a partly spelled path also
-names it. Under `stasis run --bundle=load`, Node loads an addon from disk, so
-it must be there, checked before it runs against the bundle's bytes or the
-lockfile's hash (see [run](run.md#native-addons)).
+[`--resources`](#resources-and-manifests), unless a partly spelled path or a
+node-gyp-build call also names it. Under `stasis run --bundle=load`, Node loads
+an addon from disk, so it must be there, checked before it runs against the
+bundle's bytes or the lockfile's hash (see [run](run.md#native-addons)).
 [`stasis extract`](extract.md) writes addons out with the rest.
 
 ### Metro (`--metro`)
