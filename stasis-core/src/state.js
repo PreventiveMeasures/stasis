@@ -559,13 +559,14 @@ export class State {
 
     const closestPkgAbsolute = directory ? this.#nearestPackageJsonFor(absolute)
       : synthetic ? this.#nearestPackageJsonFor(dirname(absolute)) : this.#host.findPackageJSON(absolute)
-    const closestPkg = readPackageJSON(this.#host, closestPkgAbsolute)
+    // None where Node reads none: past a `node_modules` dir, as a file in a bundler's `dist/node_modules/` is.
+    const closestPkg = closestPkgAbsolute === undefined ? undefined : readPackageJSON(this.#host, closestPkgAbsolute)
 
-    const closestType = closestPkg.type
+    const closestType = closestPkg?.type
     assert.ok(closestType === undefined || closestType === 'module' || closestType === 'commonjs')
 
     // findPackageJSON may land on a `{"type":"module"}` marker lacking name/version.
-    const { dir: nmRoot, rel: nmRel } = splitNodeModulesPath(file) ?? {}
+    const { dir: nmRoot, rel: nmRel } = this.#installedPackageOf(file) ?? {}
     let pkgAbsolute, rootPkg, name, version, vendored, subpackage
     if (nmRoot) {
       pkgAbsolute = resolve(this.root, nmRoot, 'package.json')
@@ -575,12 +576,13 @@ export class State {
       assert.ok(version, `Missing version in ${this.relative(pkgAbsolute)}`)
       const vendor = vendoredPackageOf(nmRel, name, this.#manifestsBelow(nmRoot))
       vendored = vendor?.vendored
-      if (closestPkgAbsolute !== pkgAbsolute && !vendor?.below) {
+      if (closestPkg !== undefined && closestPkgAbsolute !== pkgAbsolute && !vendor?.below) {
         subpackage = this.#subpackageOf(nmRoot, nmRel, closestPkg, name)
         const held = subpackage !== undefined && closestPkg.name !== undefined ? undefined : this.#heldManifest(nmRoot, nmRel, closestPkgAbsolute, closestPkg)
         if (held && !isPackagesManifest(held.file, held.pkg, rootPkg)) assert.fail(`Inconsistent data between ${held.file} and ${this.relative(pkgAbsolute)}`)
       }
     } else {
+      assert.ok(closestPkg !== undefined, `No package.json for ${file}`)
       pkgAbsolute = closestPkgAbsolute
       let json = closestPkg
       // A workspace package may omit version (private/unpublished): the name alone claims the bucket.
@@ -612,6 +614,16 @@ export class State {
     if (repo !== undefined) this.modules.set(dir, moduleInfo({ ...module, repo }))
 
     return { absolute, file, dir, module: this.modules.get(dir), closestType, vendored, subpackage }
+  }
+
+  // The innermost `node_modules/<name>` with a package.json: one without (a bundler's `dist/node_modules/.pnpm/…`) is a directory of the package around it.
+  #installedPackageOf(file) {
+    const innermost = splitNodeModulesPath(file)
+    for (let nm = innermost; nm !== null; nm = splitNodeModulesPath(nm.dir.slice(0, -`node_modules/${nm.name}`.length))) {
+      if (packageJSONStat(this.#host, resolve(this.root, nm.dir, 'package.json'))?.isFile()) return { dir: nm.dir, rel: file.slice(nm.dir.length + 1) }
+    }
+    if (innermost !== null) assert.fail(`No package.json for ${file}: neither ${innermost.dir} nor a node_modules package around it has one`)
+    return null
   }
 
   #manifestsBelow(nmRoot) {

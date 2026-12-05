@@ -1009,6 +1009,13 @@ resolves out of:
 | Rust | the same, a git checkout's copy | `cargo-git` (name/version from `Cargo.toml`) |
 | Rust | the same, a copy with no `.cargo-checksum.json` | `cargo-unknown` (name/version from `Cargo.toml`) |
 
+An npm dependency's bucket is the innermost `node_modules/<name>` above the
+file that has a `package.json`. One with none is no package: a build can ship
+the dependencies it was built from under its own `dist/node_modules/` (as
+`@phosphor-icons/webcomponents` does lit), and those files are the enclosing
+package's. Node reads no `package.json` for them, so neither that package's
+`type`. A file whose `node_modules` packages all lack one is refused.
+
 A git submodule is `github` only where its `.gitmodules` url is `https`, `ssh`,
 `git` or scp-like (`git@github.com:`) at `github.com` or `www.github.com`; any
 other (another host, a path, a form only a `package.json` reads as GitHub's,

@@ -1,6 +1,6 @@
 import * as fs from 'node:fs'
 import { createRequire, findPackageJSON } from 'node:module'
-import { join, matchesGlob, relative } from 'node:path'
+import { basename, dirname, join, matchesGlob, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 // Snapshotted before `stasis run --fs` patches node:fs: its realpathSync won't throw ENOENT, its statSync fakes modes.
@@ -41,7 +41,11 @@ export const diskHost = {
     return globSync(pattern, { cwd, withFileTypes: true, exclude: (dirent) => exclude(pathOf(dirent)) }).map((dirent) => relative(cwd, pathOf(dirent)))
   },
   matchesGlob,
-  findPackageJSON: (p) => findPackageJSON(pathToFileURL(p).href),
+  // Node answers a miss (its walk ends at a `node_modules` dir) with the path it looked from: undefined, as the Vfs host.
+  findPackageJSON(p) {
+    const found = findPackageJSON(pathToFileURL(p).href)
+    return found !== undefined && basename(found) === 'package.json' && basename(dirname(found)) !== 'node_modules' ? found : undefined
+  },
   resolve(parentFile, specifier, conditions) {
     if (parentFile !== lastParent) {
       lastRequire = createRequire(parentFile)
