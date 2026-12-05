@@ -75,6 +75,7 @@ test('stasis bundle follows the ways a migrationsFolder is spelled', withTmp(asy
   const spellings = [
     [migrating("path.resolve(import.meta.dirname, '..', 'drizzle')", "import * as path from 'node:path'\n")],
     [migrating("fileURLToPath(new URL('../drizzle', import.meta.url))", "import { fileURLToPath } from 'node:url'\n")],
+    [`${MIGRATE}const migrationsFolder = new URL('../drizzle', import.meta.url).pathname\nmigrate({ migrationsFolder })\n`],
     [migrating('`${process.cwd()}/drizzle`', '')],
     [migrating("join(import.meta.dirname, '../drizzle') as string"), 'src/index.ts'],
     [`import { join } from 'node:path'\n${MIGRATE}const migrationsFolder = join(import.meta.dirname, '../drizzle')\nmigrate({ migrationsFolder })\n`],
