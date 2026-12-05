@@ -513,7 +513,7 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
     throw new Error(`buildJsBundle: ${relative(baseDir, fileURLToPath(url))} is outside the project root${root}`)
   })
   // Its toolchain's graph beside the app's, which takes a file of both, and its edges. Once it's traced, what the app
-  // reaches of a package it carries whole is carried, though no resource of the app's (a native addon of Next's sharp).
+  // reaches of a package it carries whole is carried, though no resource of the app's (WASM or data a package of it reads).
   // Its misses there are the toolchain's to quiet.
   const traced = next ? nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typescriptOptions, memo }) : { scanned: [], files: [], carried: () => false, quiet: () => false }
   reportScanIssues(...heardOf(scanner, leftOut, traced.quiet), { baseDir, generated, root, carried: (url) => scanner.files.has(url) || traced.carried(url) })
