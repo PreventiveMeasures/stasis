@@ -1031,6 +1031,61 @@ nearer one inside a bundled file's package (an `esm/package.json`'s
 [`stasis.config.json`](file-formats.md#stasisconfigjson) sets it for every JS
 build.
 
+## Files packages read at runtime
+
+Some packages read files at runtime by a path no import spells, from a folder
+the app hands them. Where the graph reaches the module of such a package that
+reads them, the files are carried too, found statically as each package's rule
+below finds them (`stasis/src/package-rules.js`, one rule per package):
+
+- With no `--resources` entry and no edge: a `.json` as JSON, as
+  [`stasis run --fs`](file-formats.md#filesystem-captures-stasis-run---fssync----fsasync)
+  records a read one, any other file as a resource. They are the app's, as its
+  graph is: the `bundle` consumer (`bundle:metro` under `--metro`).
+- Under `--mainFields` and `--metro` too, and by
+  [`stasis github-bundle`](github-bundle.md), `--deptree` and the
+  [vfs API](github-bundle.md#programmatic-api-exodusstasisvfs-bundle) alike.
+- A file of a package `excludeModules` leaves out is left out, and one outside
+  the project root is left out with a warning; the rest are held to the
+  config's other policies as any bundled file is.
+- Where a rule can't tell the files, it warns: name them in
+  [`extra`](file-formats.md#stasisconfigjson).
+
+### drizzle-orm
+
+`migrate(db, { migrationsFolder })` reads the migrations `drizzle-kit generate`
+wrote, through `drizzle-orm/migrator`, as every dialect's migrator does but
+those taking the migrations as imports (`expo-sqlite`, `op-sqlite`,
+`durable-sqlite`), whose graph already holds them. Where the graph reaches that
+module, of the package named `drizzle-orm`, each `migrationsFolder` an object
+in a bundled file sets is read off its source:
+
+```js
+import { join } from 'node:path'
+import { migrate } from 'drizzle-orm/node-postgres/migrator'
+
+await migrate(db, { migrationsFolder: join(import.meta.dirname, '../drizzle') })
+```
+
+- From the folder: `meta/_journal.json` and each `<tag>.sql` its entries name,
+  as drizzle-orm before 1.0 reads them, and each `<name>/migration.sql`, as 1.0
+  reads them. Not the snapshots only drizzle-kit reads (`meta/*_snapshot.json`,
+  `<name>/snapshot.json`), nor a `.sql` file the journal doesn't name.
+- The path is a string or template literal, or strings joined by `+`, of
+  `__dirname`, `__filename`, `import.meta.dirname`, `import.meta.filename` and
+  `process.cwd()`; `join()` or `resolve()` of `node:path` (or `path`,
+  `path/posix`, `pathe`), imported or required; `fileURLToPath()` of
+  `new URL(path, import.meta.url)`, or that URL's `.pathname`; or a `const` of
+  these, the file's one declaration of that name, as `{ migrationsFolder }`
+  takes it.
+- A relative path is from the run's cwd, taken to be the directory of the
+  package holding the file (its nearest `package.json` with a `name`), where
+  that package's scripts run: `'./drizzle'` in `packages/shared/src/db.ts` is
+  `packages/shared/drizzle`.
+- Warned of: a `migrationsFolder` set any other way
+  (`process.env.MIGRATIONS_DIR`), none set by any bundled file, a folder
+  holding no migrations, and a migration the journal names that is missing.
+
 ## Other languages
 
 `stasis bundle` also builds bundles from `.sol`, `.php`, `.sh`/`.bash`, `.rs`

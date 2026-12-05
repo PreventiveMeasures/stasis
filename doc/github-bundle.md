@@ -329,7 +329,10 @@ is taken as a directory.
 
 ## Extra files
 
-Files named in `stasis.config.json`'s [`extra`](file-formats.md#stasisconfigjson)
+What a package reads at runtime by a path no import spells (drizzle-orm's
+migrations) is carried from the commit's tree as
+[`stasis bundle`](bundle.md#files-packages-read-at-runtime) carries it from a
+checkout. Files named in `stasis.config.json`'s [`extra`](file-formats.md#stasisconfigjson)
 are bundled from the commit's tree as [`stasis bundle`](bundle.md) bundles them
 from a checkout, globs and `!` entries included:
 

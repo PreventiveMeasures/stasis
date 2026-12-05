@@ -37,6 +37,7 @@ import { buildBashTree, collectBashFilesFromDisk } from '../loaders/bash.js'
 import { boundaryOf, collectRustBundle, withinRealDir } from '../loaders/rust.js'
 import { createCargoContext } from '../loaders/cargo.js'
 import { inRounds, untouchedMemo, warningsHeld } from '../vfs-bundle/lazy.js'
+import { packageReads } from '../package-rules.js'
 import { ancestors } from '../loaders/paths.js'
 import {
   buildPhpTree,
@@ -517,6 +518,11 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   // Its misses there are the toolchain's to quiet.
   const traced = next ? nextToolchainOf(state, { scanner, baseDir, root, host, excludes, typescriptOptions, memo }) : { scanned: [], files: [], carried: () => false, quiet: () => false }
   reportScanIssues(...heardOf(scanner, leftOut, traced.quiet), { baseDir, generated, root, carried: (url) => scanner.files.has(url) || traced.carried(url) })
+  // What the app's packages read at runtime by a path no import spells (package-rules.js): the app's, as its graph is.
+  const reads = packageReads([...scanner.files.keys()].map((url) => fileURLToPath(url)), {
+    host, within: (path) => isPathWithin(state.root, path), excluded: (path) => excludes?.(path) !== undefined, shown: (path) => relative(baseDir, path),
+  })
+  if (memo && host.touches() > 0) throw new Error('buildJsBundle: this round reads a package not unpacked yet')
   const scans = [...traced.scanned, { scanner, leftOut, reasonOf: () => 'bundle' }]
   for (const { scanner: { files }, reasonOf } of scans) {
     for (const [url, info] of files) {
@@ -525,6 +531,7 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
     }
   }
   for (const { file, kind, reason } of traced.files) state.addFile(pathToFileURL(file).toString(), { ...kind, reason })
+  for (const { file, ...kind } of reads) state.addFile(pathToFileURL(file).toString(), { ...kind, reason: 'bundle' })
   // Keyed '*' only where every context resolves alike and none misses, so no context is served another's file.
   const missed = new Set(scans.flatMap((one) => [...one.scanner.unresolved, ...one.leftOut]).filter((u) => u.spec !== undefined).map((u) => `${u.parentURL}\0${u.spec}`))
   const byParent = new Map()
@@ -1157,6 +1164,11 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     )
   }
   if (restrict !== null && !voided()) refuseRestricted(usesEmpty && metroEmpty !== null ? [...metroTaken, metroEmpty] : metroTaken, restrict, host)
+  // What the app's packages read at runtime by a path no import spells (package-rules.js), before the configs' files.
+  if (!voided()) {
+    const reads = packageReads(reached, { host, within: (path) => relWithin(path) !== null, excluded: (path) => !present(path), shown: (path) => toPosix(relative(baseDir, path)) })
+    for (const { file, resource, format } of reads) reach(file, resource, format)
+  }
 
   // Node's configs and toolchain: edges keyed by Node's conditions, as the Metro plugin's run records them.
   const keyedResolutions = new Map()
