@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { stripVTControlCharacters } from 'node:util'
 import { brotliDecompressSync } from 'node:zlib'
 
 import { compress } from '@preventive/archive/compression.js'
@@ -386,7 +387,7 @@ test("buildGitHubBundle resolves a package's import of its own name through its 
   child.stderr.on('data', (chunk) => stderr.push(chunk))
   const [status] = await once(child, 'close')
   t.assert.equal(status, 0, `stderr: ${Buffer.concat(stderr).toString('utf8')}`)
-  t.assert.equal(Buffer.concat(stdout).toString('utf8'), 'self-loaded 2\n')
+  t.assert.equal(stripVTControlCharacters(Buffer.concat(stdout).toString('utf8')), 'self-loaded 2\n')
   // Outputs it holds resolve as Node resolves them, typescript or not.
   const built = { ...files, 'packages/dep/dist/index.js': "export { foo as x } from 'dep/foo'\n", 'packages/dep/dist/foo.js': 'export const foo = 2\n' }
   const { bundle } = await build({ client: fakeClient(built), directory: 'packages/dep', entries: ['dist/index.js'] })
