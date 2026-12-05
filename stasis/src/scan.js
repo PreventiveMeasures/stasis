@@ -321,6 +321,27 @@ export class Scan {
     this.files.set(url, file)
   }
 
+  // The URL of the package.json in the directory a request names (`pkg/constants` of a package mapping no `exports`,
+  // `./lib`) that picked `childPath` there: a resolution on disk reads it again. Null where the request named a file.
+  #directoryManifest(parentFile, spec, childPath) {
+    let dir, own
+    if (isPathRequest(spec)) dir = resolvePath(dirname(parentFile), spec)
+    else {
+      // A package's own name resolves by its own manifest, carried with it.
+      const located = spec.split('/').length > (spec.startsWith('@') ? 2 : 1) ? locatePackage(dirname(parentFile), spec, this.host) : null
+      if (located === null) return null
+      dir = join(located.pkgDir, located.subpath)
+      own = join(located.pkgDir, 'package.json')
+    }
+    // A file beside the directory comes first (`./lib` as `./lib.js`, Metro's `./lib.ios.js`).
+    const beside = (path) => dirname(childPath) === dirname(path) && basename(childPath).startsWith(`${basename(path)}.`)
+    if (childPath === dir || beside(dir)) return null
+    // One that doesn't parse picked nothing.
+    const manifest = join(dir, 'package.json')
+    if (readJson(manifest, this.host) === null || (own !== undefined && readJson(own, this.host)?.exports !== undefined)) return null
+    return beside(realpathOr(dir, this.host)) ? null : pathToFileURL(realpathOr(manifest, this.host)).toString()
+  }
+
   // The file of node-gyp-build that requires the addon, by its absolute path: its node-gyp-build.js from 4.6.0, its
   // main before. None where `node-gyp-build` resolves to no such package (an npm alias of another).
   #prebuildsLoader(file, conditions) {
@@ -733,7 +754,8 @@ export class Scan {
       // as its own path; ESM imports none. Not under a custom resolver, as addNatives.
       else if (resolved.url !== undefined) {
         const native = REQUIRE_KINDS.has(s.kind) && !this.customResolve && extname(resolved.path) === NATIVE_EXT
-        addChild(native ? { ...s, native } : s, conditions, resolved.url, resolved.path)
+        const manifest = this.#directoryManifest(file, spec, resolved.path)
+        addChild({ ...s, ...(native && { native }), ...(manifest !== null && { manifest }) }, conditions, resolved.url, resolved.path)
       }
       else addUnresolved(s, spec, resolved, conditions)
     }
@@ -747,7 +769,7 @@ export class Scan {
       if (relativeEscapes(r)) throw new Error(`Path outside root: ${abs}`)
       return r
     }
-    const relEdge = (e) => (e.child ? { ...e, child: rel(e.child) } : e)
+    const relEdge = (e) => (e.child ? { ...e, child: rel(e.child), ...(e.manifest && { manifest: rel(e.manifest) }) } : e)
     const remap = (map, entry) => new Map(map.entries().map(entry))
     return {
       entries: new Set([...this.entries].map(rel)),
