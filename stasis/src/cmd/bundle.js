@@ -1550,10 +1550,13 @@ export async function buildVfsBundle({ lock, ...options } = {}) {
   return built
 }
 
-async function treeSpecs(name, project, cwd, { packageManager, packageManagerVersion, os, why }) {
-  const { checkVersion, lockfileSpecs, packageManagerFor } = await import('../vfs-bundle/tree.js')
+async function treeSpecs(name, project, cwd, { packageManager, packageManagerVersion, os, why, entries }) {
+  const { checkVersion, entryTrees, lockfileSpecs, packageManagerFor } = await import('../vfs-bundle/tree.js')
   const lockfiles = configuredLockfiles(name, cwd, project)
-  if (lockfiles === undefined) return [{ packageManager: packageManagerFor(name, project, cwd, { packageManager, packageManagerVersion, os, why }), cwd, packageManagerVersion }]
+  if (lockfiles === undefined) {
+    const trees = packageManager === undefined && packageManagerVersion === undefined ? entryTrees(name, project, cwd, () => entries, { os, why }) : undefined
+    return trees ?? [{ packageManager: packageManagerFor(name, project, cwd, { packageManager, packageManagerVersion, os, why }), cwd, packageManagerVersion }]
+  }
   if (packageManager !== undefined) throw new Error(`${name}: packageManager is given, and ${CONFIG_FILE}'s lockfiles names the lockfiles to lay out`)
   checkVersion(name, { packageManager, packageManagerVersion })
   return lockfileSpecs(name, project, cwd, lockfiles, os)
@@ -1596,13 +1599,14 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   if (repo !== undefined) repo = new Bundle({ repo }).repo
   // A real path, as every file the scan reaches is.
   cwd = project.realpath(posix.resolve('/', cwd))
-  const specs = await treeSpecs(name, project, cwd, { packageManager, packageManagerVersion, os, why })
-  const packageManagers = specs.map((spec) => spec.packageManager)
-  const pms = packageManagers.map((one) => packageManagerOf(name, one))
-  if (lazy) for (const one of packageManagers) checkLazy(name, one)
   const configured = plan === undefined ? configuredBuilds(name, { cwd, host: project, entries: options.entries, options }) : null
   const { builds: planned, bundleExtra } = plan ?? { builds: configured?.builds ?? [withConfigDefine(name, options, { cwd, host: project })], bundleExtra: configured !== null }
   if (planned.length === 0) throw new Error(`${name}: no entries given, and ${CONFIG_FILE}'s entries name none`)
+  // Where no lockfile installs cwd, those installing the entries.
+  const specs = await treeSpecs(name, project, cwd, { packageManager, packageManagerVersion, os, why, entries: planned.flatMap((build) => build.entries ?? []) })
+  const packageManagers = specs.map((spec) => spec.packageManager)
+  const pms = packageManagers.map((one) => packageManagerOf(name, one))
+  if (lazy) for (const one of packageManagers) checkLazy(name, one)
   // A next.config.* entry with the files of its app, as each is read below: checked, and reached for Prisma.
   const builds = planned.map((build) => ({ ...build, entries: withNextEntries(name, build.entries, cwd, { host: project, define: scannedDefine(build) }) }))
   // That the Vfs can be globbed for `extra` is checked before anything is fetched.

@@ -24,7 +24,7 @@ stasis github-bundle (owner/name[/path]|--github=owner/name [--directory=path]) 
 | `--sha=commit` / `--tag=name` | The commit to bundle, or the tag naming it; not both. Default: the default branch's head. A `--sha` commit must be in the history of one of the repo's own branches or tags, as in [`stasis validate`](validate.md#the-commit), else it is refused before anything is fetched. |
 | `--branch=name` | The branch whose head to bundle. With `--sha`, the commit's branch, see [A commit's branch](#a-commits-branch---branch). Not with `--tag`. |
 | `--directory=path` | With `--github` only: a directory in the repo to bundle. The entries, the lockfile and the bundle's paths are its. |
-| `--package-manager` | `pnpm`, `yarn1`, `npm`, or `soldeer` (for `.sol` entries). Default: the one whose lockfile installs the directory, if only one does; or one tree for each of its `stasis.config.json` [`lockfiles`](#several-lockfiles-lockfiles), with which the flag is refused. |
+| `--package-manager` | `pnpm`, `yarn1`, `npm`, or `soldeer` (for `.sol` entries). Default: the one whose lockfile installs the directory, if only one does; or one tree for each of its `stasis.config.json` [`lockfiles`](#several-lockfiles-lockfiles), with which the flag is refused; or, if none installs it, one tree for each lockfile [installing an entry](#the-entries-lockfiles). |
 | `--package-manager-version` | With `--package-manager` only: the version whose layout to reproduce. Otherwise the root `package.json`'s `packageManager` pin, else pnpm 10.33.4, yarn 1.22.22, npm 11.21.0 (never pinned by `packageManager`) or Soldeer 0.12.0. |
 | `--no-lazy` | Fetch and unpack every package the tree installs before the build. Without it, a pnpm or npm tree is lazy, see [Lazy](#lazy---no-lazy). |
 | `--generate=prisma` / `--no-generate` | Generate every project's Prisma Client first, warning of what can't be generated; or none. Without either, those of the projects the entries reach are generated, silently. See [Prisma](#prisma). |
@@ -126,6 +126,28 @@ Solidity entries are bundled together:
 Without [entries](#entries) given or in the config, they are those of the kind
 its lockfiles' package managers build, or none if they build both JS and
 Solidity.
+
+### The entries' lockfiles
+
+Where no lockfile installs the bundled directory and its `stasis.config.json`
+names no `lockfiles`, a tree is laid out from each lockfile that installs an
+entry (given, or in the config's [`entries`](#entries)), as if `lockfiles`
+named them, with the directory still the bundle's root. So a repo whose root
+holds a `package.json` and a `stasis.config.json` naming
+`{ "entries": { "app/src/index.js": {} } }`, with `app/package-lock.json`,
+is bundled from the root with `app/`'s tree, as from a checkout installed in
+`app/`:
+
+```sh
+stasis github-bundle owner/name                  # the root, app/'s tree laid out
+stasis github-bundle owner/name/app/src/index.js # app/, see A file's project
+```
+
+An entry is installed as the nearest directory at or above it in the tree. One
+that none installs, or more than one, is refused as the directory is.
+`--package-manager` names the directory's package manager, so it lays out none
+of these. A `stasis.config.json` with no `package.json` beside it is still
+refused, as `stasis bundle` and `stasis run` refuse it.
 
 ### devDependencies (`installDevDependencies`)
 

@@ -9,7 +9,7 @@ import { vfsFromEntries } from '@preventive/vfs'
 import { buildVfsBundle, configuredLockfiles, debugTimed, prismaClientsOf, readConfigFile } from '../cmd/bundle.js'
 import { bundleFormat } from '../cmd/output.js'
 import { ancestors } from '../loaders/paths.js'
-import { checkAhead, defaultEntries, entryPattern, expandEntries } from './entries.js'
+import { checkAhead, defaultEntries, entriesTrees, entryPattern, expandEntries } from './entries.js'
 import { checkNonEmpty, checkTree, detectPackageManager, listsFile, lockfilesListed, lockfilesManagers, noLockfile, packageManagerOf, vfsHost } from './tree.js'
 
 // As upstream's tree verification bounds a tarball's unpacked size.
@@ -87,12 +87,14 @@ async function splitPath(list, path, where) {
   return { directory, entries: directory === undefined ? paths : paths.map((file) => posix.relative(directory, file)) }
 }
 
-async function listedPackageManager(list, { directory, where }) {
+async function listedPackageManager(list, { directory, entries, where }) {
   const listings = await listingsOf(list, directory ? [directory, ...ancestorsOf(directory)] : [undefined])
   if (listings === null) return { listed: undefined, configured: false }
   const configured = listsFile(listings[0], CONFIG_FILE)
   const listed = lockfilesListed(listings)
-  if (listed.length === 0 && !configured) throw noLockfile(where, posix.resolve('/', directory || '.'))
+  // An entry below the directory may be installed by a lockfile below it too, which no listing shows.
+  const below = entries?.some((entry) => posix.normalize(entry).includes('/') && !posixPathEscapes(entry))
+  if (listed.length === 0 && !configured && !below) throw noLockfile(where, posix.resolve('/', directory || '.'))
   return { listed: listed.length === 1 ? listed[0] : undefined, configured }
 }
 
@@ -185,7 +187,7 @@ async function repoTree(name, { github, sha, tag, branch, directory, path, clien
   } else if (refused !== undefined) {
     throw refused
   }
-  const told = packageManager === undefined ? await listedPackageManager(list, { directory, where }) : { listed: packageManager }
+  const told = packageManager === undefined ? await listedPackageManager(list, { directory, entries: options.entries, where }) : { listed: packageManager }
   let found = told.listed
   // Unchecked where stasis.config.json may name the lockfiles in place of the one listed.
   const checked = packageManager ?? (told.configured ? undefined : found)
@@ -204,13 +206,16 @@ async function repoTree(name, { github, sha, tag, branch, directory, path, clien
     opened = await whole()
   }
   options = { ...options, entries: expandEntries(where, opened.host, opened.cwd, options.entries) }
-  if (lockfiles === undefined && packageManager === undefined) {
+  // Where no lockfile installs the directory, those installing its entries: the build's to lay out.
+  const trees = lockfiles === undefined && packageManager === undefined ? entriesTrees(name, opened.host, opened.cwd, options, where) : undefined
+  if (lockfiles === undefined && packageManager === undefined && trees === undefined) {
     found = detectPackageManager(where, opened.host, opened.cwd, { os: options.os })
     if (found !== checked) checkAhead(name, found, options)
   }
+  const detected = lockfiles === undefined && trees === undefined
   // With lockfiles, none detected: a package manager given is the build's to refuse.
-  const packageManagers = lockfiles === undefined || packageManager !== undefined ? [found] : lockfilesManagers(where, lockfiles)
-  return { ...opened, client, subtree, sha, where, packageManager: lockfiles === undefined ? found : packageManager, packageManagers, directory, entries: options.entries }
+  const packageManagers = trees?.map((tree) => tree.packageManager) ?? (lockfiles === undefined || packageManager !== undefined ? [found] : lockfilesManagers(where, lockfiles))
+  return { ...opened, client, subtree, sha, where, packageManager: detected ? found : packageManager, packageManagers, directory, entries: options.entries }
 }
 
 // Nothing is read from disk: the tree comes from GitHub or setCacheDir's cache, held to its git tree id. `fetched`
