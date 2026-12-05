@@ -677,14 +677,16 @@ export class State {
 
     if (isStatFormat(this.formats.get(file))) this.formats.delete(file)
 
-    const ext = extname(file)
-    if (asResource && CODE_EXTENSIONS.has(ext.slice(1).toLowerCase())) {
+    if (asResource && CODE_EXTENSIONS.has(extname(file).slice(1).toLowerCase())) {
       throw new Error(`addFile: a code file can't be recorded as a resource: ${file}`)
     }
 
     // A generic format is Metro's, which decides the module type itself.
     if (!asResource && inferFormat && !GENERIC_FORMATS.has(format)) {
-      const inferredFormat = nodeExtFormat(file) ?? TYPED_FORMATS[ext]?.[closestType] ?? stylesheetFormat(file)
+      // An entry given as a link loads as its target (`node` realpaths its main): by the target's name, as by its package's `type`.
+      const loaded = isEntry ? this.#host.realpath(absolute) : file
+      const ext = extname(loaded)
+      const inferredFormat = nodeExtFormat(loaded) ?? TYPED_FORMATS[ext]?.[closestType] ?? stylesheetFormat(loaded)
       if (inferredFormat !== undefined) {
         // A transforming preload (`--import tsx`) loads TypeScript as its post-erasure family: attest the on-disk one.
         if (format == null || format === erasedTypeScriptFormat(inferredFormat)) format = inferredFormat

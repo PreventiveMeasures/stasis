@@ -575,6 +575,19 @@ test("a file at a link's path is the package's holding that path, where its targ
   t.assert.deepStrictEqual(['src/nice.js', 'entry.js'].map((file) => st.formats.get(file)), ['commonjs', 'module'])
 })
 
+test("an entry given as a link is in the format its target's name gives it, as node loads its main", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'stasis-link-'))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'root', version: '1.0.0' }))
+  writeFileSync(join(tmp, 'a.js'), 'module.exports = 1\n')
+  writeFileSync(join(tmp, 'b.mjs'), 'export default 2\n')
+  symlinkSync('a.js', join(tmp, 'entry.mjs'))
+  symlinkSync('b.mjs', join(tmp, 'entry.cjs'))
+  const st = new State(tmp, { lock: 'replace', bundle: 'replace', env: {}, claim: false })
+  for (const rel of ['entry.mjs', 'entry.cjs']) st.addFile(pathToFileURL(join(tmp, rel)).toString(), { isEntry: true })
+  t.assert.deepStrictEqual(['entry.mjs', 'entry.cjs'].map((file) => st.formats.get(file)), ['commonjs', 'module'])
+})
+
 test('inNodeModules classifies a real dependency in, a symlinked workspace source out', (t) => {
   const tmp = workspaceLinkTree(t, { scope: 'node_modules' })
   const st = new State(tmp, { bundle: 'add' })

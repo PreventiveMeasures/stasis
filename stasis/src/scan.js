@@ -358,7 +358,8 @@ export class Scan {
   // True: an import tells --typescript and none refuses it; false: one refuses it or an entry doesn't parse; null: none.
   typescriptTell(entries) {
     let told = null
-    for (const entry of entries) {
+    for (const given of entries) {
+      const entry = realpathOr(given, this.host)
       const result = this.parseFile(entry)
       if (result.crash !== undefined || result.errors.length > 0) return false // the scan reports it
       for (const s of this.#specifiersOf(entry, result)) {
@@ -535,7 +536,8 @@ export class Scan {
 
   #scanFile(url, reparse) {
     scanCounts[reparse === undefined ? 'parsed' : 'resolved']++
-    const file = fileURLToPath(url)
+    // Recorded at the path given, an entry loads from its link's target, as `node` realpaths its main: read and resolved from there.
+    const file = this.entries.has(url) ? realpathOr(fileURLToPath(url), this.host) : fileURLToPath(url)
     const ext = extname(file)
     const stylesheet = stylesheetFormat(file)
     const scanned = { imports: new Map(), unresolved: [], parseErrors: [], queued: [], loans: [] }
