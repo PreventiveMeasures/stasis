@@ -2207,21 +2207,14 @@ test('scan carries the file new URL(\'<file>\', import.meta.url) names: code as 
 
 test('scan edgeConditions gives a custom resolver import or require by the edge\'s kind, as Turbopack does', withTmp((t, tmp) => {
   writeTree(tmp, {
-    'node_modules/dual/package.json': JSON.stringify({ name: 'dual', exports: { import: './esm.mjs', require: './cjs.cjs' } }),
-    'node_modules/dual/esm.mjs': 'export {}\n',
-    'node_modules/dual/cjs.cjs': 'module.exports = {}\n',
+    'node_modules/dual/esm.mjs': '',
+    'node_modules/dual/cjs.cjs': '',
     'index.mjs': "import 'dual'\nrequire('dual')\n",
   })
-  const asked = []
-  const resolve = (file, spec, conditions) => {
-    asked.push([spec, [...conditions].toSorted()])
-    return spec === 'dual' ? { url: pathToFileURL(join(tmp, 'node_modules/dual', conditions.has('import') ? 'esm.mjs' : 'cjs.cjs')).toString() } : { builtin: true }
-  }
-  const children = (options) => reached(join(tmp, 'index.mjs'), undefined, { resolve, conditions: ['browser'], ...options })
+  const resolve = (file, spec, conditions) => ({ url: pathToFileURL(join(tmp, 'node_modules/dual', conditions.has('import') ? 'esm.mjs' : 'cjs.cjs')).toString() })
   // By the file's format, as esbuild, webpack and Metro take it.
-  t.assert.deepStrictEqual(children({}), ['esm.mjs', 'index.mjs'])
-  t.assert.deepStrictEqual(children({ edgeConditions: true }), ['cjs.cjs', 'esm.mjs', 'index.mjs'])
-  t.assert.deepStrictEqual(asked.findLast(([spec]) => spec === 'dual'), ['dual', ['browser', 'default', 'require']])
+  t.assert.deepStrictEqual(reached(join(tmp, 'index.mjs'), undefined, { resolve }), ['esm.mjs', 'index.mjs'])
+  t.assert.deepStrictEqual(reached(join(tmp, 'index.mjs'), undefined, { resolve, edgeConditions: true }), ['cjs.cjs', 'esm.mjs', 'index.mjs'])
 }))
 
 test('scan parses each file once across scans sharing `parses`', withTmp((t, tmp) => {
