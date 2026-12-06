@@ -111,6 +111,25 @@ as a resource, its bytes, and `--bundle=load` serves it from the bundle as one,
 with nothing on disk, the modules it imports resolved from the bundle as a JS
 module's are. A `require()` of one fails, as it does without stasis.
 
+## Queries and fragments
+
+Node loads a URL with a query or fragment (`./a.js?x`, `./a.js#x`, or an
+`import()` of a `file:` URL with one) as a module of its own, apart from the
+file's. A lockfile or bundle records the file, one module, so a run refuses
+such an import: it fails, and the run writes nothing even if the program catches
+the error.
+
+```
+stasis: can't record './a.js?x' from index.js: a query or fragment on a JS or JSON module, which Node loads as a module of its own, and a bundle records a.js alone
+```
+
+A [WASM module](#webassembly-modules) is recorded for the first URL an import
+instantiates it at, with or without one (Prisma's edge client's
+`./query_compiler_fast_bg.wasm?module`); an import of it at another URL is
+refused. [`stasis bundle`](bundle.md#resolution) refuses the same imports.
+Under `--bundle=load`, an `import()` of a `file:` URL with one is refused
+alike, but for a WASM module's.
+
 ## Preloads (`--import`)
 
 A preload's own module graph is not captured. Modules the app also reaches, or

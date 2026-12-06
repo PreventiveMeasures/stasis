@@ -17,8 +17,8 @@
 //      error, unattested-load error, or even success for resolve-only edges) varies across
 //      the supported Node floor (24.14/26.0 vs latest).
 //   E. ?query/#fragment relative imports: plain node runs them, each URL a module of its own;
-//      `stasis run` dies on a State.absolute round-trip assert, `stasis bundle` fails closed
-//      (it resolves a static one only onto a file no module is made of, as svgr's `?react`).
+//      `stasis run` and `stasis bundle` both fail closed, for the same reason (`stasis bundle`
+//      resolves a static one only onto a file no module is made of, as svgr's `?react`).
 //
 // Only a real (disk) run under --lock=frozen / --bundle=frozen catches class A;
 // --bundle=load alone executes it silently. DIVERGENCE assertions pin current behavior --
@@ -32,7 +32,7 @@
 import { test, describe } from 'node:test'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { withTmp } from './tmp.helper.js'
@@ -387,20 +387,17 @@ console.log('ok')
 
   // --- Class E: URL-flavored relative specifiers ---
 
-  test('DIVERGENCE E: ?query and #fragment relative imports run under plain node; stasis run asserts, stasis bundle fails closed', withTmp(async (t, tmp) => {
-    const cases = [
-      ['query.mjs', `import { q } from './q/mod.mjs?v=1'\nconsole.log(q)\n`, 'query:MOD\n'],
-      ['fragment.mjs', `import { q } from './q/mod.mjs#frag'\nconsole.log(q)\n`, 'query:MOD\n'],
-    ]
-    for (const [entry, source, out] of cases) {
-      const dirs = scenario(join(tmp, entry), entry, source)
-      t.assert.equal((await plainNode(dirs.run, entry)).stdout, out, entry)
+  test('E: ?query and #fragment relative imports run under plain node; stasis run and stasis bundle fail closed alike', withTmp(async (t, tmp) => {
+    const cases = [['query.mjs', './q/mod.mjs?v=1'], ['fragment.mjs', './q/mod.mjs#frag']]
+    for (const [entry, spec] of cases) {
+      const dirs = scenario(join(tmp, entry), entry, `import { q } from '${spec}'\nconsole.log(q)\n`)
+      t.assert.equal((await plainNode(dirs.run, entry)).stdout, 'query:MOD\n', entry)
 
-      // Capture-side: the observing loader dies on State.absolute's lossless URL round-trip
-      // assert (?/# make it lossy).
       const run = await stasisRun(dirs.run, entry)
       t.assert.notEqual(run.status, 0, entry)
-      t.assert.match(run.stderr, /ERR_ASSERTION/u, entry)
+      t.assert.doesNotMatch(run.stderr, /ERR_ASSERTION/u, entry)
+      t.assert.ok(run.stderr.includes(`can't record '${spec}' from ${entry}: a query or fragment on a JS or JSON module, which Node loads as a module of its own`), run.stderr)
+      t.assert.ok(!existsSync(join(dirs.run, 'stasis.lock.json')), entry)
 
       // Static build fails closed: --bundle=load would serve q/mod.mjs as one module, where Node makes one per URL.
       const build = await stasisBundle(dirs.bundle, entry)

@@ -5932,6 +5932,45 @@ cliTest('CLI: bundle refuses a WASM module an import instantiates under two URLs
   t.assert.match(bundled.stderr, /unresolved import \.\/m\.wasm\?b from index\.js \(a WASM module an import instantiates under another URL too/)
 }))
 
+cliTest('CLI: run refuses a JS module, or a WASM module\'s second instance, at a URL with a query or fragment, as bundle does', withTmp(async (t, tmp) => {
+  jsProject(tmp, {
+    'a.js': 'export const a = 1\n',
+    'query.js': "import { a } from './a.js?x'\nconsole.log(a)\n",
+    'fragment.js': "import { a } from './a.js#x'\nconsole.log(a)\n",
+    'split.js': "import './m.wasm?module'\nimport './m.wasm'\n",
+    // As Prisma's edge client imports its query compiler.
+    'index.js': "import { a } from './a.js'\nimport { answer } from './m.wasm?module'\nconsole.log(a, answer())\nif (process.env.IMPORT) await import(new URL(process.env.IMPORT, import.meta.url))\n",
+  })
+  writeFileSync(join(tmp, 'm.wasm'), Buffer.from('0061736d010000000105016000017f03020100070a0106616e7377657200000a06010400412a0b0003016e80', 'hex'))
+  const capture = (entry) => runCli(['run', '--lock=ignore', '--bundle=add', `--bundle-file=${entry}.br`, entry], { cwd: tmp })
+  const JS = 'a query or fragment on a JS or JSON module, which Node loads as a module of its own'
+  const [captured] = await Promise.all([capture('index.js'), ...[
+    ['query.js', `'./a.js?x' from query.js: ${JS}, and a bundle records a.js alone`],
+    ['fragment.js', `'./a.js#x' from fragment.js: ${JS}, and a bundle records a.js alone`],
+    ['split.js', "'./m.wasm' from split.js: a WASM module an import instantiates under another URL too, which Node loads as a module of its own (first as m.wasm?module), and a bundle records m.wasm alone"],
+  ].map(async ([entry, refused]) => {
+    const r = await capture(entry)
+    t.assert.notEqual(r.status, 0, entry)
+    t.assert.ok(r.stderr.includes(`stasis: can't record ${refused}`), r.stderr)
+    t.assert.doesNotMatch(r.stderr, /ERR_ASSERTION/u, entry)
+    t.assert.ok(!existsSync(join(tmp, `${entry}.br`)), entry)
+  })])
+  t.assert.equal(captured.status, 0, captured.stderr)
+  t.assert.deepStrictEqual(Object.fromEntries([...Bundle.parse(brotliDecompressSync(readFileSync(join(tmp, 'index.js.br'))).toString('utf8')).imports.values()][0].get('index.js')), { './a.js': 'a.js', './m.wasm?module': 'm.wasm' })
+
+  rmSync(join(tmp, 'a.js'))
+  rmSync(join(tmp, 'm.wasm'))
+  const load = (env) => runCli(['run', '--lock=none', '--bundle=load', '--bundle-file=index.js.br', 'index.js'], { cwd: tmp, env: { ...cleanEnv, ...env } })
+  const [loaded, wasmURL, jsURL] = await Promise.all([load({}), load({ IMPORT: './m.wasm?module' }), load({ IMPORT: './a.js?x' })])
+  for (const r of [loaded, wasmURL]) {
+    t.assert.equal(r.status, 0, r.stderr)
+    t.assert.equal(r.stdout, '1 42\n')
+  }
+  t.assert.notEqual(jsURL.status, 0)
+  t.assert.match(jsURL.stderr, new RegExp(`stasis: file:///\\S+/a\\.js\\?x: ${JS}, and a bundle records the file alone`, 'u'))
+  t.assert.doesNotMatch(jsURL.stderr, /ERR_ASSERTION/u)
+}))
+
 cliTest('CLI: bundle --resources rejects a code extension and non-JS bundles', async (t) => {
   const code = await runCli(['bundle', '--resources=js', 'index.js'])
   t.assert.notEqual(code.status, 0)
