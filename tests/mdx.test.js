@@ -97,6 +97,49 @@ test('parseMdx takes an import or export at a line\'s start, out of frontmatter,
   t.assert.deepStrictEqual(importsOf(['```', '', "import x from './x.js'"]), [])
 })
 
+// Each as @mdx-js/mdx 3.1 with remark-frontmatter and remark-gfm parses it: the line after the construct is ESM, or
+// continues a paragraph.
+const AFTER = [
+  // A container ends where a line isn't marked of it, unless it continues a paragraph in it, lazily.
+  [">\nimport x from './after-empty-quote.js'", true],
+  ["> # In a quote\nimport x from './after-quoted-heading.js'", true],
+  ["> Quoted prose\nimport x from './lazy-in-quote.js'", false],
+  ["> ```\n> code\nimport x from './after-quoted-fence.js'", true],
+  ["-\nimport x from './after-empty-item.js'", true],
+  ["- Item\n\n  ```\nimport x from './after-item-fence.js'", true],
+  ["-\t```\n\tcode\n\t```\nimport x from './after-tab-item.js'", true],
+  // An item opened empty ends past a blank line: the fence is the document's, closed before the import.
+  ["-\n\n    ```\n```\n\nimport x from './past-empty-item.js'", true],
+  // A tab runs to the next multiple of 4 columns, a container taking but part of one: the item's content is at 7, so the
+  // fence is the outer item's, closed before the text.
+  ["1. <>\n\t1) Nested\n   \t~~~js\n   ~~~\n   </>\n   Text\nimport x from './lazy-past-tab-fence.js'", false],
+  [">\tA tab past a quote marker\n>\n>\t```\nimport x from './after-tab-quote.js'", true],
+  ["1. Item\nimport x from './lazy-in-item.js'", false],
+  ["- > Quoted in an item\nimport x from './lazy-nested.js'", false],
+  [">> {[\n>>   'a',\n>> ].join()}\nimport x from './after-quoted-expression.js'", true],
+  // A JSX tag on lines of its own, attributes and all, is flow; text past it, or an expression past an expression, isn't.
+  ["<Chart\n  data={x}\n/>\nimport x from './after-tag.js'", true],
+  ["<A b=\"multi\nline\" c={{\n  d: 1 }} {...props} />\nimport x from './after-attributes.js'", true],
+  ["<Chart\n  data={x}\n/> text\nimport x from './in-paragraph.js'", false],
+  ["{x} {y}\nimport x from './after-expressions.js'", false],
+  ["{x} <A />\nimport x from './after-expression-and-tag.js'", true],
+  // A GFM table's rows, its head's cells as many as its delimiter row's, are no paragraph.
+  ["| a | b |\n| - | - |\n| 1 | 2 |\nimport x from './after-table.js'", true],
+  ["| a | b |\n| - |\nimport x from './not-a-table.js'", false],
+  ["Title\n---\nimport x from './after-setext.js'", true],
+  ["1. Item\nlazy\n   | - |\n\nimport x from './after-lazy-line.js'", true],
+  // Frontmatter left open: remark-frontmatter's attempt leaves no container after it, `>` but text.
+  ["---\n\n> # Not a quote\nimport x from './under-open-frontmatter.js'", false],
+]
+
+test('parseMdx ends a container, a JSX tag and a table as micromark does', (t) => {
+  for (const [doc, esm] of AFTER) {
+    const { parsed, errors } = parseMdx(doc, parse)
+    t.assert.deepStrictEqual(errors, [], doc)
+    t.assert.deepStrictEqual(parsed.program.body.map((node) => node.source.value), esm ? [doc.slice(doc.lastIndexOf("'./") + 1, -1)] : [], doc)
+  }
+})
+
 test('parseMdx runs a block to a blank line, or past one while the code would parse with more', (t) => {
   const lines = [
     "import { a } from './a.js'",
@@ -116,6 +159,11 @@ test('parseMdx runs a block to a blank line, or past one while the code would pa
   t.assert.equal(source.length, lines.join('\n').length)
   t.assert.equal(source.split('\n').at(-1), '     ')
   t.assert.deepStrictEqual(parsed.program.body.map((node) => node.type), ['ImportDeclaration', 'ExportNamedDeclaration', 'ExportDefaultDeclaration'])
+  // Past an astral character, two UTF-16 units blanked as two.
+  const astral = "Launch 🚀\n\nimport a from './a.js'\n"
+  const blanks = parseMdx(astral, parse)
+  t.assert.equal(blanks.source.length, astral.length)
+  t.assert.equal(blanks.parsed.program.body[0].start, astral.indexOf('import'))
   // CRLF and a byte order mark, as micromark reads them.
   t.assert.deepStrictEqual(parseMdx(`﻿import a from './a.js'\r\n\r\n# x\r\nimport b from './b.js'\r\n`, parse).parsed.program.body.map((node) => node.source.value), ['./a.js', './b.js'])
 })

@@ -1141,14 +1141,22 @@ export { meta } from './meta.js'
 
 - Its ESM is read as MDX 2 and 3 read it (`micromark-extension-mdxjs-esm`),
   off the document's lines: a block at the start of a line, not indented nor
-  in a container, opening with `import ` or `export `, that interrupts no
-  paragraph; it runs to a blank line, or on past one while its code would
-  parse with more (an open brace). Nothing in YAML frontmatter, a code fence
-  or a `{…}` expression is one. JSX is parsed, TypeScript isn't, as the
-  compiler's acorn parses it.
+  in a container (a block quote, a list item), opening with `import ` or
+  `export `, that continues no paragraph, a container's lazily included; it
+  runs to a blank line, or on past one while its code would parse with more
+  (an open brace). Nothing in YAML frontmatter, a code fence or a `{…}`
+  expression is one, nor a JSX tag's lines. JSX is parsed, TypeScript isn't,
+  as the compiler's acorn parses it.
+- It is read as `@mdx-js/mdx` with `remark-frontmatter` and `remark-gfm`
+  reads it, as nextra compiles it: without `remark-frontmatter`, the compiler
+  takes `---` at the top for a thematic break; without `remark-gfm`, a
+  table's rows are a paragraph's, so an `import` line directly under one
+  (no blank line between) is prose to it, ESM to stasis.
 - ESM that doesn't parse, or a statement in it that is no import or export
   (prose opening a paragraph with "import the …"), fails as a file that
-  doesn't parse, as it fails the compiler.
+  doesn't parse, as it fails the compiler. The compiler refuses more, which
+  the build then reports: a name two blocks import, or code the
+  ECMAScript 2024 it parses lacks.
 - Only its own imports: those the compiler adds (`react/jsx-runtime`, the
   `mdx-components` provider, which a Next app's config
   [names](#nextjs-apps-nextconfig)) are not, nor is an `import()` in a `{…}`
