@@ -527,3 +527,93 @@ test('next: true carries nextra whole where the config applies it: its loader an
   const plain = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })
   t.assert.equal(plain.sources.has('node_modules/nextra/loader.cjs'), false)
 }))
+
+// An app resolving by its config's turbopack.resolveAlias and resolveExtensions, as Next 16.5's Turbopack builds it.
+const turbopackConfig = (resolve) => `export default { typescript: { ignoreBuildErrors: true }, turbopack: ${resolve} }\n`
+const turbopackConfigured = {
+  'next.config.mjs': turbopackConfig(`{
+  resolveAlias: {
+    aliased: 'target-pkg',
+    'rel-alias': './src/stub.js',
+    cond: { node: './src/never.js', 'react-server': './src/never.js', browser: './src/cond-browser.js', default: './src/cond-default.js' },
+    '@lib/*': './src/lib/*',
+    '@lib/deep/*': './src/deep/*',
+    '@lib/special': './src/special.js',
+    subpkg: 'target-pkg',
+    fallback: ['./src/missing.js', './src/fallback.js'],
+    canvas: false,
+  },
+  resolveExtensions: ['.web.js', '.tsx', '.ts', '.js', '.json'],
+}`),
+  'app/page.tsx': `${['aliased', 'rel-alias', 'cond', '@lib/one', '@lib/deep/two', '@lib/special', 'subpkg/extra', 'fallback', 'canvas', 'dep', '../src/thing', '../src/only'].map((name) => `import '${name}'`).join('\n')}\nexport default function Page() { return null }\n`,
+  'src/stub.js': '',
+  'src/cond-browser.js': '',
+  'src/cond-default.js': '',
+  'src/never.js': '',
+  'src/lib/one.ts': '',
+  'src/lib/deep/two.js': '',
+  'src/deep/two.js': '',
+  'src/special.js': '',
+  'src/fallback.js': '',
+  'src/thing.web.js': '',
+  'src/thing.js': '',
+  'src/only.mjs': '',
+  'src/only.json': '{}\n',
+  'node_modules/target-pkg/package.json': pkg('target-pkg', { main: 'index.js' }),
+  'node_modules/target-pkg/index.js': '',
+  'node_modules/target-pkg/extra.js': '',
+  'node_modules/subpkg/package.json': pkg('subpkg'),
+  'node_modules/subpkg/extra.js': '',
+  // Aliased in node_modules too, from the app's directory; its own files by Turbopack's extensions for them.
+  'node_modules/dep/package.json': pkg('dep', { main: 'index.js' }),
+  'node_modules/dep/index.js': "require('aliased')\nrequire('./thing')\n",
+  'node_modules/dep/thing.web.js': '',
+  'node_modules/dep/thing.js': '',
+  'node_modules/dep/node_modules/target-pkg/package.json': pkg('target-pkg', { main: 'index.js' }),
+  'node_modules/dep/node_modules/target-pkg/index.js': '',
+}
+
+test('next: true resolves the app as its config\'s turbopack.resolveAlias and resolveExtensions do', withTmp(async (t, tmp) => {
+  writeTree(tmp, { ...app, ...turbopackConfigured })
+  const bundle = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })
+  const reason = reasonsOf(bundle)
+  // A bare target from the app's directory, a relative one, a key by condition (the client's `browser`, else `default`),
+  // by `*` (an exact key first, then the longest prefix), an exact key, the first of a list that resolves, and the first
+  // of resolveExtensions in the app alone.
+  for (const file of [
+    'node_modules/target-pkg/index.js', 'src/stub.js', 'src/cond-browser.js', 'src/cond-default.js', 'src/lib/one.ts',
+    'src/deep/two.js', 'src/special.js', 'node_modules/subpkg/extra.js', 'src/fallback.js', 'src/thing.web.js', 'src/only.json', 'node_modules/dep/thing.js',
+  ]) t.assert.equal(reason(file), 'bundle', file)
+  for (const file of ['node_modules/dep/node_modules/target-pkg/index.js', 'src/never.js', 'src/lib/deep/two.js', 'node_modules/target-pkg/extra.js', 'node_modules/dep/thing.web.js']) {
+    t.assert.equal(bundle.sources.has(file), false, file)
+  }
+  // Without the config's turbopack, Node's misses of what it aliases (`canvas` to an empty module too) fail the build.
+  writeTree(tmp, { 'next.config.mjs': app['next.config.mjs'] })
+  await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true }), (error) => {
+    for (const spec of ['aliased', 'rel-alias', 'cond', '@lib/one', 'fallback', 'canvas']) t.assert.match(error.message, new RegExp(`unresolved import ${RegExp.escape(spec)} from app/page\\.tsx`, 'u'), spec)
+    return true
+  })
+}))
+
+test('next: true reads turbopack\'s resolution as the build\'s defines decide, and refuses what it can\'t read', withTmp(async (t, tmp) => {
+  writeTree(tmp, { ...app, ...turbopackConfigured, 'app/page.tsx': "import 'staged'\nexport default function Page() { return null }\n", 'src/beta.js': '', 'src/stable.js': '' })
+  const build = (define) => buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true, define })
+  const config = (resolve) => writeTree(tmp, { 'next.config.mjs': turbopackConfig(resolve) })
+  config("process.env.STAGE === 'beta' ? { resolveAlias: { staged: './src/beta.js' } } : { resolveAlias: { staged: './src/stable.js' } }")
+  for (const [stage, file] of [['beta', 'src/beta.js'], ['stable', 'src/stable.js']]) {
+    // eslint-disable-next-line no-await-in-loop -- one config at a time
+    const bundle = await build({ 'process.env.STAGE': stage })
+    t.assert.deepStrictEqual(['src/beta.js', 'src/stable.js'].filter((one) => bundle.sources.has(one)), [file], stage)
+  }
+  await t.assert.rejects(build(), /next\.config\.mjs sets turbopack\.resolveAlias by a test the build's defines don't decide \(at offset \d+\): define what it tests$/u)
+  for (const [resolve, message] of [
+    ['base', /next\.config\.mjs sets turbopack other than as an object literal without spreads \(at offset \d+\), so its resolveAlias can't be read without running it$/u],
+    ['{ ...base }', /next\.config\.mjs sets turbopack other than as an object literal without spreads/u],
+    ["{ resolveAlias: { staged: path.join('src', 'beta.js') } }", /next\.config\.mjs sets turbopack\.resolveAlias other than as string literals, `false`, a list of them or an object of them by condition \(at offset \d+\)$/u],
+    ["{ resolveExtensions: ['tsx', 'js'] }", /next\.config\.mjs sets turbopack\.resolveExtensions other than as a list of extensions, each with its dot \(at offset \d+\)$/u],
+  ]) {
+    config(resolve)
+    // eslint-disable-next-line no-await-in-loop -- one config at a time
+    await t.assert.rejects(build({ 'process.env.STAGE': 'beta' }), message, resolve)
+  }
+}))
