@@ -87,59 +87,40 @@ function solidityEntries(host, dir) {
   return [...new Set([...own, ...under('contracts'), ...(src === 'contracts' ? [] : under(src))])]
 }
 
-// Read before the tree is laid out: no crates.io package yet, whatever vendor/ the project holds, which the tree's replaces.
+// The tree, not yet laid out, replaces the vendor/ the project holds.
 function withoutVendor(host, real) {
-  const vendor = join(real, VENDOR_DIR)
-  const hidden = (p) => isPathWithin(vendor, p)
-  const missing = (p) => Object.assign(new Error(`ENOENT: no such file or directory, '${p}'`), { code: 'ENOENT' })
-  return {
-    ...host,
-    stat: (p) => (hidden(p) ? null : host.stat(p)),
-    readFile(p) {
-      if (hidden(p)) throw missing(p)
-      return host.readFile(p)
-    },
-    readdir(p) {
-      if (hidden(p)) throw missing(p)
-      return host.readdir(p)
-    },
+  const hidden = (p) => isPathWithin(join(real, VENDOR_DIR), p)
+  const guard = (read) => (p) => {
+    if (hidden(p)) throw new Error(`ENOENT: ${p}`)
+    return read(p)
   }
+  return { ...host, stat: (p) => (hidden(p) ? null : host.stat(p)), readFile: guard(host.readFile), readdir: guard(host.readdir) }
 }
 
-// The build warns again of what the manifests hold, and of a vendor/ not laid out yet there is nothing to say.
-function unwarned(fn) {
+// Whether a required feature is surely off. Cargo resolves features for every member, whatever targets it then skips;
+// what can't be settled before layout counts as on: platform-only, `dep/feature`, and what a [patch] reaches.
+function featureOff(host, real, packages, { cargoFeatures, cargoNoDefaultFeatures, cargoAllFeatures }) {
+  // Another source directory would be read unhidden; the build refuses it too.
+  checkVendorDir(real, '.', host)
   const { warn } = console
+  // The build gives the same warnings, bar one of a vendor/ not laid out yet.
   console.warn = () => {}
   try {
-    return fn()
+    const cargo = createCargoContext(real, {
+      // Manifests stand for their packages; the root's first, where cargo runs.
+      entries: ['Cargo.toml', ...packages.map((at) => posix.join(at, 'Cargo.toml'))],
+      features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, files: withoutVendor(host, real),
+    })
+    const reached = cargo.patchReach()
+    const maybeOn = new Map([...cargo.featureResolution('target')].filter(([at]) => !reached.has(at)).map(([at, { on, maybe }]) => [at, new Set([...on, ...maybe])]))
+    return (at, feature) => typeof feature === 'string' && !feature.includes('/') && maybeOn.get(at)?.has(feature) === false
   } finally {
     console.warn = warn
   }
 }
 
-// Whether a binary's required-features may be on, by the features the loader resolves for every member, as cargo
-// resolves them whichever targets it then skips. What it can't settle counts as on: a feature a platform's table turns
-// on, a dependency's `dep/feature`, and any of a package a [patch] names, which a crate not laid out yet may turn on.
-function requiredFeaturesOn(host, real, packages, { cargoFeatures = [], cargoNoDefaultFeatures = false, cargoAllFeatures = false }) {
-  // As the build refuses it: vendor/ is then where crates.io's packages are read from.
-  checkVendorDir(real, '.', host)
-  const { resolved, patched } = unwarned(() => {
-    const cargo = createCargoContext(real, {
-      // Each member's manifest stands for it; the root's first, where cargo runs.
-      entries: ['Cargo.toml', ...packages.map((at) => posix.join(at, 'Cargo.toml'))],
-      features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, files: withoutVendor(host, real), env: {},
-    })
-    return { resolved: cargo.featureResolution('target'), patched: cargo.patchedDirs() }
-  })
-  const settled = (feature) => typeof feature === 'string' && !feature.includes('/')
-  return (at, required) => {
-    const features = resolved.get(at)
-    return features === undefined || patched.has(at) || required.every((feature) => !settled(feature) || features.on.has(feature) || features.maybe.has(feature))
-  }
-}
-
-// What `cargo build --workspace` builds of each package: its library and binaries, not its tests, examples, benches or
-// build script, nor a binary whose required-features are off; each workspace member's, or the package's.
+// What `cargo build --workspace` builds of each package: its library and binaries, not its tests, examples, benches,
+// build script, or a binary whose required-features are off; each workspace member's, or the package's.
 function rustEntries(host, dir, options = {}) {
   const real = host.realpath(dir)
   const isDirectory = (rel) => isRealDirectory(host, real, rel)
@@ -157,14 +138,13 @@ function rustEntries(host, dir, options = {}) {
     for (const r of m.deps.values().flatMap((d) => d.kinds.values())) r.dir = r.path === null ? null : normalizeRel(r.inherited ? '.' : at, r.path)
     return m
   })
-  // Each with the features it requires: a [lib]'s has no effect.
   const targetsOf = (at) => {
     const { doc, package: { edition } } = manifestAt(at)
     const pkg = doc.package
     const own = (rel) => posix.join(at, rel)
     const found = []
     const add = (rels, requires = []) => found.push(...rels.map((rel) => ({ rel: own(rel), requires })))
-    // A [lib] is built whatever autolib says.
+    // A [lib] is built whatever autolib or its required-features say.
     if (typeof doc.lib?.path === 'string') add([doc.lib.path])
     else if (isTomlTable(doc.lib) || pkg.autolib !== false) add(['src/lib.rs'])
     const bins = Array.isArray(doc.bin) ? doc.bin.filter(isTomlTable) : []
@@ -186,12 +166,10 @@ function rustEntries(host, dir, options = {}) {
   }
   const packages = (workspaceMembers(root, manifestAt, subdirs) ?? []).filter((at) => isTomlTable(manifestAt(at)?.doc.package))
   const targets = packages.map((at) => [at, targetsOf(at)])
-  const gated = targets.some(([, found]) => found.some(({ requires }) => requires.length > 0))
-  const on = gated ? requiredFeaturesOn(host, real, packages, options) : () => true
-  // A package whose binaries would all go keeps them: the build resolves features for its entries' packages alone, and
-  // cargo for every member's.
+  const off = targets.some(([, found]) => found.some(({ requires }) => requires.length > 0)) ? featureOff(host, real, packages, options) : () => false
+  // A package left with nothing keeps its binaries: the build resolves features only for its entries' packages.
   const built = targets.flatMap(([at, found]) => {
-    const kept = found.filter(({ requires }) => on(at, requires))
+    const kept = found.filter(({ requires }) => !requires.some((feature) => off(at, feature)))
     return (kept.length > 0 ? kept : found).map(({ rel }) => rel)
   })
   return [...new Set(built)].toSorted()

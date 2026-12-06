@@ -345,11 +345,9 @@ other directory entry is a Solidity one. Else:
   there), not tests, examples, benches or build scripts. Nor a binary whose
   `required-features` are off, by the features cargo resolves for every member
   with `--cargo-features`, `--cargo-no-default-features` and
-  `--cargo-all-features`, those members turn on for each other included. One
-  whose features may be on is taken: on for some platform only, a dependency's
-  (`dep/feature`), or any of a package a `[patch]` names, which a crates.io
-  package may turn on. So are a package's binaries where they are all it would
-  build: the build resolves the features of its entries' packages alone.
+  `--cargo-all-features`. One whose features may be on (for some platform, a
+  `dep/feature`, or those of a `[patch]`ed package or what it depends on) is
+  taken, as are a package's binaries where they are all it builds.
 
 Entries named in `stasis.config.json`'s `entries`, given or taken by default,
 are built with their options there, as in
