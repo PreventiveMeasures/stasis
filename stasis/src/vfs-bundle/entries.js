@@ -203,7 +203,7 @@ function jsEntries(host, dir, options) {
 const KINDS = {
   js: { standIn: 'index.js', entries: jsEntries, none: 'has no package.json naming a JS entry point there, nor a next.config.*' },
   sol: { standIn: 'index.sol', entries: solidityEntries, none: 'has no .sol entry point directly in it, under contracts/, or under its source directory' },
-  // Built as `cargo build --workspace` builds them, with the features every member turns on.
+  // Built as --cargo-workspace builds them, with the features every member turns on.
   rust: { standIn: 'index.rs', entries: rustEntries, none: 'has no Cargo.toml whose package, or a workspace member, has a library or a binary', options: { cargoWorkspace: true } },
 }
 

@@ -1294,7 +1294,7 @@ stasis bundle [--deptree] [--mapping=path/to/remappings(.txt|.toml)] [--manifest
 stasis bundle [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.php ...
 stasis bundle [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.(sh|bash) ...
 stasis bundle [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.teal ...
-stasis bundle [--deptree] [--cargo] [--cargo-features=a,b,pkg/c] [--cargo-no-default-features] [--cargo-all-features] [--cargo-target=(triple|host)] [--cargo-manifests] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.rs ...
+stasis bundle [--deptree] [--cargo] [--cargo-features=a,b,pkg/c] [--cargo-no-default-features] [--cargo-all-features] [--cargo-workspace] [--cargo-target=(triple|host)] [--cargo-manifests] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.rs ...
 ```
 
 A Solidity directory entry stands for every `.sol` file under it
@@ -1310,12 +1310,14 @@ and a dependency's only other dependencies' files.
 | `--manifests` | Solidity: also carry `foundry.toml`, `remappings.txt`, `foundry.lock`, `soldeer.lock`, `.gitmodules` and `package.json` of the project and its bundled dependencies, as written, including any RPC/Etherscan keys and URL credentials in them. |
 | `--cargo` | Rust: take the feature and dependency resolution from `cargo metadata`. It runs cargo, so only on a project you trust. |
 | `--cargo-features=a,b,pkg/c`, `--cargo-no-default-features`, `--cargo-all-features` | Rust: cargo's `--features`, `--no-default-features` and `--all-features` for the entries' packages. |
+| `--cargo-workspace` | Rust: resolve features for every workspace member, as `cargo build --workspace` does, not only for the entries' packages: a member turns on its dependencies' features even where no entry is its. |
 | `--cargo-target=(triple\|host)` | Rust: ask rustc for the target's cfgs, so `#[cfg(unix)]`-style code for other targets stays out too; otherwise it is all kept. |
 | `--cargo-manifests` | Rust: also bundle each bundled package's `Cargo.toml` and build script (a vendored crate's `.cargo-checksum.json` too), the workspace `Cargo.toml`, `Cargo.lock` and cargo configs, as written, including any tokens and URL credentials in them. |
 
 A Rust bundle resolves Cargo features as `cargo build` of the entries'
-packages would, leaving out `#[cfg(feature = ...)]` code that is off; a
-`Cargo.lock` older than version 3 stops the build.
+packages would (`cargo build --workspace` with `--cargo-workspace`), leaving
+out `#[cfg(feature = ...)]` code that is off; a `Cargo.lock` older than
+version 3 stops the build.
 
 ## `stasis add`
 

@@ -36,6 +36,7 @@ export const BUNDLE_FLAGS = {
   'cargo-features': { type: 'string', multiple: true },
   'cargo-no-default-features': { type: 'boolean' },
   'cargo-all-features': { type: 'boolean' },
+  'cargo-workspace': { type: 'boolean' },
   'cargo-target': { type: 'string' },
   'cargo-manifests': { type: 'boolean' },
   'brotli-quality': { type: 'string' },
@@ -56,12 +57,12 @@ const CONSENT_FLAGS = new Map([
   ['cargo-target', 'rustc'],
 ])
 export const OPTION_FLAGS = {
-  mappingFile: 'mapping', manifests: 'manifests', scope: 'scope', conditions: 'conditions', mainFields: 'mainFields', metro: 'metro', vite: 'vite', metroResolver: 'metro-resolver', babel: 'babel', babelAliases: 'babel-aliases', platforms: 'platforms', jsx: 'jsx', flow: 'flow', typescript: 'typescript', tsconfig: 'tsconfig', resources: 'resources', define: 'define', packageJSON: 'package-json', next: 'next', cargo: 'cargo', cargoFeatures: 'cargo-features', cargoNoDefaultFeatures: 'cargo-no-default-features', cargoAllFeatures: 'cargo-all-features', cargoTarget: 'cargo-target', cargoManifests: 'cargo-manifests',
+  mappingFile: 'mapping', manifests: 'manifests', scope: 'scope', conditions: 'conditions', mainFields: 'mainFields', metro: 'metro', vite: 'vite', metroResolver: 'metro-resolver', babel: 'babel', babelAliases: 'babel-aliases', platforms: 'platforms', jsx: 'jsx', flow: 'flow', typescript: 'typescript', tsconfig: 'tsconfig', resources: 'resources', define: 'define', packageJSON: 'package-json', next: 'next', cargo: 'cargo', cargoFeatures: 'cargo-features', cargoNoDefaultFeatures: 'cargo-no-default-features', cargoAllFeatures: 'cargo-all-features', cargoWorkspace: 'cargo-workspace', cargoTarget: 'cargo-target', cargoManifests: 'cargo-manifests',
 }
 // By entriesLanguage key, bundle.js's KINDS'.
 export const LANGUAGE_FLAGS = [
   ['sol', '.sol', ['mapping', 'manifests']],
-  ['rust', 'Rust', ['cargo', 'cargo-features', 'cargo-no-default-features', 'cargo-all-features', 'cargo-target', 'cargo-manifests']],
+  ['rust', 'Rust', ['cargo', 'cargo-features', 'cargo-no-default-features', 'cargo-all-features', 'cargo-workspace', 'cargo-target', 'cargo-manifests']],
   ['js', 'JS', ['scope', 'lockfile', 'conditions', 'flow', 'typescript', 'mainFields', 'metro', 'vite', 'jsx', 'package-json', 'next', 'resources', 'define']],
 ]
 const flagText = (name, value) => (value === true ? `--${name}` : `--${name}=${value}`)
