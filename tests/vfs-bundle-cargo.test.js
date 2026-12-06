@@ -255,7 +255,7 @@ test('suggestedEntries takes the features members turn on for each other', async
   t.assert.deepStrictEqual(await suggested(`[dependencies]\n${util}`, {}, { 'util/src/lib.rs': undefined }), ['app/src/main.rs'])
 })
 
-test('the entries buildGitHubBundle takes are built with the features every member turns on, as `cargo build --workspace` builds them', async (t) => {
+test('buildGitHubBundle builds with the features every member turns on, as `cargo build --workspace`, the entries it takes and with cargo-workspace', async (t) => {
   t.mock.method(console, 'warn', () => {})
   const pkg = (name, rest = '') => `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n${rest}`
   const lock = (name, deps = []) => `[[package]]\nname = "${name}"\nversion = "0.1.0"\ndependencies = ${JSON.stringify(deps)}\n`
@@ -271,12 +271,19 @@ test('the entries buildGitHubBundle takes are built with the features every memb
     'tool/Cargo.toml': pkg('tool', '\n[dependencies]\nshared = { path = "../shared", features = ["extra"] }\n\n[features]\ncli = []\n\n[[bin]]\nname = "tool"\nrequired-features = ["cli"]\n'),
     'tool/src/main.rs': 'fn main() {}\n',
   }
-  const github = async (options) => (await buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient(project), ...options })).bundle
+  const github = async (options, extra = {}) => (await buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient({ ...project, ...extra }), ...options })).bundle
+  const extraOf = async (options, extra) => (await github(options, extra)).sources.has('shared/src/extra.rs')
   const taken = await github()
   t.assert.deepStrictEqual([...taken.entries], ['app/src/main.rs', 'shared/src/lib.rs'])
   t.assert.ok(taken.sources.has('shared/src/extra.rs'))
-  // Entries given are built as `stasis bundle` builds them, with their own packages' features.
-  t.assert.ok(!(await github({ entries: [...taken.entries] })).sources.has('shared/src/extra.rs'))
+  // Entries given are built as `stasis bundle` builds them: with their own packages' features, unless --cargo-workspace.
+  const entries = [...taken.entries]
+  t.assert.equal(await extraOf({ entries }), false)
+  t.assert.equal(await extraOf({ entries, cargoWorkspace: true }), true)
+  const config = (options) => ({ 'stasis.config.json': json({ entries: Object.fromEntries(entries.map((entry) => [entry, options])) }) })
+  t.assert.equal(await extraOf({}, config({ 'cargo-workspace': true })), true)
+  t.assert.equal(await extraOf({}, config({})), false)
+  await t.assert.rejects(github({ cargoWorkspace: true }, config({})), /--cargo-workspace is given, but stasis\.config\.json's entries build "app\/src\/main\.rs" without --cargo-workspace$/u)
 })
 
 test("cargoRoot finds a package's workspace as cargo does: the one it names, else one above it that lists or doesn't exclude it", (t) => {

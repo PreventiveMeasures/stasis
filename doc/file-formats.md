@@ -1280,7 +1280,9 @@ The root packages' features follow `cargo build`'s flags, in either mode:
 `--cargo-features=a,b` (repeatable; `x/feat` is a feature of the entries'
 package named `x`, else of their dependency `x`; a name matching neither stops
 the build), `--cargo-no-default-features`, `--cargo-all-features`; by default,
-their `default` feature. For a `workspace = true` dependency, a member's
+their `default` feature. With `--cargo-workspace` every workspace member is a
+root package, as in `cargo build --workspace`; `cargo metadata` resolves them
+all already. For a `workspace = true` dependency, a member's
 `default-features = false` is ignored unless the workspace entry has it too.
 
 Rust edge specs:

@@ -2113,3 +2113,26 @@ test('buildRustBundle resolves a file the target rules out as it would where it 
     t.assert.equal(bundle.imports.get('rust').get('src/as_mutex/static_macro.rs').get('super::AtomicU64'), 'src/as_mutex.rs')
   })
 })
+
+test('workspace resolves the features of every member, as `cargo build --workspace` does, in the replay and from Cargo.lock', (t) => {
+  const pkg = (name, rest = '') => `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n${rest}`
+  const lock = (name, deps = []) => `[[package]]\nname = "${name}"\nversion = "0.1.0"\ndependencies = ${JSON.stringify(deps)}\n`
+  withProject({
+    'Cargo.toml': '[workspace]\nmembers = ["shared", "tool"]\nresolver = "2"\n',
+    'Cargo.lock': `version = 4\n\n${lock('shared')}\n${lock('tool', ['shared'])}`,
+    'shared/Cargo.toml': pkg('shared', '\n[features]\nextra = []\n'),
+    'shared/src/lib.rs': '',
+    'tool/Cargo.toml': pkg('tool', '\n[dependencies]\nshared = { path = "../shared", features = ["extra"] }\n'),
+    'tool/src/main.rs': '',
+  }, (tmp) => {
+    for (const [target, mode] of [[null, 'replay'], [LINUX, 'cargo']]) {
+      const shared = (workspace) => {
+        const cargo = createCargoContext(tmp, { entries: ['shared/src/lib.rs'], target, workspace })
+        t.assert.equal(cargo.resolution().mode, mode)
+        return sorted(cargo.resolvedFeatures('target').get('shared'))
+      }
+      t.assert.deepStrictEqual(shared(false), [])
+      t.assert.deepStrictEqual(shared(true), ['extra'])
+    }
+  })
+})

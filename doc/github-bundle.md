@@ -32,7 +32,7 @@ stasis github-bundle (owner/name[/path]|--github=owner/name [--directory=path]) 
 | `--lockfile-only` | Write only the [local lockfile](#local-lockfile), as [`stasis bundle --lockfile-only`](bundle.md#companion-lockfile---lockfile) does. Not with `--output` or `--brotli-quality`; refused before anything is fetched. |
 | `--output` / `-o` | Where to write. Default: a name after the repo and commit, see [Output](#output). `-` streams to stdout. |
 | `--format=(br\|tgz)` | Write a `stasis.code.br` (`br`) or a [`.stasis.tgz`](file-formats.md#stasistgz) (`tgz`). Default: the repo's `stasis.config.json` `format`, else from `--output`'s name (`tgz` for `stasis.tgz` or `<name>.stasis.tgz`), else that of the repo's `bundleFile`, else `br`. Refused if it disagrees with the repo's `format` or `--output`'s name, with `--brotli-quality` for a tgz, or with `--lockfile-only`. |
-| [`stasis bundle`'s options](bundle.md) | For the entries: `--conditions`, `--mainFields`, `--vite`, `--metro --platforms`, `--jsx`, `--flow`, `--typescript`, `--tsconfig`, `--resources`, `--define`, `--package-json`, `--next`, `--scope`, `--brotli-quality`, `--mapping`/`--manifests` for Solidity, and `--cargo-features`, `--cargo-no-default-features`, `--cargo-all-features` and `--cargo-manifests` for Rust. Not `--metro-resolver`, `--cargo`, `--cargo-target` or `--add`. |
+| [`stasis bundle`'s options](bundle.md) | For the entries: `--conditions`, `--mainFields`, `--vite`, `--metro --platforms`, `--jsx`, `--flow`, `--typescript`, `--tsconfig`, `--resources`, `--define`, `--package-json`, `--next`, `--scope`, `--brotli-quality`, `--mapping`/`--manifests` for Solidity, and `--cargo-features`, `--cargo-no-default-features`, `--cargo-all-features`, `--cargo-workspace` and `--cargo-manifests` for Rust. Not `--metro-resolver`, `--cargo`, `--cargo-target` or `--add`. |
 
 ```sh
 stasis github-bundle --github=owner/name --sha=0123abc src/index.js
@@ -348,7 +348,8 @@ other directory entry is a Solidity one. Else:
   `--cargo-all-features`. One whose features may be on (for some platform, a
   `dep/feature`, or those of a `[patch]`ed package or what it depends on) is
   taken. The bundle is built with the features every member turns on, one
-  whose binaries are all left out too.
+  whose binaries are all left out too, as
+  [`--cargo-workspace`](bundle.md#other-languages) builds it.
 
 Entries named in `stasis.config.json`'s `entries`, given or taken by default,
 are built with their options there, as in

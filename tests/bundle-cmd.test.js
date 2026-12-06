@@ -6594,6 +6594,7 @@ cliTest('CLI: bundle rejects the --cargo-* feature flags for a non-Rust bundle, 
   t.assert.match((await runCli(['bundle', '--cargo-all-features', 'main.sh'], { cwd })).stderr, /--cargo-all-features is only valid for Rust bundles/u)
   t.assert.match((await runCli(['bundle', '--cargo-target=host', 'main.sh'], { cwd })).stderr, /--cargo-target is only valid for Rust bundles/u)
   t.assert.match((await runCli(['bundle', '--cargo-manifests', 'main.sh'], { cwd })).stderr, /--cargo-manifests is only valid for Rust bundles/u)
+  t.assert.match((await runCli(['bundle', '--cargo-workspace', 'main.sh'], { cwd })).stderr, /--cargo-workspace is only valid for Rust bundles/u)
   const empty = await runCli(['bundle', '--cargo-features=,', 'src/main.rs'], { cwd: join(rustFixtures, 'features') })
   t.assert.equal(empty.status, 1)
   t.assert.match(empty.stderr, /--cargo-features must list at least one feature/u)
@@ -6601,6 +6602,29 @@ cliTest('CLI: bundle rejects the --cargo-* feature flags for a non-Rust bundle, 
   t.assert.equal(target.status, 1)
   t.assert.match(target.stderr, /--cargo-target must be a target triple or "host"/u)
 })
+
+cliTest('CLI: bundle --cargo-workspace takes the features of every workspace member, as `cargo build --workspace` does', withTmp(async (t, tmp) => {
+  const pkg = (name, rest = '') => `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n${rest}`
+  const files = {
+    'Cargo.toml': '[workspace]\nmembers = ["shared", "tool"]\nresolver = "2"\n',
+    'shared/Cargo.toml': pkg('shared', '\n[features]\nextra = []\n'),
+    'shared/src/lib.rs': '#[cfg(feature = "extra")]\nmod extra;\n',
+    'shared/src/extra.rs': '',
+    'tool/Cargo.toml': pkg('tool', '\n[dependencies]\nshared = { path = "../shared", features = ["extra"] }\n'),
+    'tool/src/main.rs': 'fn main() {}\n',
+  }
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(tmp, rel)), { recursive: true })
+    writeFileSync(join(tmp, rel), text)
+  }
+  const bundled = async (...flags) => {
+    const r = await runCli(['bundle', ...flags, '--output=out.br', 'shared/src/lib.rs'], { cwd: tmp })
+    t.assert.equal(r.status, 0, r.stderr)
+    return Bundle.parse(brotliDecompressSync(readFileSync(join(tmp, 'out.br'))).toString('utf8'))
+  }
+  t.assert.ok(!(await bundled()).sources.has('shared/src/extra.rs'))
+  t.assert.ok((await bundled('--cargo-workspace')).sources.has('shared/src/extra.rs'))
+}))
 
 test('buildBundle rejects --cargo-target and --cargo-manifests for a non-Rust bundle', async (t) => {
   await t.assert.rejects(
