@@ -187,7 +187,19 @@ const chainTransforms = (first, second) => async (source, file) => {
   return (await second(firstMade?.contents ?? source, { ...file, loader: firstMade?.loader ?? file.loader })) ?? firstMade
 }
 
-// Only where the flags given leave them unset (flow not under --babel, whose config compiles it).
+// The entry's build's conditions and mainFields, as the artifact records them, where no flag names another build:
+// what its imports are looked up by.
+function withRecordedOptions(artifact, entry, flags, label) {
+  const recorded = artifact.entryOptions?.get(entry)
+  if (recorded === undefined || flags.conditions !== undefined || flags.mainFields !== undefined || flags.metro !== undefined) return flags
+  const { conditions, mainFields } = recorded
+  const shown = [...conditions ? [`--conditions=${conditions.join(',')}`] : [], ...mainFields ? [`--mainFields=${mainFields.join(',')}`] : []]
+  console.warn(`[stasis] ${entry}: ${shown.join(' ')}, as ${label} records its build`)
+  return { ...flags, conditions, mainFields, recorded: true }
+}
+
+// Only where the flags given, or the artifact's record of the entry's build, leave them unset (flow not under --babel,
+// whose config compiles it).
 function withConfigOptions(state, entry, flags) {
   if (!state.sources.has(CONFIG_FILE) && !state.resources.has(CONFIG_FILE)) return flags
   const carried = `stasis build: the artifact's ${CONFIG_FILE}`
@@ -244,7 +256,7 @@ function withConfigOptions(state, entry, flags) {
   const defined = Object.entries(configured).filter(([key]) => !Object.hasOwn(define, key)).map(([key, value]) => `--define=${key}=${value}`)
   define = { ...configured, ...define }
   if (!shared) taken.push(...defined)
-  if (options.metro === true) {
+  if (options.metro === true && !flags.recorded) {
     const platforms = [...new Set(stringsOf(options.platforms, `${named}: platforms`).flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean))]
     if (platforms.length === 0) throw new Error(`${named} sets metro but names no platforms`)
     const choices = platforms.map((platform) => `--metro=${platform}`).join(' or ')
@@ -259,7 +271,7 @@ function withConfigOptions(state, entry, flags) {
   // Its build's conditions and mainFields, which its resolution of an edge builds resolve apart is looked up by.
   const listOf = (value, whose) => (value === undefined ? undefined : stringsOf(value, whose).flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean))
   let { conditions, mainFields } = flags
-  if (conditions === undefined && mainFields === undefined && options.metro !== true) {
+  if (!flags.recorded && conditions === undefined && mainFields === undefined && options.metro !== true) {
     conditions = listOf(options.conditions, `${named}: conditions`)
     mainFields = listOf(options.mainFields, `${named}: mainFields`)
     const shown = [...conditions ? [`--conditions=${conditions.join(',')}`] : [], ...mainFields ? [`--mainFields=${mainFields.join(',')}`] : []]
@@ -311,7 +323,8 @@ export async function buildCommand({
   const state = loadStateForBundle(root, bundle)
   const entryPoint = resolve(state.root, selectedEntry)
 
-  ;({ loader, flow, define, metro, conditions, mainFields } = withConfigOptions(state, selectedEntry, { loader, flow, babel, define, metro, conditions, mainFields }))
+  const recorded = withRecordedOptions(bundle, selectedEntry, { metro, conditions, mainFields }, artifact)
+  ;({ loader, flow, define, metro, conditions, mainFields } = withConfigOptions(state, selectedEntry, { loader, flow, babel, define, ...recorded }))
   // As `stasis bundle --metro` reads the files; outside Metro's prelude `__DEV__` is no global at all.
   if (metro !== undefined) {
     if (loader['.js'] === undefined) loader = { ...loader, '.js': 'jsx' }

@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { brotliDecompressSync } from 'node:zlib'
+import { brotliCompressSync, brotliDecompressSync } from 'node:zlib'
 
 import { Bundle } from '@exodus/stasis-core/bundle'
 import { Config } from '@exodus/stasis-core/config'
@@ -328,16 +328,26 @@ test('bundleCommand keeps an edge builds resolve apart: none under `*`, a bundle
   const apart = readBundle(join(tmp, 'stasis.code.br')).imports
   t.assert.deepStrictEqual(edge(apart), { ...nodeKeys('node_modules/pkg/index.js'), ...nodeKeys('node_modules/pkg/index.browser.js', ['browser']) })
   t.assert.equal(apart.get('*').has('shared.js'), false)
-  // Bundlers' apart each under its own, which stasis build is told to name.
+  // Bundlers' apart each under its own, which stasis build of an entry takes as the bundle records its build.
   await bundleCommand({ cwd: tmp, builds: [{ entries: ['app.js'], ...vite }, { entries: ['worker.js'], mainFields: ['main'] }] })
-  t.assert.deepStrictEqual(edge(readBundle(join(tmp, 'stasis.code.br')).imports), { [viteKey]: 'node_modules/pkg/index.browser.js', 'module (mainFields: main)': 'node_modules/pkg/index.js' })
-  await t.assert.rejects(buildCommand({ cwd: tmp, artifact: 'stasis.code.br', entry: 'app.js', platform: 'browser', output: join(tmp, 'out', 'app.js') }), (error) => {
+  const recorded = readBundle(join(tmp, 'stasis.code.br'))
+  t.assert.deepStrictEqual(edge(recorded.imports), { [viteKey]: 'node_modules/pkg/index.browser.js', 'module (mainFields: main)': 'node_modules/pkg/index.js' })
+  t.assert.deepStrictEqual(Object.fromEntries(recorded.entryOptions), { 'app.js': vite, 'worker.js': { mainFields: ['main'] } })
+  for (const [entry, where] of [['app.js', 'browser'], ['worker.js', 'node']]) {
+    // eslint-disable-next-line no-await-in-loop -- one esbuild at a time
+    await buildCommand({ cwd: tmp, artifact: 'stasis.code.br', entry, platform: 'browser', output: join(tmp, 'out', entry) })
+    t.assert.match(readFileSync(join(tmp, 'out', entry), 'utf8'), new RegExp(`where = "${where}"`, 'u'), entry)
+  }
+  // A bundle recording none (one from before entryOptions) has stasis build told to name it.
+  recorded.entryOptions = new Map()
+  writeFileSync(join(tmp, 'unrecorded.code.br'), brotliCompressSync(recorded.serialize()))
+  await t.assert.rejects(buildCommand({ cwd: tmp, artifact: 'unrecorded.code.br', entry: 'app.js', platform: 'browser', output: join(tmp, 'out', 'app.js') }), (error) => {
     t.assert.deepStrictEqual(error.cause.errors.map((e) => e.detail?.keys.toSorted()), [['module (mainFields: main)', viteKey]])
     return true
   })
   for (const [entry, options, where] of [['app.js', vite, 'browser'], ['worker.js', { mainFields: ['main'] }, 'node']]) {
     // eslint-disable-next-line no-await-in-loop -- one esbuild at a time
-    await buildCommand({ cwd: tmp, artifact: 'stasis.code.br', entry, platform: 'browser', output: join(tmp, 'out', entry), ...options })
+    await buildCommand({ cwd: tmp, artifact: 'unrecorded.code.br', entry, platform: 'browser', output: join(tmp, 'out', entry), ...options })
     t.assert.match(readFileSync(join(tmp, 'out', entry), 'utf8'), new RegExp(`where = "${where}"`, 'u'), entry)
   }
 
@@ -412,6 +422,60 @@ test('a config\'s bundler entries under different conditions share a bundle, and
     const run = runIn(tmp, ['--lock=frozen', '--bundle=load', 'api.js'], options)
     t.assert.equal(run.stdout, 'node\n', `${options}: ${run.stderr}`)
   }
+}))
+
+test('stasis build of an entry looks its imports up as the bundle or lockfile records its build, the config not carried, unless flags name another', withTmp(async (t, tmp) => {
+  const logs = "import { where } from './shared.js'\nconsole.log(where)\n"
+  const worker = { conditions: ['worker'], mainFields: ['browser', 'module', 'main'] }
+  writeTree(tmp, {
+    'package.json': { name: 'app', version: '1.0.0', type: 'module' },
+    'node_modules/pkg/package.json': { name: 'pkg', version: '1.0.0', exports: { worker: './index.worker.js', browser: './index.browser.js', default: './index.js' } },
+    'node_modules/pkg/index.browser.js': "export const where = 'browser'\n",
+    'node_modules/pkg/index.worker.js': "export const where = 'worker'\n",
+    'node_modules/pkg/index.js': "export const where = 'node'\n",
+    'shared.js': "export { where } from 'pkg'\n",
+    'app.js': logs,
+    'worker.js': logs,
+    'api.js': logs,
+    'stasis.config.json': { entries: { 'app.js': vite, 'worker.js': { conditions: 'worker', mainFields: 'browser,module,main' }, 'api.js': {} } },
+  })
+  const bundled = spawnSync(process.execPath, [cli, 'bundle', '--lockfile=stasis.lock.json', 'app.js', 'worker.js', 'api.js'], { cwd: tmp, env: cleanEnv, encoding: 'utf8' })
+  t.assert.equal(bundled.status, 0, bundled.stderr)
+  // A plain Node build's entry records none.
+  const recorded = { 'app.js': vite, 'worker.js': worker }
+  const bundle = readBundle(join(tmp, 'stasis.code.br'))
+  t.assert.equal(bundle.sources.has('stasis.config.json'), false)
+  t.assert.deepStrictEqual(Object.fromEntries(bundle.entryOptions), recorded)
+  t.assert.deepStrictEqual(JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf8')).entryOptions, recorded)
+  const build = (artifact, entry, platform, ...flags) => spawnSync(process.execPath, [cli, 'build', `--output=out/${artifact}/${entry}`, `--platform=${platform}`, ...flags, artifact, entry], { cwd: tmp, env: cleanEnv, encoding: 'utf8' })
+  for (const artifact of ['stasis.code.br', 'stasis.lock.json']) {
+    for (const [entry, platform, where, shown] of [
+      ['app.js', 'browser', 'browser', '--conditions=browser,production --mainFields=browser,module,jsnext:main,jsnext,main'],
+      ['worker.js', 'browser', 'worker', '--conditions=worker --mainFields=browser,module,main'],
+      ['api.js', 'node', 'node'],
+    ]) {
+      const built = build(artifact, entry, platform)
+      t.assert.equal(built.status, 0, built.stderr)
+      t.assert.match(readFileSync(join(tmp, 'out', artifact, entry), 'utf8'), new RegExp(`where = "${where}"`, 'u'), `${artifact} ${entry}`)
+      t.assert.equal(built.stderr.includes(`[stasis] ${entry}: ${shown}, as ${artifact} records its build`), shown !== undefined, built.stderr)
+    }
+  }
+  // Flags name another build's.
+  const named = build('stasis.code.br', 'app.js', 'browser', '--conditions=worker', '--mainFields=browser,module,main')
+  t.assert.equal(named.status, 0, named.stderr)
+  t.assert.match(readFileSync(join(tmp, 'out', 'stasis.code.br', 'app.js'), 'utf8'), /where = "worker"/u)
+  // A run that rewrites the lockfile and bundle keeps what they record of the entries they still name.
+  const run = runIn(tmp, ['--lock=add', '--bundle=add', 'api.js'])
+  t.assert.equal(run.status, 0, run.stderr)
+  t.assert.deepStrictEqual(JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf8')).entryOptions, recorded)
+  t.assert.deepStrictEqual(Object.fromEntries(readBundle(join(tmp, 'stasis.code.br')).entryOptions), recorded)
+  // An entry bundled two ways records none: stasis build is told to name one.
+  rmSync(join(tmp, 'stasis.lock.json'))
+  await bundleCommand({ cwd: tmp, builds: [{ entries: ['app.js'], ...vite }, { entries: ['app.js'], ...worker }, { entries: ['worker.js'], ...worker }] })
+  t.assert.deepStrictEqual(Object.fromEntries(readBundle(join(tmp, 'stasis.code.br')).entryOptions), { 'worker.js': worker })
+  const unnamed = build('stasis.code.br', 'app.js', 'browser')
+  t.assert.notEqual(unnamed.status, 0)
+  t.assert.match(unnamed.stderr, /name the entry's, as it was bundled, with --conditions=browser,production --mainFields=browser,module,jsnext:main,jsnext,main or --conditions=worker --mainFields=browser,module,main/u)
 }))
 
 test('bundleCommand keeps a bundler\'s resolution apart where a Node build resolves an edge under require() and import() apart, or misses it', withTmp(async (t, tmp) => {

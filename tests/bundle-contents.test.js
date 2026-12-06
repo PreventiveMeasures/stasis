@@ -192,6 +192,38 @@ test('an artifact keying an import under \'bundler\', which names no build\'s co
   t.assert.ok(Bundle.parse(JSON.stringify({ version: 1, config: { scope: 'full' }, entries: [], sources: { '.': { name: 'app', version: '1.0.0', files } }, modules: {}, formats: {}, imports: { 'module, bundler (mainFields: main)': { 'main.cjs': { dual: 'esm.js' } } } })))
 })
 
+test('a bundle and its lockfile carry the conditions and mainFields recorded of each entry, none where none is, and a merge keeps an entry\'s where both agree', (t) => {
+  const json = JSON.parse(sampleBundle().serialize())
+  t.assert.equal(Object.hasOwn(json, 'entryOptions'), false, 'absent where none is recorded')
+  const entryOptions = { 'src/index.js': { conditions: ['browser'], mainFields: [] } }
+  const bundle = Bundle.parse(JSON.stringify({ ...json, entryOptions }))
+  t.assert.deepStrictEqual(Object.fromEntries(bundle.entryOptions), entryOptions)
+  t.assert.deepStrictEqual(JSON.parse(bundle.serialize()).entryOptions, entryOptions)
+  const lock = Lockfile.parse(Lockfile.fromBundle(bundle, () => 'sha512-x').serialize())
+  t.assert.deepStrictEqual(Object.fromEntries(lock.entryOptions), entryOptions)
+  for (const [bad, message] of [
+    [[], /entryOptions must be an object/u],
+    [{ 'src/ios.js': { mainFields: ['main'] } }, /entryOptions "src\/ios\.js" names no entry/u],
+    [{ 'src/index.js': {} }, /must set conditions or mainFields, and nothing else/u],
+    [{ 'src/index.js': { metro: true } }, /must set conditions or mainFields, and nothing else/u],
+    [{ 'src/index.js': { conditions: [] } }, /conditions must be a list of names/u],
+    [{ 'src/index.js': { conditions: ['a,b'] } }, /conditions must be a list of names/u],
+    [{ 'src/index.js': { mainFields: 'main' } }, /mainFields must be a list of names/u],
+  ]) {
+    t.assert.throws(() => Bundle.parse(JSON.stringify({ ...json, entryOptions: bad })), message, JSON.stringify(bad))
+  }
+  const built = (entries, recorded) => new Bundle({ entries: new Set(entries), entryOptions: new Map(Object.entries(recorded)) })
+  const merged = (a, b) => Object.fromEntries(a.merge(b).entryOptions)
+  const browser = { conditions: ['browser'], mainFields: ['main'] }
+  const worker = { conditions: ['worker'], mainFields: ['main'] }
+  t.assert.deepStrictEqual(merged(built(['a.js'], { 'a.js': browser }), built(['b.js'], { 'b.js': worker })), { 'a.js': browser, 'b.js': worker })
+  t.assert.deepStrictEqual(merged(built(['a.js'], { 'a.js': browser }), built(['a.js'], { 'a.js': browser })), { 'a.js': browser })
+  // An entry the two record apart, or one records and the other bundles with none: its imports could be either's.
+  t.assert.deepStrictEqual(merged(built(['a.js'], { 'a.js': browser }), built(['a.js'], { 'a.js': worker })), {})
+  t.assert.deepStrictEqual(merged(built(['a.js'], { 'a.js': browser }), built(['a.js'], {})), {})
+  t.assert.deepStrictEqual(merged(built(['a.js'], {}), built(['a.js'], { 'a.js': browser })), {})
+})
+
 test('Bundle.parse and Lockfile.parse refuse sources, modules or files that are no object', (t) => {
   const base = { version: 1, config: { scope: 'full' }, entries: [], sources: {}, modules: {}, formats: {}, imports: {} }
   const app = { name: 'app', files: { 'a.js': 'sha512-x' } }

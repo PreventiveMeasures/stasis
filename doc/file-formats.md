@@ -347,6 +347,16 @@ though the build still leaves it out.
 
 - `entries` and `sources` are present only when `scope = full`; `modules` is
   always present.
+- `entryOptions` (`scope = full` only, absent where empty) records, for an
+  entry whose [`stasis bundle`](bundle.md) build named them, the `conditions`
+  and `mainFields` it resolved by
+  (`{ "src/app.js": { "conditions": ["browser", "production"], "mainFields": ["browser", "module", "main"] } }`),
+  none for a `--metro` build, which `--metro` names.
+  [`stasis build`](build.md) of the entry looks its imports up by them where
+  no flag names another build's. An entry built two ways records none, nor
+  does one that two merged artifacts record apart, or that one records and the
+  other bundles with none. A run or `--add` writing the artifact again keeps
+  the record of each entry it still names.
 - `sources` keys are workspace package dirs (`"."` for top-level,
   workspace-relative paths otherwise; none may contain `node_modules`); `modules`
   keys are dependency dirs (must contain `node_modules`). Classification is by
@@ -729,6 +739,7 @@ bundle: node_modules/dep/.npmrc is a file no bundle may carry
   conditions (a bundler plugin's) of an edge a lockfile or bundle there keeps
   apart goes under the bundler keys resolving it so, and is refused where none
   does.
+- `entryOptions`: as the lockfile's.
 - With a `stasis.lock.json` loaded alongside, the bundle's `entries`,
   module/source dirs, `name`/`version` and per-module file lists must match it,
   and each loaded source is hash-verified against it. Where it records

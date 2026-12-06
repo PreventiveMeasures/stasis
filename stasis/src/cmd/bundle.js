@@ -1758,7 +1758,31 @@ function unionOfBuilds(name, builds, builts) {
     const keysOf = (edge) => (apart.has(edge) ? parts[i].keys : undefined)
     return { bundle: rekeyedBundle(bundle, keysOf), lockfile: lockfile && (() => rekeyedLockfile(lockfile(), keysOf)) }
   })
-  return placed.reduce((a, b) => ({ bundle: a.bundle.merge(b.bundle), lockfile: a.lockfile && b.lockfile && (() => a.lockfile().merge(b.lockfile())) }))
+  const union = placed.reduce((a, b) => ({ bundle: a.bundle.merge(b.bundle), lockfile: a.lockfile && b.lockfile && (() => a.lockfile().merge(b.lockfile())) }))
+  const entryOptions = builtEntryOptions(builds, builts)
+  union.bundle.entryOptions = entryOptions
+  return { bundle: union.bundle, lockfile: union.lockfile && (() => Object.assign(union.lockfile(), { entryOptions })) }
+}
+
+// What `stasis build` of a build's entries looks their imports up by: none for a plain Node build's, nor a --metro one's,
+// which --metro names.
+function lookupRecordOf({ conditions = [], mainFields, metro }) {
+  if (metro) return undefined
+  const named = cleanConditions(conditions)
+  const options = { ...named.length > 0 && { conditions: named }, ...mainFields !== undefined && { mainFields: [...mainFields] } }
+  return Object.keys(options).length === 0 ? undefined : options
+}
+
+// Each entry's, none for one built two ways: `stasis build` couldn't tell which build's imports it takes.
+function builtEntryOptions(builds, builts) {
+  const byEntry = new Map()
+  for (const [i, { bundle }] of builts.entries()) {
+    const options = lookupRecordOf(builds[i])
+    for (const entry of bundle.entries) {
+      byEntry.set(entry, !byEntry.has(entry) || JSON.stringify(byEntry.get(entry)) === JSON.stringify(options) ? options : null)
+    }
+  }
+  return new Map([...byEntry].filter(([, options]) => options))
 }
 
 // For --add: where the bundle and lockfile there (`held`) and `builts` resolve an edge apart, the keys their union's `*`
