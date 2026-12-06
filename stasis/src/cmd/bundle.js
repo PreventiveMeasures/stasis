@@ -22,7 +22,7 @@ import { installedRecords, nameAt, pinInstalled } from '../installed.js'
 import { State } from '@exodus/stasis-core/state'
 import { bundledIntegrity, readFileSyncMaybe } from '@exodus/stasis-core/state-util'
 import { checkoutCommit, detectRepo, normalizeEntries, packageLookup, packageJSONStat, packageType, parseGithubRepository, readJson, readModuleManifest, readPackageJson, readRegularFileOrNull, scopeManifestOf } from '@exodus/stasis-core/bundle-util'
-import { attestsAny, BUNDLE_FILE, bundlerKey, bundlerLookupOf, isBundlerKey, keyParts, METRO_MAIN_FIELDS, bundleFileOf, CONFIG_FILE, ROOT_FILES, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo } from '@exodus/stasis-core/util'
+import { attestsAny, BUNDLE_FILE, bundlerKey, bundlerLookupOf, isBundlerKey, keyParts, METRO_MAIN_FIELDS, bundleFileOf, CONFIG_FILE, ROOT_FILES, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, inResources, importTargetsEqual, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, mdxFormat, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo } from '@exodus/stasis-core/util'
 import { diskHost } from '@exodus/stasis-core/host'
 import { linksOn, moduleExcluder, parsePolicy, recordedIn } from '@exodus/stasis-core/policy'
 import { compressBundleText, parseBundleBytes } from '@exodus/stasis-core/brotli'
@@ -234,10 +234,13 @@ export function directoryEntryError(entries, cwd = process.cwd(), host = diskHos
     : `a directory entry is only supported for Solidity bundles: ${dirs[0]}`
 }
 
+// A Next app's Markdown page imports nothing: carried as a resource.
+const isMarkdownPage = (entry) => extname(entry) === '.md'
+
 const KINDS = {
   sol: { is: isSolidityEntry, build: buildSolidityBundle },
   php: { what: '.php file', is: (e) => e.endsWith('.php'), build: buildPhpBundle },
-  js: { what: '.js/.cjs/.mjs/.ts/.cts/.mts/.jsx/.tsx/.css file', is: (e) => JS_EXTENSIONS.has(extname(e)) || stylesheetFormat(e) !== undefined },
+  js: { what: '.js/.cjs/.mjs/.ts/.cts/.mts/.jsx/.tsx/.css/.mdx file', is: (e) => JS_EXTENSIONS.has(extname(e)) || stylesheetFormat(e) !== undefined || mdxFormat(e) !== undefined || isMarkdownPage(e) },
   bash: { what: '.sh/.bash file', is: (e) => ['.sh', '.bash'].includes(extname(e)), build: buildBashBundle },
   rust: { what: '.rs file', is: (e) => extname(e) === '.rs', build: buildRustBundle },
   teal: { what: '.teal file', is: (e) => e.endsWith('.teal'), build: buildTealBundle },
@@ -494,7 +497,7 @@ function typescriptOf(typescript, entries, contextsOf, { baseDir, tsconfig, host
 
 // Scanned statically: no user code runs.
 export async function buildJsBundle({ cwd = process.cwd(), env = process.env, entries, scope, conditions = [], jsx = false, flow = false, typescript = false, tsconfig, resources, define, packageJSON = false, next = false, host = diskHost, innermostRoot = false, extra = false, outputsAt = () => [], memo, generated, policy = null } = {}) {
-  assertEntries('buildJsBundle', entries, 'js', 'JS/TS/CSS file')
+  assertEntries('buildJsBundle', entries, 'js', 'JS/TS/CSS/MDX file')
   const baseDir = resolve(cwd)
   const absEntries = entries.map((e) => resolve(baseDir, e))
   const scanConditions = cleanConditions(conditions)
@@ -512,6 +515,8 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   // --next's Turbopack scans parse each file as this one does.
   const parses = next ? new Map() : null
   const jsScanOptions = { ...scanOptions, ...typescriptOptions, resources: resourceSet }
+  const page = absEntries.find((file) => isMarkdownPage(file) && !inResources(file, resourceSet))
+  if (page !== undefined) throw new Error(`buildJsBundle: ${relative(baseDir, page)} is a Markdown page, carried as a resource: add md to --resources`)
   const scanned = scan(absEntries, { ...jsScanOptions, memo: memo ? nestedMap(memo, 'js') : null, parses, missTargets: generated !== undefined })
   assertUnpacked(memo, host)
   // Next's package, whose files --next carries, holds the root as the app's dependencies do.
@@ -1221,7 +1226,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     // One above the root passed over, as the Metro plugin does.
     if (metro) {
       const metroAt = performance.now()
-      const code = [...scanner.files].filter(([, info]) => !info.resource && info.format !== 'css').map(([url]) => pathOf(url))
+      const code = [...scanner.files].filter(([, info]) => !info.resource && info.format !== 'css' && info.format !== 'mdx').map(([url]) => pathOf(url))
       const assets = [...scanner.files].filter(([url, info]) => info.resource && !isTransformInput(pathOf(url), info)).map(([url]) => pathOf(url))
       // As a require(): Babel's CommonJS transform makes one of each it adds, as Metro writes its own.
       const required = new Set(['require', 'default', ...extras])

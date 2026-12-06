@@ -4,7 +4,7 @@ import { diskHost } from '@exodus/stasis-core/host'
 import { JS_EXTENSIONS, toPosix } from '@exodus/stasis-core/util'
 import { WRAPPERS, branchFolder, parseDefine, walkFolded } from './define.js'
 import { isDir, isFile } from './resolve-typescript.js'
-import { getParser, literalSpec, syntaxErrors } from './scan.js'
+import { getParser, literalSpec, syntaxErrors, walkAst } from './scan.js'
 
 // `next build` takes an app's files by name: a `next.config.*` entry stands for them, found as Next 16 finds them
 // (find-pages-dir.js, route-discovery.js, next-app-loader, is-metadata-route.js, create-compiler-aliases.js), none run.
@@ -12,6 +12,8 @@ import { getParser, literalSpec, syntaxErrors } from './scan.js'
 // Next's CONFIG_FILES.
 const CONFIG_FILES = new Set(['next.config.js', 'next.config.mjs', 'next.config.ts', 'next.config.mts'])
 const DEFAULT_PAGE_EXTENSIONS = ['tsx', 'ts', 'jsx', 'js']
+// Pages an MDX loader compiles: MDX is scanned, Markdown carried as a resource.
+const DOCUMENT_EXTENSIONS = new Set(['.mdx', '.md'])
 
 export const isNextConfig = (entry) => typeof entry === 'string' && CONFIG_FILES.has(basename(entry))
 
@@ -23,6 +25,31 @@ const SEGMENT_FILES = ['page', 'route', 'layout', 'template', 'default', 'loadin
 const ROOT_FILES = ['robots', 'manifest', 'global-error', 'global-not-found']
 // Beside the app and pages directories: the proxy (middleware before Next 16) and the server's instrumentation.
 const BESIDE_FILES = ['proxy', 'middleware', 'instrumentation']
+
+export const NEXTRA = 'nextra'
+// MDX plugins, whose loaders import the app's `mdx-components` from its directory or `src/`.
+const MDX_PLUGINS = new Set([NEXTRA, '@next/mdx'])
+const MDX_COMPONENTS = /^mdx-components\.(?:js|mjs|jsx|ts|tsx)$/u
+// Nextra 4 adds `md` and `mdx` to pageExtensions; its page map imports the content directory's Markdown, MDX and `_meta`
+// files, and the app directory's `_meta` files outside `_…` and `[…]` folders, dotfiles skipped
+// (page-map/find-meta-and-page-file-paths.js).
+const NEXTRA_EXTENSIONS = ['md', 'mdx']
+const NEXTRA_CONTENT = ['content', 'src/content']
+const NEXTRA_META = /^_meta\.(?:js|jsx|ts|tsx)$/u
+const NEXTRA_GLOBAL_META = /^_meta\.global\.(?:js|jsx|ts|tsx)$/u
+const NEXTRA_UNLISTED = /(?:^|\/)[_[][^/]*\/[^/]+$/u
+const isDotted = (name) => name.startsWith('.')
+
+export function mdxPluginsOf(program) {
+  const named = new Set()
+  walkAst(program, (node) => {
+    const spec = node.type === 'ImportDeclaration' || node.type === 'ImportExpression' ? literalSpec(node.source)
+      : node.type === 'CallExpression' && node.callee.type === 'Identifier' && node.callee.name === 'require' ? literalSpec(node.arguments[0])
+      : null
+    if (MDX_PLUGINS.has(spec)) named.add(spec)
+  })
+  return named
+}
 
 const keyName = (key, computed) => (key.type === 'Identifier' && !computed ? key.name : literalSpec(key))
 
@@ -36,11 +63,8 @@ export function setsOf(node, name) {
 // A literal list alone: any other can't be read without running it. Read by `defines` and one-binding consts: a branch
 // they keep from running sets nothing; of a `?:` they decide, the side taken is the value. A set in a branch they don't
 // decide is refused, unless one surely runs: where none does, Next may take its default.
-function pageExtensionsOf(configFile, label, host, defines) {
-  const parsed = getParser().parseSync(configFile, host.readFile(configFile).toString('utf8'), { sourceType: 'unambiguous' })
-  // Its parse error is the scan's to report, of the config as an entry.
-  if (syntaxErrors(parsed).length > 0) return DEFAULT_PAGE_EXTENSIONS
-  const fold = branchFolder(defines, parsed.program, { constants: true })
+function pageExtensionsOf(program, label, defines) {
+  const fold = branchFolder(defines, program, { constants: true })
   const decided = (value) => {
     while (WRAPPERS.has(value.type) || (value.type === 'ConditionalExpression' && fold?.(value) !== undefined)) {
       value = WRAPPERS.has(value.type) ? value.expression : fold(value)[1]
@@ -60,7 +84,7 @@ function pageExtensionsOf(configFile, label, host, defines) {
     lists.push(list)
     branch ??= within
   }
-  const surely = walkFolded(fold, parsed.program, (node, within) => {
+  const surely = walkFolded(fold, program, (node, within) => {
     const values = setsOf(node, 'pageExtensions')
     for (const value of values) take(value, within)
     return values.length > 0
@@ -108,7 +132,13 @@ export function nextAppFiles(name, configFile, { host = diskHost, define, shown 
   if (appDir !== undefined && pagesDir !== undefined && dirname(appDir) !== dirname(pagesDir)) {
     throw new Error(`${name}: ${shown(configFile)}: its app's pages and app directories are not in the same directory (${shown(pagesDir)}, ${shown(appDir)})`)
   }
-  const extensions = pageExtensionsOf(configFile, `${name}: ${shown(configFile)}`, host, parseDefine(name, define))
+  const parsed = getParser().parseSync(configFile, host.readFile(configFile).toString('utf8'), { sourceType: 'unambiguous' })
+  // Its parse error is the scan's to report, of the config as an entry.
+  const program = syntaxErrors(parsed).length > 0 ? null : parsed.program
+  const plugins = program === null ? new Set() : mdxPluginsOf(program)
+  const nextra = plugins.has(NEXTRA)
+  const read = program === null ? DEFAULT_PAGE_EXTENSIONS : pageExtensionsOf(program, `${name}: ${shown(configFile)}`, parseDefine(name, define))
+  const extensions = nextra ? [...read, ...NEXTRA_EXTENSIONS] : read
   const ext = `\\.(?:${extensions.map((e) => RegExp.escape(e)).join('|')})$`
   const named = (names) => new RegExp(`^(?:${names.join('|')})${ext}`, 'u')
   const files = []
@@ -137,11 +167,29 @@ export function nextAppFiles(name, configFile, { host = diskHost, define, shown 
     for (const file of found) add(at, file)
     if (found.length > 0) break
   }
-  files.sort()
-  // A page by an extension of pageExtensions that is no JS/TS (`mdx`) is one the scan can't follow.
-  const other = files.find((file) => !JS_EXTENSIONS.has(extname(file)))
-  if (other !== undefined) throw new Error(`${name}: ${shown(join(dir, other))} is one of the app's entries by ${shown(configFile)}'s pageExtensions, and no JS/TS file the scan can follow: name the app's entries instead`)
-  return files
+  // A page by an extension of pageExtensions the scan can't follow (`.vue`).
+  const other = files.find((file) => !JS_EXTENSIONS.has(extname(file)) && !DOCUMENT_EXTENSIONS.has(extname(file)))
+  if (other !== undefined) throw new Error(`${name}: ${shown(join(dir, other))} is one of the app's entries by ${shown(configFile)}'s pageExtensions, and no JS/TS, MDX or Markdown file the scan can follow: name the app's entries instead`)
+  if (plugins.size > 0) for (const at of [dir, join(dir, 'src')]) for (const file of filesIn(host, at, MDX_COMPONENTS)) add(at, file)
+  if (nextra) {
+    // As the scan reads them: `.md` as Markdown, `.mdx` as MDX.
+    walkAst(program, (node) => {
+      for (const format of setsOf(node, 'mdxOptions').flatMap((options) => setsOf(options, 'format'))) {
+        if (literalSpec(format) !== 'detect') throw new Error(`${name}: ${shown(configFile)} sets nextra's mdxOptions.format other than 'detect' (at offset ${format.start}), which stasis doesn't read`)
+      }
+    })
+    const contents = NEXTRA_CONTENT.map((sub) => join(dir, sub)).filter((path) => isDir(path, host))
+    if (contents.length > 1) throw new Error(`${name}: ${shown(configFile)}: its app has both ${contents.map(shown).join(' and ')}, of which nextra takes one: keep one`)
+    for (const content of contents) {
+      for (const rel of filesUnder(host, content, isDotted)) if (DOCUMENT_EXTENSIONS.has(extname(rel)) || NEXTRA_META.test(basename(rel))) add(content, rel)
+    }
+    if (appDir !== undefined) {
+      for (const rel of filesUnder(host, appDir, isDotted)) {
+        if ((NEXTRA_META.test(basename(rel)) && !NEXTRA_UNLISTED.test(rel)) || (rel === basename(rel) && NEXTRA_GLOBAL_META.test(rel))) add(appDir, rel)
+      }
+    }
+  }
+  return [...new Set(files)].toSorted()
 }
 
 // A file given twice, however spelled, is kept where it first is.

@@ -11,7 +11,7 @@ import { parseShard, serializeShard } from './shard.js'
 import { bundledIntegrity, canonicalizePath, inScope, sha512integrity, readFileSyncMaybe, noupsert, realContained } from './state-util.js'
 import { compressBundleText } from './brotli.js'
 import { parseBundleFile } from './bundle-file.js'
-import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, bundlerKey, isBundlerKey, keyParts, parseKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, splitNodeModulesPath, toPosix, unionImports, upsert, upsertFormat, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, stylesheetFormat } from './util.js'
+import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, bundlerKey, isBundlerKey, keyParts, parseKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, splitNodeModulesPath, toPosix, unionImports, upsert, upsertFormat, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, mdxFormat, stylesheetFormat } from './util.js'
 import { detectRepo, inNamespaceOf, invalidPackageConfig, isPackagesManifest, manifestIdentity, namedManifestOf, packageJSONStat, packageJSONText, packageRepo, readModuleManifest, scopeManifestOf, vendoredPackageOf } from './bundle-util.js'
 import { classifiedFiles, expandExtra, fileKind } from './add.js'
 import { linksOn, moduleExcluder } from './policy.js'
@@ -725,7 +725,7 @@ export class State {
       // An entry given as a link loads as its target (`node` realpaths its main): by the target's name, as by its package's `type`.
       const loaded = isEntry ? this.#host.realpath(absolute) : file
       const ext = extname(loaded)
-      const inferredFormat = nodeExtFormat(loaded) ?? TYPED_FORMATS[ext]?.[closestType] ?? stylesheetFormat(loaded)
+      const inferredFormat = nodeExtFormat(loaded) ?? TYPED_FORMATS[ext]?.[closestType] ?? stylesheetFormat(loaded) ?? mdxFormat(loaded)
       if (inferredFormat !== undefined) {
         // A transforming preload (`--import tsx`) loads TypeScript as its post-erasure family: attest the on-disk one.
         if (format == null || format === erasedTypeScriptFormat(inferredFormat)) format = inferredFormat

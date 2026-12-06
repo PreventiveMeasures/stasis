@@ -10,7 +10,7 @@ import { State } from './state.js'
 import { excludedText } from './policy.js'
 import { installFsHooks } from './fs.js'
 import { inScope, sha512integrity } from './state-util.js'
-import { GENERIC_FORMATS, NATIVE_BUILD_FORMATS, NODE_FORMATS, RESOURCE_FORMATS, SOURCE_LANGUAGE_FORMATS, STAT_FORMATS, STYLESHEET_FORMATS, erasedTypeScriptFormat, upsert } from './util.js'
+import { GENERIC_FORMATS, MDX_FORMATS, NATIVE_BUILD_FORMATS, NODE_FORMATS, RESOURCE_FORMATS, SOURCE_LANGUAGE_FORMATS, STAT_FORMATS, STYLESHEET_FORMATS, erasedTypeScriptFormat, upsert } from './util.js'
 
 // Snapshot off the namespace so `--fs` can't redirect stasis's own capture/shard reads.
 const { mkdtempSync, opendirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = fs
@@ -27,6 +27,9 @@ function assertNodeFormat(format, url) {
   }
   if (STYLESHEET_FORMATS.has(format)) {
     throw new Error(`[stasis] cannot import a stylesheet ('${format}') (${url})`)
+  }
+  if (MDX_FORMATS.has(format)) {
+    throw new Error(`[stasis] cannot import an MDX document ('${format}'): a bundler's MDX loader compiles it (${url})`)
   }
   if (RESOURCE_FORMATS.has(format)) {
     throw new Error(`[stasis] cannot import a resource file ('${format}'): read it with fs (${url})`)

@@ -2,7 +2,7 @@ import { basename, isAbsolute, relative, resolve } from 'node:path'
 
 import { diskHost } from '@exodus/stasis-core/host'
 import { POLICY_KEYS, parsePolicy } from '@exodus/stasis-core/policy'
-import { CONFIG_FILE, entryGlob, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, parseBrotliQuality, parseResourcesOption, relativeEscapes, SCOPES, sortedByPath, stylesheetFormat, toPosix } from '@exodus/stasis-core/util'
+import { CONFIG_FILE, entryGlob, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, mdxFormat, parseBrotliQuality, parseResourcesOption, relativeEscapes, SCOPES, sortedByPath, stylesheetFormat, toPosix } from '@exodus/stasis-core/util'
 import { parseFeatureList } from '../loaders/cargo.js'
 import { PRODUCTION_DEFINE, parseDefineFlags } from '../define.js'
 import { directoryEntryError, isProduction, isSolidityEntry, readConfigFile } from './bundle.js'
@@ -117,8 +117,8 @@ function prefixed(prefix, fn) {
   }
 }
 
-// A stylesheet is an entry of a JS bundle, whose graph reaches stylesheets.
-const isJsEntry = (entry) => JS_EXTENSIONS.values().some((ext) => entry.endsWith(ext)) || stylesheetFormat(entry) !== undefined
+// A stylesheet or an MDX document is an entry of a JS bundle, whose graph reaches them.
+const isJsEntry = (entry) => JS_EXTENSIONS.values().some((ext) => entry.endsWith(ext)) || stylesheetFormat(entry) !== undefined || mdxFormat(entry) !== undefined
 
 function entriesLanguage(entries, cwd, host = diskHost) {
   // Beside JS entries, a directory one is of the Solidity ones.

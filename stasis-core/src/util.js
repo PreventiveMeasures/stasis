@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer'
 import { basename, dirname, extname, isAbsolute, join, normalize, posix, relative, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 
-import { ARCHIVE_ALGORITHM, BUNDLE_FILE, CONFIG_FILE, EXECUTE_BITS, LOCK_FILE, NODE_FORMATS, STYLESHEET_FORMATS, isLockfileName, isNameOf } from './artifact-util.js'
+import { ARCHIVE_ALGORITHM, BUNDLE_FILE, CONFIG_FILE, EXECUTE_BITS, LOCK_FILE, MDX_FORMATS, NODE_FORMATS, STYLESHEET_FORMATS, isLockfileName, isNameOf } from './artifact-util.js'
 import { diskHost } from './host.js'
 
 export * from './artifact-util.js'
@@ -218,6 +218,7 @@ const CODE_EXT_FORMATS = new Map([
   ['rs', 'rust'],
   ['teal', 'teal'],
   ['css', 'css'],
+  ['mdx', 'mdx'],
   ['patch', 'patch'],
   ['java', 'java'],
   ['kt', 'kotlin'], ['kts', 'kotlin'],
@@ -320,6 +321,11 @@ export function classifyFormat(name, { content } = {}) {
 export const stylesheetFormat = (name) => {
   const format = classifyFormat(name)
   return STYLESHEET_FORMATS.has(format) ? format : undefined
+}
+
+export const mdxFormat = (name) => {
+  const format = classifyFormat(name)
+  return MDX_FORMATS.has(format) ? format : undefined
 }
 
 export const extSetsEqual = (a, b) => a.size === b.size && a.isSubsetOf(b)

@@ -512,3 +512,18 @@ test('next: true carries the module a config\'s plugin resolves by require.resol
   const bundle = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })
   t.assert.ok(bundle.sources.has('node_modules/@tailwindcss/node/dist/esm-cache.loader.mjs'))
 }))
+
+test('next: true carries nextra whole where the config applies it: its loader and page map are read by path', withTmp(async (t, tmp) => {
+  writeTree(tmp, {
+    ...app,
+    'next.config.mjs': "import nextra from 'nextra'\nexport default nextra({})({ typescript: { ignoreBuildErrors: true } })\n",
+    'node_modules/nextra/package.json': pkg('nextra', { type: 'module', exports: './index.js' }),
+    'node_modules/nextra/index.js': 'export default () => (config) => config\n',
+    'node_modules/nextra/loader.cjs': '',
+  })
+  const bundle = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })
+  t.assert.ok(bundle.sources.has('node_modules/nextra/loader.cjs'))
+  writeTree(tmp, { 'next.config.mjs': app['next.config.mjs'] })
+  const plain = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })
+  t.assert.equal(plain.sources.has('node_modules/nextra/loader.cjs'), false)
+}))

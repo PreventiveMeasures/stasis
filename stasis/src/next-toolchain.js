@@ -5,7 +5,7 @@ import { diskHost } from '@exodus/stasis-core/host'
 import { classifyFormat, isForbiddenFile, isPathWithin, JS_EXTENSIONS, memoized, splitNodeModulesPath, toPosix } from '@exodus/stasis-core/util'
 import { babelNamedModules, parseModule, readLists, requireFrom, standardizeBabelName } from './cmd/bundle.js'
 import { WRAPPERS, branchFolder, parseDefine, walkFolded } from './define.js'
-import { isNextConfig, setsOf } from './next-entries.js'
+import { isNextConfig, mdxPluginsOf, NEXTRA, setsOf } from './next-entries.js'
 import { isFile, loadTsconfigCompilerOptions, locatePackage, parseJsonc, readManifest, tsconfigFiles } from './resolve-typescript.js'
 import { getParser, literalSpec, Scan, walkAst } from './scan.js'
 
@@ -259,6 +259,11 @@ export function nextToolchain(name, apps, { host = diskHost, root, define, shown
     for (const dependency of Object.keys(readManifest(join(next, 'package.json'), host)?.dependencies ?? {})) {
       const pkgDir = installedDir(host, next, dependency)
       if (pkgDir !== null) packages.add(pkgDir)
+    }
+    // Nextra whole: its loader and page map file are read by paths no import spells. One not installed is the scan's miss.
+    if (mdxPluginsOf(parseModule(configFile, host)).has(NEXTRA)) {
+      const nextra = installedDir(host, dir, NEXTRA)
+      if (nextra !== null) packages.add(nextra)
     }
     for (const file of existing(host, dir, [...BABEL_CONFIGS, ...TAILWIND_CONFIGS, 'jsconfig.json'])) carry(file)
     for (const file of [...nearest(host, dir, root, BROWSERSLIST_CONFIGS), ...upTo(dir, root).flatMap((at) => existing(host, at, ROOT_FILES))]) files.add(file)

@@ -68,6 +68,7 @@
     "src/loaders/php.js",
     "src/loaders/paths.js",
     "src/lockfile.js",
+    "src/mdx.js",
     "src/metro.js",
     "src/metro-resolver.js",
     "src/metro-transformer.js",

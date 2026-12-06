@@ -419,11 +419,13 @@ though the build still leaves it out.
   - Metro's: `generic-javascript`, `generic-typescript`;
   - `css`: a stylesheet, whose imports a bundler's CSS loader follows (see
     [Stylesheets](bundle.md#stylesheets-css));
+  - `mdx`: an MDX document, whose ES module imports a bundler's MDX loader
+    follows (see [MDX](bundle.md#mdx));
   - `patch`: a `.patch` unified diff, as UTF-8 text;
   - `resource` (raw UTF-8) / `resource:base64` (binary);
   - filesystem captures: `directory`, `stat:file`, `stat:directory`.
 
-  Native, `css` and `patch` files aren't runnable by Node. Code Metro builds
+  Native, `css`, `mdx` and `patch` files aren't runnable by Node. Code Metro builds
   (the Metro plugin or `stasis bundle --metro`) is `generic-javascript` (`.js`,
   `.jsx`) or `generic-typescript` (`.ts`, `.tsx`), unless its name gives its
   format (`.json`, `.mjs`, …); `stasis run --bundle=load` refuses to run

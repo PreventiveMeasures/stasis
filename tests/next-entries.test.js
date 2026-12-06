@@ -153,12 +153,46 @@ test('nextAppFiles takes the pageExtensions the config lists, and refuses those 
     t.assert.throws(() => filesOf(join(tmp, what), { 'app/page.tsx': '', 'next.config.mjs': source }), /^Error: t: .*next\.config\.mjs sets pageExtensions other than as a list of extensions \(at offset \d+\): name the app's entries instead$/u, what)
   }
   t.assert.throws(() => filesOf(join(tmp, 'twice'), { 'app/page.tsx': '', 'next.config.mjs': "const a = { pageExtensions: ['tsx'] }\nexport default { ...a, pageExtensions: ['ts'] }\n" }), /sets pageExtensions to different lists: name the app's entries instead/u)
-  // An extension that is no JS/TS (MDX) is refused where a file has it, only.
-  const mdx = "export default { pageExtensions: ['tsx', 'mdx'] }\n"
-  t.assert.deepStrictEqual(filesOf(join(tmp, 'mdx'), { 'app/page.tsx': '', 'next.config.mjs': mdx }), ['app/page.tsx'])
-  t.assert.throws(() => filesOf(join(tmp, 'mdx'), { 'app/blog/page.mdx': '', 'next.config.mjs': mdx }), /^Error: t: .*app\/blog\/page\.mdx is one of the app's entries by .*next\.config\.mjs's pageExtensions, and no JS\/TS file the scan can follow: name the app's entries instead$/u)
+  // An extension that is no JS/TS, MDX or Markdown file is refused where a file has it, only.
+  const vue = "export default { pageExtensions: ['tsx', 'vue'] }\n"
+  t.assert.deepStrictEqual(filesOf(join(tmp, 'vue'), { 'app/page.tsx': '', 'next.config.mjs': vue }), ['app/page.tsx'])
+  t.assert.throws(() => filesOf(join(tmp, 'vue'), { 'app/blog/page.vue': '', 'next.config.mjs': vue }), /^Error: t: .*app\/blog\/page\.vue is one of the app's entries by .*next\.config\.mjs's pageExtensions, and no JS\/TS, MDX or Markdown file the scan can follow: name the app's entries instead$/u)
+  const mdx = "export default { pageExtensions: ['tsx', 'mdx', 'md'] }\n"
+  t.assert.deepStrictEqual(filesOf(join(tmp, 'mdx'), { 'app/page.tsx': '', 'app/blog/page.mdx': '', 'app/notes/page.md': '', 'next.config.mjs': mdx }), ['app/blog/page.mdx', 'app/notes/page.md', 'app/page.tsx'])
   // One that doesn't parse leaves the default, its error the scan's.
   t.assert.deepStrictEqual(filesOf(join(tmp, 'broken'), { 'app/page.tsx': '', 'app/page.page.tsx': '', 'next.config.mjs': 'export default { pageExtensions: [\n' }), ['app/page.tsx'])
+}))
+
+const nextraTree = {
+  'app/page.tsx': '',
+  'app/blog/page.mdx': '',
+  'app/_meta.global.ts': '',
+  'app/blog/_meta.tsx': '',
+  'content/index.mdx': '',
+  'content/guide/_meta.js': '',
+  'content/guide/setup.md': '',
+  'mdx-components.tsx': '',
+  'src/mdx-components.js': '',
+  // None nextra's page map lists.
+  'app/[lang]/_meta.ts': '',
+  'app/_private/_meta.ts': '',
+  'app/blog/_meta.global.ts': '',
+  'content/guide/helper.tsx': '',
+  'content/.drafts/wip.mdx': '',
+}
+const NEXTRA_FILES = ['app/_meta.global.ts', 'app/blog/_meta.tsx', 'app/blog/page.mdx', 'app/page.tsx', 'content/guide/_meta.js', 'content/guide/setup.md', 'content/index.mdx', 'mdx-components.tsx', 'src/mdx-components.js']
+
+test('nextAppFiles takes what an MDX plugin compiles: nextra\'s pages, content and _meta files, and mdx-components', withTmp((t, tmp) => {
+  const config = (options) => `import nextra from 'nextra'\nexport default nextra(${options})({ pageExtensions: ['tsx'] })\n`
+  t.assert.deepStrictEqual(filesOf(join(tmp, 'nextra'), { ...nextraTree, 'next.config.mjs': config("{ mdxOptions: { format: 'detect' } }") }), NEXTRA_FILES)
+  t.assert.throws(() => filesOf(join(tmp, 'nextra'), { 'next.config.mjs': config("{ mdxOptions: { format: 'mdx' } }") }), /^Error: t: .*next\.config\.mjs sets nextra's mdxOptions\.format other than 'detect' \(at offset \d+\), which stasis doesn't read$/u)
+  const inSrc = Object.fromEntries(Object.entries(nextraTree).map(([file, content]) => [file.replace(/^content\//u, 'src/content/'), content]))
+  const required = { 'next.config.js': "module.exports = require('nextra')({})({})\n" }
+  t.assert.deepStrictEqual(filesOf(join(tmp, 'src'), { ...inSrc, ...required }, 'next.config.js'), NEXTRA_FILES.map((file) => file.replace(/^content\//u, 'src/content/')).toSorted())
+  t.assert.throws(() => filesOf(join(tmp, 'src'), { ...required, 'content/index.mdx': '' }, 'next.config.js'), /its app has both .*content and .*src\/content, of which nextra takes one: keep one$/u)
+  const nextMdx = "import createMDX from '@next/mdx'\nexport default createMDX()({ pageExtensions: ['tsx', 'mdx'] })\n"
+  t.assert.deepStrictEqual(filesOf(join(tmp, 'next-mdx'), { ...nextraTree, 'next.config.mjs': nextMdx }), ['app/blog/page.mdx', 'app/page.tsx', 'mdx-components.tsx', 'src/mdx-components.js'])
+  t.assert.deepStrictEqual(filesOf(join(tmp, 'plain'), { ...nextraTree, 'next.config.mjs': "export default { pageExtensions: ['tsx'] }\n" }), ['app/page.tsx'])
 }))
 
 const PRODUCTION = { 'process.env.NODE_ENV': 'production' }
@@ -398,6 +432,35 @@ test('a pattern among stasis.config.json\'s entries stands for each Next app\'s 
   const r = await runCli(['bundle', '--output=apps.br'], tmp)
   t.assert.equal(r.status, 0, r.stderr)
   t.assert.deepStrictEqual([...readBundle(join(tmp, 'apps.br')).entries].toSorted(), ['apps/docs/next.config.mjs', 'apps/docs/pages/index.tsx', 'apps/web/app/page.tsx', 'apps/web/next.config.mjs'])
+}))
+
+// Its pages come by nextra's catch-all route, so the components they import are reached from its content alone.
+const docsApp = {
+  'package.json': json({ name: 'docs', version: '1.0.0', private: true }),
+  'tsconfig.json': json({ compilerOptions: { paths: { '@/*': ['./src/*'] } } }),
+  'next.config.mjs': "import nextra from 'nextra'\nexport default nextra({})({})\n",
+  'node_modules/nextra/package.json': json({ name: 'nextra', version: '4.6.1', type: 'module', exports: './index.js' }),
+  'node_modules/nextra/index.js': 'export default () => (config) => config\n',
+  'src/app/page.tsx': 'export default function Page() { return null }\n',
+  'src/mdx-components.tsx': "import { Callout } from '@/components/callout'\nexport const useMDXComponents = () => ({ Callout })\n",
+  'src/content/index.mdx': "---\ntitle: Home\n---\n\nimport { Hero } from '../components/hero'\n\n<Hero />\n",
+  'src/content/docs/intro.mdx': "import Diagram from '@/components/diagram'\n",
+  'src/content/docs/notes.md': '# Notes\n',
+  'src/components/hero.tsx': 'export const Hero = () => null\n',
+  'src/components/diagram.tsx': 'export default function Diagram() { return null }\n',
+  'src/components/callout.tsx': 'export const Callout = () => null\n',
+  'src/components/unused.tsx': 'export const Unused = () => null\n',
+}
+
+test('stasis bundle follows a nextra app\'s content, MDX imports and all', withTmp(async (t, tmp) => {
+  writeTree(tmp, docsApp)
+  await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true }), /^Error: buildJsBundle: src\/content\/docs\/notes\.md is a Markdown page, carried as a resource: add md to --resources$/u)
+  const bundle = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, resources: ['md'] })
+  t.assert.deepStrictEqual([...bundle.sources.keys()].filter((file) => !file.startsWith('node_modules/')).toSorted(), [
+    'next.config.mjs', 'src/app/page.tsx', 'src/components/callout.tsx', 'src/components/diagram.tsx', 'src/components/hero.tsx',
+    'src/content/docs/intro.mdx', 'src/content/docs/notes.md', 'src/content/index.mdx', 'src/mdx-components.tsx',
+  ])
+  t.assert.equal(bundle.formats.get('src/content/docs/notes.md'), 'resource')
 }))
 
 // A Turborepo-style pnpm workspace, the Next app in apps/web.
