@@ -1,10 +1,10 @@
 import { after, before, test } from 'node:test'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, posix } from 'node:path'
+import { delimiter, dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliDecompressSync } from 'node:zlib'
 
@@ -242,6 +242,32 @@ test('buildVfsBundle with cargo refuses, naming the file, what it cannot reprodu
   await t.assert.rejects(build({ cargoTarget: 'x86_64-unknown-linux-gnu' }), /^Error: buildVfsBundle: cargoTarget is not supported$/u)
   await t.assert.rejects(build({ cwd: '/crates/util', entries: ['src/lib.rs'] }), /^Error: buildVfsBundle: src\/lib\.rs is built from its Cargo workspace's root, \/, which holds its vendor\/: bundle from there, not \/crates\/util$/u)
 })
+
+test('a build from a lockfile never runs cargo or rustc, whoever asks for them', { skip: process.platform === 'win32' }, withTmp(async (t, bin) => {
+  // A cargo and a rustc, on PATH and as $RUSTC, that leave a mark when run.
+  const ran = join(bin, 'ran')
+  await Promise.all(['cargo', 'rustc'].map((name) => writeFile(join(bin, name), `#!/bin/sh\necho ${name} >> '${ran}'\nexit 1\n`, { mode: 0o755 })))
+  const env = { PATH: process.env.PATH, RUSTC: process.env.RUSTC }
+  Object.assign(process.env, { PATH: `${bin}${delimiter}${process.env.PATH}`, RUSTC: join(bin, 'rustc') })
+  t.after(() => {
+    for (const [key, value] of Object.entries(env)) if (value === undefined) delete process.env[key]; else process.env[key] = value
+  })
+  t.mock.method(console, 'warn', () => {})
+  const refused = /cargo(?:Target)? is not supported$|sets cargo(?:-target)?, which runs (?:cargo|rustc)|^Error: createCargoContext: .* never runs$/u
+  await Promise.all([{ cargo: true }, { cargoTarget: 'host' }, { cargoTarget: 'x86_64-unknown-linux-gnu' }].flatMap((asked) => {
+    const config = { 'stasis.config.json': json({ entries: Object.fromEntries(ENTRIES.map((entry) => [entry, asked.cargo ? { cargo: true } : { 'cargo-target': asked.cargoTarget }])) }) }
+    return [
+      t.assert.rejects(build(asked), refused, JSON.stringify(asked)),
+      t.assert.rejects(build({ vfs: projectVfs(config), entries: undefined }), refused, `stasis.config.json: ${JSON.stringify(asked)}`),
+      t.assert.rejects(buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient({ ...files, ...config }) }), refused, `github: ${JSON.stringify(asked)}`),
+      // The loader refuses them too, where nothing above did.
+      t.assert.rejects(buildRustBundle({ cwd: '/', entries: ENTRIES, env: {}, host: vfsHost(projectVfs()), fromLockfile: true, cargo: Boolean(asked.cargo), cargoTarget: asked.cargoTarget ?? null }), refused, `loader: ${JSON.stringify(asked)}`),
+    ]
+  }))
+  t.assert.equal((await build()).bundle.serialize(), oracles.plain)
+  t.assert.deepStrictEqual(await suggestedEntries({ vfs: projectVfs() }), ['crates/util/src/lib.rs', 'src/main.rs'])
+  t.assert.equal(existsSync(ran) ? readFileSync(ran, 'utf8') : '', '', 'what ran')
+}))
 
 test('buildVfsBundle with cargo takes the features it is given, as a build from disk does', async (t) => {
   t.mock.method(console, 'warn', () => {})

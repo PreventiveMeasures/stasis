@@ -404,6 +404,7 @@ const unitPlatform = (unit) => unit.slice(unit.indexOf('|') + 1)
 
 // `files` is what the project is read through; `host` the platform cfgs of the machine cargo builds on.
 export function createCargoContext(baseDir, { entries = [], features = [], noDefaultFeatures = false, allFeatures = false, cargo = false, target = null, host = null, files = diskHost, env = process.env, fromLockfile = false } = {}) {
+  if ((fromLockfile || files !== diskHost) && (cargo || typeof target === 'string')) throw new Error(`createCargoContext: ${cargo ? 'cargo' : 'a target'} runs ${cargo ? 'cargo' : 'rustc'}, which a build from a lockfile, or of files read through another host than the disk, never runs`)
   const targetInfo = target === null ? null : (typeof target === 'string' ? rustcTargetCfgs(target, baseDir) : target)
   const hostInfo = target === 'host' ? targetInfo : host
   const baseAbs = resolve(baseDir)
