@@ -17,8 +17,11 @@ const { mkdtempSync, opendirSync, readFileSync, renameSync, rmSync, statSync, wr
 
 const CJS_FORMATS = new Set(['commonjs', 'commonjs-typescript'])
 
-// Resolved to as files Node loads by their path past the load hook (a `.node` by process.dlopen), or code reads.
-const UNSERVED_EXTS = new Set(['.node', '.wasm'])
+const WASM = 'wasm'
+const WASM_EXT = '.wasm'
+// Resources resolved to with no format: a `.node`, which Node loads past the hooks (process.dlopen), and a `.wasm`, which
+// code reads by its path or the load hook serves as Node's WASM module.
+const UNSERVED_EXTS = new Set(['.node', WASM_EXT])
 
 function assertNodeFormat(format, url) {
   if (NODE_FORMATS.has(format)) return
@@ -291,6 +294,11 @@ function load(url, context, nextLoad) {
   if (state?.config.loadBundle) {
     if (!inScope(state, url)) return nextLoad(url, context)
     const { source, format } = state.getFile(url)
+    // Node's own WASM module, a resource of the bundle's: served as one, which a require() refuses as Node's does.
+    if (RESOURCE_FORMATS.has(format) && extname(url) === WASM_EXT) {
+      servedFromBundle.add(url)
+      return { source: Buffer.from(source), format: WASM, shortCircuit: true }
+    }
     // A transforming preload (`--import tsx`) asks for a '-typescript' file as its post-erasure family.
     if (context.format != null && context.format !== erasedTypeScriptFormat(format)) assert.equal(format, context.format)
     assertNodeFormat(format, url)
@@ -308,10 +316,15 @@ function load(url, context, nextLoad) {
   if (!state) initStateFromPackage(url)
 
   assert.equal(saved, false)
-  recording(() => state.addFile(url, { source, format, isEntry }))
+  addLoaded(url, source, format, isEntry)
 
   return result
 }
+
+// Node's own WASM module is carried as a resource, its bytes: a load serves it as one again. Its edge names no format.
+const edgeFormat = (format) => (format === WASM ? undefined : format)
+const addLoaded = (url, source, format, isEntry) =>
+  recording(() => state.addFile(url, format === WASM ? { source: Buffer.from(source), resource: true } : { source, format, isEntry }))
 
 // A preload-executed module's load hook can't re-fire: else a dangling edge ships.
 function promoteInfraUrl(url, resolvedAsEntry = false) {
@@ -321,8 +334,7 @@ function promoteInfraUrl(url, resolvedAsEntry = false) {
   if (!state) initStateFromPackage(url)
   const isEntry = resolvedAsEntry && entryUnseen
   if (isEntry) entryUnseen = false
-  const source = sourceOrDisk(loaded.source, url)
-  recording(() => state.addFile(url, { source, format: loaded.format ?? undefined, isEntry }))
+  addLoaded(url, sourceOrDisk(loaded.source, url), loaded.format ?? undefined, isEntry)
   for (const [specifier, edge] of edges) {
     recording(() => state.addImport(url, specifier, edge.url, edge.context))
     promoteInfraUrl(edge.url)
@@ -366,7 +378,7 @@ function resolve(specifier, context, nextResolve) {
     if (!res.url.startsWith('node:')) {
       upsert(infra, res.url, () => ({ edges: new Map() }))
       // Last-write-wins: only the final target can be the one a cached instance pins.
-      infraParent?.edges.set(specifier, { url: res.url, context: { conditions, format: res.format, importAttributes } })
+      infraParent?.edges.set(specifier, { url: res.url, context: { conditions, format: edgeFormat(res.format), importAttributes } })
     }
     return res
   }
@@ -396,8 +408,7 @@ function resolve(specifier, context, nextResolve) {
       format = state.getFormat(url)
     }
     assertImportAttributes(importAttributes, url)
-    // Friendlier error here; the load gate is the load-bearing one. Metro's code, native addons and WASM, loaded by
-    // their path, are never served.
+    // Friendlier error here; the load gate is the load-bearing one. Metro's code and native addons are never served.
     const unserved = GENERIC_FORMATS.has(format) || (RESOURCE_FORMATS.has(format) && UNSERVED_EXTS.has(extname(url)))
     if (format != null && !unserved) assertNodeFormat(format, url)
     assertInfraMatchesBundle(url)
@@ -413,7 +424,7 @@ function resolve(specifier, context, nextResolve) {
   if (parentURL) missIfExcluded(specifier, parentURL, url, conditions)
   if (loadMode) return res
   promoteInfraUrl(url, !parentURL)
-  if (parentURL) recording(() => state.addImport(parentURL, specifier, url, { conditions, format, importAttributes }))
+  if (parentURL) recording(() => state.addImport(parentURL, specifier, url, { conditions, format: edgeFormat(format), importAttributes }))
   return res
 }
 

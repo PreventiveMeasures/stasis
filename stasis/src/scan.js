@@ -72,9 +72,11 @@ export function withoutSuffix(spec) {
 // No path spells it.
 const HOLE = '\0'
 const NATIVE_EXT = '.node'
-// What a require() or require.resolve() names that Node's resolution carries whole, without `resources`: a native
-// addon, or WASM, loaded by its path (`@workflow/swc-plugin`'s main, the SWC plugin @swc/core reads).
-const NATIVE_EXTS = new Set([NATIVE_EXT, '.wasm'])
+const WASM_EXT = '.wasm'
+// What Node's resolution carries whole, without `resources`: a native addon a require() or require.resolve() names, and
+// WASM, which code loads by its path (`@workflow/swc-plugin`'s main, the SWC plugin @swc/core reads) or an import
+// loads as Node's WASM module.
+const NATIVE_EXTS = new Set([NATIVE_EXT, WASM_EXT])
 
 function spelledParts(node, parts = []) {
   if (node.type === 'ParenthesizedExpression') return spelledParts(node.expression, parts)
@@ -780,9 +782,10 @@ export class Scan {
       else if (resolved.empty) edges.push({ ...s, empty: true })
       else if (resolved.excluded !== undefined) addMiss(s, resolved.excluded)
       // A require() Node resolves to an addon loads it, a package's whose main is one (napi-rs's `@swc/core-linux-x64-gnu`)
-      // as its own path; ESM imports none. Not under a custom resolver, as addNatives.
+      // as its own path; ESM imports none, but WASM. Not under a custom resolver, as addNatives.
       else if (resolved.url !== undefined) {
-        const native = REQUIRE_KINDS.has(s.kind) && !this.customResolve && NATIVE_EXTS.has(extname(resolved.path))
+        const childExt = extname(resolved.path)
+        const native = !this.customResolve && (childExt === WASM_EXT || (REQUIRE_KINDS.has(s.kind) && childExt === NATIVE_EXT))
         const manifest = this.#directoryManifest(file, spec, resolved.path)
         addChild({ ...s, ...(native && { native }), ...(manifest !== null && { manifest }) }, conditions, resolved.url, resolved.path)
       }

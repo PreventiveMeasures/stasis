@@ -592,13 +592,16 @@ test('scan follows a native addon spelled in part only as Node resolves, in the 
   t.assert.deepStrictEqual(excluded.toRelative(tmp).unresolved, [{ parent: 'index.cjs', kind: 'require', spec: './native/lib_darwin.node', reason: 'excluded by excludeModules' }])
 }))
 
-test('scan carries the WASM a require() or require.resolve() names, as a native addon', withTmp((t, tmp) => {
+test('scan carries the WASM a require.resolve() names or an import loads, as a native addon', withTmp((t, tmp) => {
   // @workflow/next's loader require.resolve()s its SWC plugin, WASM that @swc/core loads by that path.
   writeTree(tmp, {
     'node_modules/@workflow/swc-plugin/package.json': JSON.stringify({ name: '@workflow/swc-plugin', version: '1.0.0', type: 'module', exports: { '.': './swc_plugin_workflow.wasm' } }),
     'node_modules/@workflow/swc-plugin/swc_plugin_workflow.wasm': '\0asm',
     'wasm/lib_linux.wasm': '\0asm',
     'index.cjs': "require.resolve('@workflow/swc-plugin')\nrequire(`./wasm/lib_${process.platform}.wasm`)\n",
+    // Node's own WASM modules, by each kind of import.
+    'a.wasm': '\0asm', 'b.wasm': '\0asm', 'c.wasm': '\0asm',
+    'index.mjs': "import './a.wasm'\nimport source b from './b.wasm'\nexport * from './c.wasm'\nawait import('./a.wasm')\n",
   })
   const result = scan([join(tmp, 'index.cjs')])
   t.assert.deepStrictEqual(result.unresolved, [])
@@ -606,6 +609,14 @@ test('scan carries the WASM a require() or require.resolve() names, as a native 
   t.assert.deepStrictEqual(nativesOf(t, result, tmp, 'index.cjs'), { files: names, edges: { '@workflow/swc-plugin': names[0], './wasm/lib_linux.wasm': names[1] } })
   t.assert.deepStrictEqual(result.toRelative(tmp).files.get('index.cjs').edges.map(({ kind, native }) => ({ kind, native })),
     [{ kind: 'require-resolve', native: true }, { kind: 'require', native: true }])
+
+  const modules = scan([join(tmp, 'index.mjs')])
+  t.assert.deepStrictEqual(nativesOf(t, modules, tmp, 'index.mjs'), { files: ['a.wasm', 'b.wasm', 'c.wasm'], edges: { './a.wasm': 'a.wasm', './b.wasm': 'b.wasm', './c.wasm': 'c.wasm' } })
+  t.assert.deepStrictEqual(modules.toRelative(tmp).files.get('index.mjs').edges.map(({ kind, native }) => ({ kind, native })),
+    ['import', 'import', 'export-from', 'dynamic-import'].map((kind) => ({ kind, native: true })))
+  // A bundler's target, by `resources` alone.
+  const resolve = (file, spec) => ({ url: pathToFileURL(join(dirname(file), spec)).toString() })
+  t.assert.deepStrictEqual([...scan([join(tmp, 'index.mjs')], { resolve }).toRelative(tmp).files.keys()], ['index.mjs'])
 }))
 
 test('scan carries the native addon a require() resolves to, spelled whole or as a package whose main is one', withTmp((t, tmp) => {
