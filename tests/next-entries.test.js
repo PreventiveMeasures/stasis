@@ -211,6 +211,51 @@ test('nextAppFiles reads pageExtensions by the build\'s defines, through a const
   t.assert.throws(() => of(join(tmp, 'twice'), `${IS_DEV}const a = { pageExtensions: isDev ? ['tsx'] : ['ts'] }\nexport default { ...a, pageExtensions: ['tsx'] }\n`, PRODUCTION), /sets pageExtensions to different lists/u)
 }))
 
+test('nextAppFiles refuses pageExtensions set only in a branch the build\'s defines don\'t decide', withTmp((t, tmp) => {
+  const tree = { 'app/page.tsx': '', 'app/layout.tsx': '', 'app/page.page.tsx': '' }
+  const of = (dir, source, define) => {
+    writeTree(dir, { ...tree, 'next.config.mjs': source })
+    return nextAppFiles('t', join(dir, 'next.config.mjs'), { define })
+  }
+  const SET = "['page.tsx']"
+  const UNSET = { 'process.env.MDX': '' }
+  const SETS = { 'process.env.MDX': '1' }
+  const DEFAULT = ['app/layout.tsx', 'app/page.tsx']
+  const refused = /^Error: t: .*next\.config\.mjs sets pageExtensions by a test the build's defines don't decide \(at offset \d+\): define what it tests, or name the app's entries instead$/u
+  const forms = {
+    if: `const config = {}\nif (process.env.MDX) config.pageExtensions = ${SET}\nexport default config\n`,
+    ternary: `export default process.env.MDX ? { pageExtensions: ${SET} } : {}\n`,
+    spread: `export default { ...(process.env.MDX && { pageExtensions: ${SET} }) }\n`,
+    else: `const config = {}\nif (!process.env.MDX) {} else { config.pageExtensions = ${SET} }\nexport default config\n`,
+    or: `export default { ...(!process.env.MDX || { pageExtensions: ${SET} }) }\n`,
+  }
+  for (const [what, source] of Object.entries(forms)) {
+    // Undecided, Next may take its default: no define, or none of what the test reads.
+    t.assert.throws(() => of(join(tmp, what, 'none'), source), refused, what)
+    t.assert.throws(() => of(join(tmp, what, 'other'), source, PRODUCTION), refused, what)
+    t.assert.deepStrictEqual(of(join(tmp, what, 'unset'), source, UNSET), DEFAULT, what)
+    t.assert.deepStrictEqual(of(join(tmp, what, 'sets'), source, SETS), ['app/page.page.tsx'], what)
+  }
+  // At the branch the defines don't decide: the `if`.
+  t.assert.throws(() => of(join(tmp, 'at'), forms.if), /\(at offset 18\)/u)
+  // A literal test is decided, with no define or const as with one.
+  for (const [what, define] of Object.entries({ bare: undefined, defined: PRODUCTION })) {
+    t.assert.deepStrictEqual(of(join(tmp, 'literal', what, 'true'), `export default true ? { pageExtensions: ${SET} } : {}\n`, define), ['app/page.page.tsx'], what)
+    t.assert.deepStrictEqual(of(join(tmp, 'literal', what, 'false'), `export default { ...(0 && { pageExtensions: ${SET} }) }\n`, define), DEFAULT, what)
+  }
+  const maybe = {
+    // Decided within a test that isn't, it may not run either; nor what `??`, which never folds, or a `switch` guards.
+    nested: `const config = {}\nif (process.env.NEXT) { if (process.env.MDX) config.pageExtensions = ${SET} }\nexport default config\n`,
+    nullish: `export default { ...(process.env.MDX ?? { pageExtensions: ${SET} }) }\n`,
+    switch: `const config = {}\nswitch (process.env.MDX) {\n  case '1':\n    config.pageExtensions = ${SET}\n}\nexport default config\n`,
+  }
+  for (const [what, source] of Object.entries(maybe)) t.assert.throws(() => of(join(tmp, what), source, SETS), refused, what)
+  // One that surely runs is the list, whatever may set it again; read as any is.
+  const surely = `const config = { pageExtensions: ${SET} }\nif (process.env.MDX) config.pageExtensions = `
+  t.assert.deepStrictEqual(of(join(tmp, 'surely'), `${surely}${SET}\nexport default config\n`), ['app/page.page.tsx'])
+  t.assert.throws(() => of(join(tmp, 'different'), `${surely}['tsx']\nexport default config\n`), /sets pageExtensions to different lists/u)
+}))
+
 test('nextAppFiles follows links as Next lists the app directory', withTmp((t, tmp) => {
   writeTree(tmp, { 'shared/routes/page.tsx': '', 'shared/layout.tsx': '' })
   const app = join(tmp, 'web')

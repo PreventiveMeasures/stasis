@@ -302,6 +302,20 @@ stasis bundle --typescript --resources=svg,woff2 apps/web/next.config.ts
 
   With `--define=process.env.NODE_ENV='"production"'`, as `next build` runs,
   that is `tsx`, `ts`; with no define deciding the test, it is refused.
+- A set of `pageExtensions` in a branch the defines don't decide (an `if`, a
+  `?:`, the right side of `&&`, `||` or `??`, a `switch`, a loop or a `catch`,
+  and any branch within one) is refused too, unless a set that surely runs
+  gives the same list: else Next may take its default.
+
+  ```js
+  const config = {}
+  if (process.env.MDX) config.pageExtensions = ['page.tsx', 'page.ts']
+  export default config
+  ```
+
+  With `--define=process.env.MDX='""'`, that is the default; with
+  `--define=process.env.MDX='"1"'`, `page.tsx`, `page.ts`; with neither, it is
+  refused.
 - A link is followed; one leading nowhere is skipped.
 - A file also named directly is one entry. A pattern
   (`apps/*/next.config.ts`, see [Entry patterns](#entry-patterns)) stands for
