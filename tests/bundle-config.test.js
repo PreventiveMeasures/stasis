@@ -478,6 +478,28 @@ test('stasis build of an entry looks its imports up as the bundle or lockfile re
   t.assert.match(unnamed.stderr, /name the entry's, as it was bundled, with --conditions=browser,production --mainFields=browser,module,jsnext:main,jsnext,main or --conditions=worker --mainFields=browser,module,main/u)
 }))
 
+test('a bundle records no entry\'s conditions in node_modules scope, which names no entry, and --add keeps the records in a lockfile it writes anew', withTmp(async (t, tmp) => {
+  writeTree(tmp, {
+    'package.json': { name: 'app', version: '1.0.0', type: 'module' },
+    'node_modules/pkg/package.json': { name: 'pkg', version: '1.0.0', exports: { browser: './index.browser.js', default: './index.js' } },
+    'node_modules/pkg/index.browser.js': "export const where = 'browser'\n",
+    'node_modules/pkg/index.js': "export const where = 'node'\n",
+    'app.js': "import { where } from 'pkg'\nconsole.log(where)\n",
+    'api.js': "import { where } from 'pkg'\nconsole.log(where)\n",
+  })
+  await bundleCommand({ cwd: tmp, entries: ['app.js'], scope: 'node_modules', conditions: ['browser'] })
+  t.assert.equal(readBundle(join(tmp, 'stasis.code.br')).entryOptions.size, 0)
+  rmSync(join(tmp, 'stasis.code.br'))
+
+  const lockOf = () => JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf8')).entryOptions
+  await bundleCommand({ cwd: tmp, entries: ['app.js'], ...vite, lockfile: 'stasis.lock.json' })
+  t.assert.deepStrictEqual(lockOf(), { 'app.js': vite })
+  // lock = replace writes the lockfile anew from the bundle there and the build.
+  await bundleCommand({ cwd: tmp, entries: ['api.js'], add: true, lockfile: 'stasis.lock.json', env: { ...process.env, EXODUS_STASIS_LOCK: 'replace' } })
+  t.assert.deepStrictEqual(lockOf(), { 'app.js': vite })
+  t.assert.deepStrictEqual(Object.fromEntries(readBundle(join(tmp, 'stasis.code.br')).entryOptions), { 'app.js': vite })
+}))
+
 test('bundleCommand keeps a bundler\'s resolution apart where a Node build resolves an edge under require() and import() apart, or misses it', withTmp(async (t, tmp) => {
   const logs = "import both from './legacy.cjs'\nimport { web } from './probe.js'\nconsole.log(...await both, web)\n"
   writeTree(tmp, {

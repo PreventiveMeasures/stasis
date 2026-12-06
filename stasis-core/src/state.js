@@ -1219,7 +1219,7 @@ export class State {
   }
 
   #entryOptionsOf(entries) {
-    return new Map([...this.entryOptions].filter(([entry]) => entries.has(entry)))
+    return new Map(this.config.full ? [...this.entryOptions].filter(([entry]) => entries.has(entry)) : [])
   }
 
   #bundle(half, contents, formats, { entries = this.entries, imports = this.imports } = {}) {

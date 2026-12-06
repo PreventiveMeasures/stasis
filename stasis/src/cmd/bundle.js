@@ -1596,8 +1596,8 @@ async function buildJs(options) {
 // `bundle`'s lockfile, built on the first call, so a file is hashed only once it is wanted. Its records are
 // taken now: one the bundle replaces after (a commit pinned onto a module) is not the lockfile's.
 function deferredLockfile(bundle) {
-  const { config, entries, imports, formats, executable } = bundle
-  const now = { config, entries, modules: new Map(bundle.modules), imports, formats, executable }
+  const { config, entries, entryOptions, imports, formats, executable } = bundle
+  const now = { config, entries, entryOptions, modules: new Map(bundle.modules), imports, formats, executable }
   let lockfile
   return () => (lockfile ??= Lockfile.fromBundle(now, (file, content) => bundledIntegrity(content, formats.get(file))))
 }
@@ -1759,7 +1759,8 @@ function unionOfBuilds(name, builds, builts) {
     return { bundle: rekeyedBundle(bundle, keysOf), lockfile: lockfile && (() => rekeyedLockfile(lockfile(), keysOf)) }
   })
   const union = placed.reduce((a, b) => ({ bundle: a.bundle.merge(b.bundle), lockfile: a.lockfile && b.lockfile && (() => a.lockfile().merge(b.lockfile())) }))
-  const entryOptions = builtEntryOptions(builds, builts)
+  // Only a full-scope artifact names its entries.
+  const entryOptions = union.bundle.config.scope === 'full' ? builtEntryOptions(builds, builts) : new Map()
   union.bundle.entryOptions = entryOptions
   return { bundle: union.bundle, lockfile: union.lockfile && (() => Object.assign(union.lockfile(), { entryOptions })) }
 }
