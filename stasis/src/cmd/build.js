@@ -17,7 +17,7 @@ import { METRO_RELEASE_DEFINE, PRODUCTION_DEFINE } from '../define.js'
 import { FLOW_EXTS, hasFlowPragma, stripFlow } from '../flow.js'
 import { assetRegistryResolver } from '../metro-resolver.js'
 import { parseFileWithKind } from '../parse.js'
-import { getParser, syntaxErrors } from '../scan.js'
+import { getParser, nodeConditions, syntaxErrors } from '../scan.js'
 import { writeFile } from './output.js'
 
 export function bundleFromLockfile(lockfile, { root }) {
@@ -123,6 +123,8 @@ function loadStateForBundle(root, bundle) {
   // Not state.modules or state.executable: the load path reads neither.
   return state
 }
+
+const asNode = (kind) => [...nodeConditions(kind.startsWith('require') ? 'require' : 'import', [])]
 
 const asBytes = (source) => (Buffer.isBuffer(source) ? source : Buffer.from(source))
 
@@ -317,7 +319,9 @@ export async function buildCommand({
     define,
     ...(asFile ? { outfile: outAbs } : { outdir: outAbs }),
     // Loaders go through the plugin: it serves every file, so esbuild's own `loader` option never sees them.
-    plugins: [new StasisEsbuild(state, { loaders: new Map(Object.entries(loader)), transform, resource, platform: metro })],
+    // Under --platform=node, as Node looks an edge up: where a bundler's resolution, `*`, differs, a merge keeps Node's.
+    // A --metro build is Metro's, whose edges are `*`'s, whatever esbuild's platform.
+    plugins: [new StasisEsbuild(state, { loaders: new Map(Object.entries(loader)), transform, resource, platform: metro, conditions: platform === 'node' && metro === undefined ? asNode : undefined })],
   }).catch(async (err) => {
     // Under logLevel:'silent' esbuild puts the real errors on err.errors.
     if (!Array.isArray(err?.errors) || err.errors.length === 0) throw err
