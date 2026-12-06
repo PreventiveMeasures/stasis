@@ -441,6 +441,43 @@ const assertEntry = (entry, what) => assert(isArtifactKey(entry), `${what}: inva
 
 export const parseEntries = (list, what) => parsePathList(list, `${what}: entries`, `${what}: entry`, (entry) => assertEntry(entry, what))
 
+// What an entry's build resolved its imports by, as `stasis bundle` took it: its `conditions` and a bundler's
+// `mainFields`. `stasis build` of the entry looks its imports up by them.
+const ENTRY_OPTION_KEYS = ['conditions', 'mainFields']
+const recordedOptionsOf = (options) => Object.fromEntries(ENTRY_OPTION_KEYS.filter((key) => options[key] !== undefined).map((key) => [key, [...options[key]]]))
+const sameEntryOptions = (a, b) => JSON.stringify(recordedOptionsOf(a)) === JSON.stringify(recordedOptionsOf(b))
+
+function assertEntryOptions(entry, options, entries, what) {
+  const named = `${what}: entryOptions ${JSON.stringify(entry)}`
+  assert(entries.has(entry), `${named} names no entry`)
+  assert(isPlainObject(options) && Object.keys(options).length > 0 && Object.keys(options).every((key) => ENTRY_OPTION_KEYS.includes(key)), `${named} must set conditions or mainFields, and nothing else`)
+  // As the flags name them, a list split at commas: a bundler's mainFields may be none.
+  for (const [key, list] of Object.entries(options)) {
+    assert(Array.isArray(list) && (key === 'mainFields' || list.length > 0) && list.every((name) => typeof name === 'string' && name !== '' && !name.includes(',')), `${named}: ${key} must be a list of names`)
+  }
+}
+
+function parseEntryOptions(json, entries, what) {
+  if (json === undefined) return new Map()
+  assert(isPlainObject(json), `${what}: entryOptions must be an object`)
+  return new Map(Object.entries(json).map(([entry, options]) => {
+    assertEntryOptions(entry, options, entries, what)
+    return [entry, recordedOptionsOf(options)]
+  }))
+}
+
+// An entry the two record apart, or one records and the other bundles with none, keeps none: its imports could be either's.
+function mergeEntryOptions(a, b) {
+  const merged = new Map()
+  for (const [one, other] of [[a, b], [b, a]]) {
+    for (const [entry, options] of one.entryOptions ?? []) {
+      const theirs = other.entryOptions?.get(entry)
+      if (theirs === undefined ? !other.entries.has(entry) : sameEntryOptions(options, theirs)) merged.set(entry, options)
+    }
+  }
+  return merged
+}
+
 function assertFormat(file, format) {
   assertArtifactPath(file, 'formats')
   assert(KNOWN_FORMATS.has(format), `unknown format '${format}' for ${file}`)
@@ -542,10 +579,12 @@ export function parseParts(json, kind, modules) {
   assert(isPlainObject(json.imports))
   const imports = objectToMaps(json.imports)
   assertImports(imports)
+  // Empty entries are valid (`stasis add` attests files without making them entry points).
+  const entries = scope === 'full' && json.entries !== undefined ? parseEntries(json.entries, what) : new Set()
   return {
     config: json.config,
-    // Empty entries are valid (`stasis add` attests files without making them entry points).
-    entries: scope === 'full' && json.entries !== undefined ? parseEntries(json.entries, what) : new Set(),
+    entries,
+    entryOptions: parseEntryOptions(json.entryOptions, entries, what),
     modules,
     formats,
     imports,
@@ -553,16 +592,19 @@ export function parseParts(json, kind, modules) {
   }
 }
 
-export function serializedParts({ config: { scope }, entries, modules, formats, imports, executable }, kind) {
+export function serializedParts({ config: { scope }, entries, entryOptions = new Map(), modules, formats, imports, executable }, kind) {
   const { what } = kind
   checkedFileKeys(modules, formats, kind)
   const full = scope === 'full'
   const grouped = groupModules(modules, kind)
   if (full) for (const entry of entries) assertEntry(entry, what)
+  for (const [entry, options] of entryOptions) assertEntryOptions(entry, options, full ? entries : new Set(), what)
   for (const [file, format] of formats ?? []) assertFormat(file, format)
   if (imports !== null) assertImports(imports)
   return {
     entries: full ? sortedByPath(entries) : undefined,
+    // Absent where none is recorded, as in an artifact predating it.
+    entryOptions: entryOptions.size === 0 ? undefined : Object.fromEntries(sortedByPath(entryOptions.keys()).map((entry) => [entry, recordedOptionsOf(entryOptions.get(entry))])),
     sources: full ? grouped.sources : undefined,
     modules: grouped.modules,
     formats: formats === null ? undefined : fileMapToObject(formats),
@@ -726,6 +768,7 @@ export function mergedParts(a, b, label, options) {
   return {
     config: { scope: a.config.scope },
     entries: new Set([...a.entries, ...b.entries]),
+    entryOptions: mergeEntryOptions(a, b),
     modules: mergeModuleMaps(a.modules, b.modules, label, options),
     formats: a.formats === null ? null : mergeFormatMaps(a.formats, b.formats, label),
     imports: a.imports === null ? null : mergeImportMaps(a.imports, b.imports, label),

@@ -25,7 +25,7 @@ The first argument (**required**) is the artifact to build from, the second
 | `--loader=.EXT:NAME` (repeatable) | esbuild [loader](https://esbuild.github.io/api/#loader) override for an extension, e.g. `--loader=.js:jsx`, `--loader=.png:dataurl`. See [JSX in `.js`/`.ts`](#jsx-in-jsts). |
 | `--metro=PLATFORM` | Build a `--metro` bundle for one platform, as Metro's release build does. See [Metro](#metro---metroplatform). |
 | `--assets-dest=DIR` | With `--metro`: copy the assets' files to `DIR` as `react-native bundle --assets-dest` does. |
-| `--conditions=a,b`, `--mainFields=a,b` | The entry's build's, as `stasis bundle` took them: an import builds resolve apart is looked up by its key (see [`imports`](file-formats.md#stasiscodebr)), a bundler's (`--mainFields`) whatever the platform, a Node build's (`--conditions` alone) under `--platform=node`. Where the artifact keeps an import apart for several bundler builds, a build naming none fails, naming each one's flags. Not with `--metro`, which looks up Metro's own. |
+| `--conditions=a,b`, `--mainFields=a,b` | The entry's build's, as `stasis bundle` took them: an import builds resolve apart is looked up by its key (see [`imports`](file-formats.md#stasiscodebr)), a bundler's (`--mainFields`) whatever the platform, a Node build's (`--conditions` alone) under `--platform=node`. Unset, the artifact's record of the entry's build ([`entryOptions`](file-formats.md#stasislockjson)) names them, else the [config](#entry-options-stasisconfigjson). Where the artifact keeps an import apart for several bundler builds and nothing names the entry's, a build fails, naming each one's flags. Not with `--metro`, which looks up Metro's own. |
 
 ## Entry options (`stasis.config.json`)
 
@@ -40,7 +40,7 @@ built, the entry's options below become flags:
 | `"flow": true` | `--flow`, unless `--babel` |
 | `"define": ["K=V", ...]` | `--define=K=V` for each |
 | `"metro": true` | `--metro=PLATFORM` for its one `platforms` entry, with all `--metro` implies. With several, `--metro` is required |
-| `"conditions"`, `"mainFields"` | `--conditions`, `--mainFields`, unless either is given |
+| `"conditions"`, `"mainFields"` | `--conditions`, `--mainFields`, unless either is given or the artifact records the entry's build's ([`entryOptions`](file-formats.md#stasislockjson)) |
 
 ```json
 { "extra": [], "entries": { "index.js": { "metro": true, "platforms": ["ios", "android"], "define": ["process.env.API=\"https://api.example.com\""] } } }

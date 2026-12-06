@@ -1601,8 +1601,8 @@ async function buildJs(options) {
 // `bundle`'s lockfile, built on the first call, so a file is hashed only once it is wanted. Its records are
 // taken now: one the bundle replaces after (a commit pinned onto a module) is not the lockfile's.
 function deferredLockfile(bundle) {
-  const { config, entries, imports, formats, executable } = bundle
-  const now = { config, entries, modules: new Map(bundle.modules), imports, formats, executable }
+  const { config, entries, entryOptions, imports, formats, executable } = bundle
+  const now = { config, entries, entryOptions, modules: new Map(bundle.modules), imports, formats, executable }
   let lockfile
   return () => (lockfile ??= Lockfile.fromBundle(now, (file, content) => bundledIntegrity(content, formats.get(file))))
 }
@@ -1763,7 +1763,32 @@ function unionOfBuilds(name, builds, builts) {
     const keysOf = (edge) => (apart.has(edge) ? parts[i].keys : undefined)
     return { bundle: rekeyedBundle(bundle, keysOf), lockfile: lockfile && (() => rekeyedLockfile(lockfile(), keysOf)) }
   })
-  return placed.reduce((a, b) => ({ bundle: a.bundle.merge(b.bundle), lockfile: a.lockfile && b.lockfile && (() => a.lockfile().merge(b.lockfile())) }))
+  const union = placed.reduce((a, b) => ({ bundle: a.bundle.merge(b.bundle), lockfile: a.lockfile && b.lockfile && (() => a.lockfile().merge(b.lockfile())) }))
+  // Only a full-scope artifact names its entries.
+  const entryOptions = union.bundle.config.scope === 'full' ? builtEntryOptions(builds, builts) : new Map()
+  union.bundle.entryOptions = entryOptions
+  return { bundle: union.bundle, lockfile: union.lockfile && (() => Object.assign(union.lockfile(), { entryOptions })) }
+}
+
+// What `stasis build` of a build's entries looks their imports up by: none for a plain Node build's, nor a --metro one's,
+// which --metro names.
+function lookupRecordOf({ conditions = [], mainFields, metro }) {
+  if (metro) return undefined
+  const named = cleanConditions(conditions)
+  const options = { ...named.length > 0 && { conditions: named }, ...mainFields !== undefined && { mainFields: [...mainFields] } }
+  return Object.keys(options).length === 0 ? undefined : options
+}
+
+// Each entry's, none for one built two ways: `stasis build` couldn't tell which build's imports it takes.
+function builtEntryOptions(builds, builts) {
+  const byEntry = new Map()
+  for (const [i, { bundle }] of builts.entries()) {
+    const options = lookupRecordOf(builds[i])
+    for (const entry of bundle.entries) {
+      byEntry.set(entry, !byEntry.has(entry) || JSON.stringify(byEntry.get(entry)) === JSON.stringify(options) ? options : null)
+    }
+  }
+  return new Map([...byEntry].filter(([, options]) => options))
 }
 
 // For --add: where the bundle and lockfile there (`held`) and `builts` resolve an edge apart, the keys their union's `*`

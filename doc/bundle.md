@@ -196,8 +196,9 @@ A boolean flag takes `true` or `false` (the default), any other a string as on
 the command line, and a list (`platforms`, `conditions`, `mainFields`,
 `resources`, `cargo-features`, `define`) also an array of strings. `output`,
 `lockfile`, `lockfile-only`, `brotli-quality`, `add` and `deptree` can only be
-flags. `stasis build` reads an entry's `jsx`, `flow`, `define` and
-`metro`/`platforms` from the config a bundle carries (see
+flags. `stasis build` reads an entry's `jsx`, `flow`, `define`,
+`metro`/`platforms`, and `conditions`/`mainFields` where the bundle records
+none for it, from the config a bundle carries (see
 [build](build.md#entry-options-stasisconfigjson)).
 
 - `stasis bundle` with no entries bundles every entry named there; an entry
@@ -225,9 +226,13 @@ flags. `stasis build` reads an entry's `jsx`, `flow`, `define` and
   where a bundler resolves it. So an app built with
   `--conditions=browser,production --mainFields=browser,module,main`, as
   Vite's client build resolves, shares a bundle with a worker built with other
-  conditions, and with the services they share code with. Two builds with the
-  same conditions (and, for bundlers, `mainFields`) resolving it apart are
-  refused: a bundle holds one resolution for each.
+  conditions, and with the services they share code with. The bundle and its
+  lockfile record the conditions and `mainFields` of each entry built with any
+  (see [`entryOptions`](file-formats.md#stasislockjson)), so
+  [`stasis build`](build.md) of it needs neither flags nor the config; one
+  built two ways records none, and its build names one's flags. Two builds
+  with the same conditions (and, for bundlers, `mainFields`) resolving it apart
+  are refused: a bundle holds one resolution for each.
   `--add` keeps an import apart so where the bundle there already does; where
   that bundle records it under `"*"`, nothing says which of its builds resolved
   it, and `--add` is refused: bundle the entries in one run.

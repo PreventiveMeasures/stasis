@@ -143,12 +143,13 @@ export class Bundle {
     this.#package = normalizeBlock(pkg, PACKAGE_FIELDS, 'bundle package')
   }
 
-  constructor({ config = { scope: 'full' }, entries, modules, formats, imports, executable, reason, repo, package: pkg, version = VERSION } = {}) {
+  constructor({ config = { scope: 'full' }, entries, entryOptions, modules, formats, imports, executable, reason, repo, package: pkg, version = VERSION } = {}) {
     assert([LEGACY_VERSION, VERSION].includes(version))
     assertScope(config.scope, 'bundle')
     this.version = version
     this.config = config
     this.entries = entries ?? new Set()
+    this.entryOptions = entryOptions ?? new Map()
     this.modules = modules ?? new Map()
     this.formats = formats ?? new Map()
     this.imports = imports ?? new Map()
@@ -202,6 +203,7 @@ export class Bundle {
     const bundle = new Bundle({
       config: lockfile.config,
       entries: lockfile.entries,
+      entryOptions: lockfile.entryOptions,
       modules,
       imports: lockfile.imports,
       formats,
@@ -282,7 +284,7 @@ export class Bundle {
     // A v0 `entries` and `executable` are ignored: with no per-file `formats` the latter could point `extract` at any
     // path to chmod +x.
     const parts = v1 ? parseParts(json, BUNDLE)
-      : parseParts({ ...json, entries: undefined, executable: undefined }, BUNDLE, legacyModules(json.sources))
+      : parseParts({ ...json, entries: undefined, entryOptions: undefined, executable: undefined }, BUNDLE, legacyModules(json.sources))
     if (!contents) for (const [dir, info] of parts.modules) parts.modules.set(dir, lockModule(dir, info))
     return new Bundle({
       ...parts,
@@ -318,10 +320,10 @@ export class Bundle {
   }
 
   #serialized() {
-    const { entries, sources, modules, formats, imports, executable } = serializedParts(this, BUNDLE)
+    const { entries, entryOptions, sources, modules, formats, imports, executable } = serializedParts(this, BUNDLE)
     // File contents are written last, after every other key: sources, then modules.
     return {
-      version: VERSION, config: this.config, repo: this.repo, package: this.package, entries, formats, imports, executable,
+      version: VERSION, config: this.config, repo: this.repo, package: this.package, entries, entryOptions, formats, imports, executable,
       reason: mergeReason(this.reason, undefined), sources, modules,
     }
   }

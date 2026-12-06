@@ -96,6 +96,8 @@ const liveStates = () => (globalThis[STATES_KEY] ??= new Set())
 export class State {
   hashes = new Map()
   entries = new Set()
+  // A loaded lockfile's or bundle's, written again for the entries it still names.
+  entryOptions = new Map()
   sources = new Map()
   resources = new Map()
   formats = new Map()
@@ -149,6 +151,7 @@ export class State {
       this.root = parentState.root
       this.hashes = parentState.hashes
       this.entries = parentState.entries
+      this.entryOptions = parentState.entryOptions
       this.modules = parentState.modules
       // The lockfile attestation must reach the sidecar, else a tampered bundle could redirect hash-valid bytes.
       const inherited = parentState.sidecarInheritance()
@@ -317,7 +320,10 @@ export class State {
       this.#absorbed.dirs.add(dir)
       for (const [name, hash] of Object.entries(info.files)) noupsert(this.hashes, moduleFileKey(dir, name), hash)
     }
-    if (includeSources) this.entries = lockfile.entries
+    if (includeSources) {
+      this.entries = lockfile.entries
+      for (const [entry, options] of lockfile.entryOptions) this.entryOptions.set(entry, options)
+    }
     // Into the live set, not a baseline, so re-reading a file this run can CLEAR a stale exec bit.
     for (const file of lockfile.executable) this.executable.add(file)
     this.#lock = { imports: lockfile.imports, formats: lockfile.formats }
@@ -398,6 +404,7 @@ export class State {
     } else {
       // In place: this.entries may be a sidecar's parent's.
       for (const e of bundle.entries) this.entries.add(e)
+      for (const [entry, options] of bundle.entryOptions) this.entryOptions.set(entry, options)
       for (const [dir, info] of bundle.modules) {
         const existing = this.modules.get(dir)
         if (existing !== undefined) {
@@ -1135,6 +1142,7 @@ export class State {
     return new Lockfile({
       config: this.config.values,
       entries: this.entries,
+      entryOptions: this.#entryOptionsOf(this.entries),
       modules: this.modules,
       // So a partial lock=add run extends without dropping edges.
       imports: unionImports([this.#lock?.imports ?? [], ...this.#contributors.map((state) => state.imports)], noupsert),
@@ -1210,6 +1218,10 @@ export class State {
     return absorbed && mergeRepo(absorbed, this.#detectedRepo())
   }
 
+  #entryOptionsOf(entries) {
+    return new Map(this.config.full ? [...this.entryOptions].filter(([entry]) => entries.has(entry)) : [])
+  }
+
   #bundle(half, contents, formats, { entries = this.entries, imports = this.imports } = {}) {
     const modules = new Map()
     for (const [dir, info] of this.modules) {
@@ -1223,6 +1235,7 @@ export class State {
     return new Bundle({
       config: this.config.values,
       entries,
+      entryOptions: this.#entryOptionsOf(entries),
       modules,
       formats,
       imports,
