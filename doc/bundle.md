@@ -560,12 +560,17 @@ resolve it: `./logo.svg?react` (svgr), `import('./logo.svg?svgr')`,
 `./logo.svg?url`, `./style.css?inline` and `./icons.svg#check` reach the file
 before the `?` or `#`, recorded under the specifier as written. A `.svg` or
 other asset is then held to [`--resources`](#resources-and-manifests) as an
-import of it is, behind an `import()` too: Prisma's edge client's
-`import('./query_compiler_fast_bg.wasm?module')` needs `wasm`.
+import of it is, behind an `import()` too. A `.wasm` is a WASM module, which
+needs none (see [native addons](#native-addons)): Prisma's edge client's
+`import('./query_compiler_fast_bg.wasm?module')`.
 
 - Not onto a JS, TS or JSON file (`./worker.js?worker`, `./dep.mjs?v=1`):
   Node loads each such URL as a module of its own, which the bundle's one file
   can't stand for, so it is a miss like any other.
+- Not onto a WASM module imported under another URL too (`./m.wasm?a` beside
+  `./m.wasm?b` or `./m.wasm`), for the same reason: the first URL the scan
+  meets is carried, each other is a miss. `import source`, which gives the
+  module uninstantiated, is none.
 - Not under `--metro`, as Metro never drops one.
 
 An import that doesn't resolve, or resolves outside the project root, fails
@@ -666,7 +671,11 @@ WebAssembly (a `.wasm` file) is carried as an addon is, here and below, and
 by an `import`, `export … from` or `import()` too, which Node loads as a WASM
 module: code also loads one by its path, as `@workflow/next`'s loader
 `require.resolve('@workflow/swc-plugin')`s the SWC plugin `@swc/core` loads,
-that package's `main`, `swc_plugin_workflow.wasm`. Under
+that package's `main`, `swc_plugin_workflow.wasm`. What a WASM module an
+import instantiates imports in turn (its import section's module names, such
+as wasm-bindgen's `./lib_bg.js`) is resolved and carried as an `import` of
+it, but V8's `wasm:` builtins; a `.wasm` that doesn't compile imports nothing,
+as Node fails to load it alike. Under
 `stasis run --bundle=load` a WASM module is served from the bundle's bytes (see
 [run](run.md#webassembly-modules)); a path is the bundle's resolution, its file
 read from disk, or from the bundle with

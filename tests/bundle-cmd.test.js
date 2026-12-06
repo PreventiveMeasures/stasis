@@ -5910,6 +5910,28 @@ cliTest('CLI: a WASM module an import loads is bundled, captured and served from
   }
 }))
 
+cliTest('CLI: a WASM module\'s own imports are bundled, and a load links them from the bundle', withTmp(async (t, tmp) => {
+  jsProject(tmp, { 'index.js': "import { run } from './m.wasm'\nconsole.log(run())\n", 'dep.js': 'export const answer = () => 42\n' })
+  // `run() -> answer()`, `answer` imported from `./dep.js`.
+  writeFileSync(join(tmp, 'm.wasm'), Buffer.from('0061736d010000000105016000017f021301082e2f6465702e6a7306616e737765720000030201000707010372756e00010a0601040010000b', 'hex'))
+  const bundled = await runCli(['bundle', '--output=scanned.br', 'index.js'], { cwd: tmp })
+  t.assert.equal(bundled.status, 0, `stderr: ${bundled.stderr}`)
+  t.assert.deepStrictEqual([...Bundle.parse(brotliDecompressSync(readFileSync(join(tmp, 'scanned.br'))).toString('utf8')).sources.keys()].toSorted(), ['dep.js', 'index.js', 'm.wasm'])
+  rmSync(join(tmp, 'm.wasm'))
+  rmSync(join(tmp, 'dep.js'))
+  const loaded = await runCli(['run', '--lock=ignore', '--bundle=load', '--bundle-file=scanned.br', 'index.js'], { cwd: tmp })
+  t.assert.equal(loaded.status, 0, `stderr: ${loaded.stderr}`)
+  t.assert.equal(loaded.stdout.trim(), '42')
+}))
+
+cliTest('CLI: bundle refuses a WASM module an import instantiates under two URLs, which Node keeps apart', withTmp(async (t, tmp) => {
+  jsProject(tmp, { 'index.js': "import { answer as a } from './m.wasm?a'\nimport { answer as b } from './m.wasm?b'\nconsole.log(a(), b())\n" })
+  writeFileSync(join(tmp, 'm.wasm'), Buffer.from('0061736d010000000105016000017f03020100070a0106616e7377657200000a06010400412a0b0003016e80', 'hex'))
+  const bundled = await runCli(['bundle', '--output=out.br', 'index.js'], { cwd: tmp })
+  t.assert.notEqual(bundled.status, 0)
+  t.assert.match(bundled.stderr, /unresolved import \.\/m\.wasm\?b from index\.js \(a WASM module an import instantiates under another URL too/)
+}))
+
 cliTest('CLI: bundle --resources rejects a code extension and non-JS bundles', async (t) => {
   const code = await runCli(['bundle', '--resources=js', 'index.js'])
   t.assert.notEqual(code.status, 0)

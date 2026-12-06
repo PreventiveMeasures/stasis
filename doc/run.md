@@ -108,7 +108,8 @@ check and Node opening it is not caught.
 
 A `.wasm` file an `import` loads, which Node runs as a WASM module, is recorded
 as a resource, its bytes, and `--bundle=load` serves it from the bundle as one,
-with nothing on disk. A `require()` of one fails, as it does without stasis.
+with nothing on disk, the modules it imports resolved from the bundle as a JS
+module's are. A `require()` of one fails, as it does without stasis.
 
 ## Preloads (`--import`)
 
