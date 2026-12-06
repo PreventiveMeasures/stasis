@@ -859,7 +859,9 @@ instance of the plugin the config lists counts, the first to map a path
 winning; one a preset brings in doesn't. Not with `github-bundle`.
 
 The Metro plugin (`withStasis()`) keys its edges the same way, each import as
-written. An import only Babel or Metro adds (a `@babel/runtime` helper,
+written, under `--metro`'s conditions and `mainFields` (see
+[`imports`](file-formats.md#stasiscodebr)), so no Node lookup takes Metro's
+resolution. An import only Babel or Metro adds (a `@babel/runtime` helper,
 `react/jsx-runtime`, `asyncRequire`, an asset's registry) gets no edge, but its
 file is carried. Nor does an import a Babel plugin consumes (the `.po` above),
 but the resource it names by path from the importer is carried under `metro`

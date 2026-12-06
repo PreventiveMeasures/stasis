@@ -719,7 +719,12 @@ bundle: node_modules/dep/.npmrc is a file no bundle may carry
   `default` (`module` and its `--conditions`; `react-native` for `--metro`)
   and its `mainFields` (`react-native, browser, main` for `--metro`). So does
   a `--metro` build's own where Node, for the project's configs, resolves an
-  import of a file both reach apart, or misses it. A lookup missing its exact
+  import of a file both reach apart, or misses it. The Metro plugin
+  (`withStasis()`) records every edge Metro resolves under `--metro`'s key,
+  never `"*"`, as its checks look them up: no Node lookup takes one, under
+  conditions the captured run never saw included. A `"*"` edge an older
+  capture wrote is kept by `lock = add` and `bundle = add`, as nothing says
+  which build's it is; `replace` drops it. A lookup missing its exact
   key takes the `"*"` one; one naming no conditions (a bundler plugin's) takes
   the bundler keys' target where they agree, and fails
   (`ERR_STASIS_AMBIGUOUS_RESOLUTION`) where they don't; one naming Node's

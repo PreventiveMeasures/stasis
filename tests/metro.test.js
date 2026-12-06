@@ -35,6 +35,8 @@ const helper = join(here, 'metro-run.helper.js')
 const fullFixture = join(here, 'fixtures', 'metro-full')
 const nmFixture = join(here, 'fixtures', 'metro-nm')
 const assetsFixture = join(here, 'fixtures', 'metro-assets')
+// What a capture records Metro's resolutions under: never `*`, which a Node lookup missing its own key falls back to.
+const METRO_KEY = 'react-native (mainFields: react-native, browser, main)'
 
 // Module-graph manifests consumed by the helper (project-relative paths + edges).
 const FULL_GRAPH = {
@@ -117,7 +119,7 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
     t.assert.ok(lock.sources['.'].files['src/hello.js'].startsWith('sha512-'))
     t.assert.deepStrictEqual(lock.modules, {})
     // The as-written specifier './hello.js' is recorded as the resolution edge.
-    t.assert.equal(lock.imports['*']['src/entry.js']['./hello.js'], 'src/hello.js')
+    t.assert.equal(lock.imports[METRO_KEY]['src/entry.js']['./hello.js'], 'src/hello.js')
   }))
 
   test('a JSON, .mjs or .cjs module is recorded in the format its name gives it, the rest of Metro\'s code generic', withTmp(async (t, tmp) => {
@@ -162,7 +164,7 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
     const r = await run('src/entry.js', { cwd: tmp, env: { ...env, EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_BUNDLE: 'add' }, graph })
     t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
     const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.deepStrictEqual(lock.imports['*']['src/entry.js'], { './hello.js': 'src/hello.js' })
+    t.assert.deepStrictEqual(lock.imports[METRO_KEY]['src/entry.js'], { './hello.js': 'src/hello.js' })
     t.assert.ok(lock.sources['.'].files['src/helper.js'].startsWith('sha512-'), 'the helper is carried')
 
     // Under load, Metro resolving it finds no edge in the bundle, and that is no miss.
@@ -202,7 +204,7 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
     const bundle = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
     t.assert.deepStrictEqual(Object.keys(bundle.sources['.'].files).toSorted(), ['shared/en.po', 'src/entry.js', 'src/hello.js', 'src/locales/de/messages.po'])
     t.assert.equal(bundle.formats['src/locales/de/messages.po'], 'resource')
-    t.assert.deepStrictEqual(bundle.imports['*']['src/entry.js'], { './hello.js': 'src/hello.js' })
+    t.assert.deepStrictEqual(bundle.imports[METRO_KEY]['src/entry.js'], { './hello.js': 'src/hello.js' })
 
     // One the resources don't carry is refused, as a module of the graph is.
     const refused = await run('src/entry.js', { cwd: tmp, env: withOpts({ lock: 'add', bundle: 'add', bundleFile: bundlePath, scope: 'full' }), graph })
@@ -285,7 +287,7 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
     const bundle = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
     t.assert.deepStrictEqual(Object.keys(bundle.sources['.'].files).filter((f) => f.startsWith('src/img/')).toSorted(), ['src/img/logo.png', 'src/img/logo@2x.png', 'src/img/logo@3x.png'])
     t.assert.equal(bundle.formats['src/img/logo@3x.png'], 'resource:base64')
-    t.assert.deepStrictEqual(bundle.imports['*']['src/entry.js'], { './hello.js': 'src/hello.js', './img/logo.png': 'src/img/logo.png' })
+    t.assert.deepStrictEqual(bundle.imports[METRO_KEY]['src/entry.js'], { './hello.js': 'src/hello.js', './img/logo.png': 'src/img/logo.png' })
 
     const load = (extra) => run('src/entry.js', { cwd: tmp, env: withOpts(opts('frozen', 'load'), extra), graph })
     const same = await load()
@@ -397,19 +399,26 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
     const r = await run('src/entry.js', { cwd: tmp, env, graph })
     t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
     const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.deepStrictEqual(lock.imports['*']['src/entry.js'], { '#local/hello': 'src/hello.js', './hello.js': 'src/hello.js' })
+    t.assert.deepStrictEqual(lock.imports[METRO_KEY]['src/entry.js'], { '#local/hello': 'src/hello.js', './hello.js': 'src/hello.js' })
 
     // And a frozen run over the same graph verifies against them.
     const frozen = await run('src/entry.js', { cwd: tmp, env: { ...env, EXODUS_STASIS_LOCK: 'frozen' }, graph })
     t.assert.equal(frozen.status, 0, `stderr: ${frozen.stderr}`)
   }))
 
-  test('lock=add is idempotent against the committed lockfile', withTmp(async (t, tmp) => {
+  test('lock=add is idempotent against the committed lockfile, once it records Metro\'s key', withTmp(async (t, tmp) => {
+    // The committed one, an older capture's, records Metro's edges under `*`: lock=add keeps them, as nothing says
+    // which build's they are, and adds Metro's key.
     cpSync(fullFixture, tmp, { recursive: true })
-    const before = readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8')
+    const committed = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
+    const env = { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full' }
 
-    const r = await run('src/entry.js', { cwd: tmp, env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full' } })
+    const r = await run('src/entry.js', { cwd: tmp, env })
     t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
+    const before = readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8')
+    t.assert.deepStrictEqual(JSON.parse(before), { ...committed, imports: { '*': committed.imports['*'], [METRO_KEY]: committed.imports['*'] } })
+    const again = await run('src/entry.js', { cwd: tmp, env })
+    t.assert.equal(again.status, 0, `stderr: ${again.stderr}`)
     t.assert.equal(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'), before)
   }))
 
@@ -613,7 +622,7 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
     rmSync(join(tmp, 'stasis.lock.json')) // the bundle alone is the trust root for the edited edge
     const captured = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
     const loadWith = (target) => {
-      captured.imports['*']['src/entry.js']['./hello.js'] = target
+      captured.imports[METRO_KEY]['src/entry.js']['./hello.js'] = target
       writeFileSync(bundlePath, brotliCompressSync(JSON.stringify(captured)))
       return run('src/entry.js', { cwd: tmp, env: { ...env, EXODUS_STASIS_LOCK: 'none', EXODUS_STASIS_BUNDLE: 'load' } })
     }
@@ -628,8 +637,8 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
   }))
 
   test('bundle=load takes a `stasis bundle --metro` build as its own capture', withTmp(async (t, tmp) => {
-    // Its edges are keyed '*' (per platform where they diverge), which Metro's checks, naming no
-    // conditions, take.
+    // Its edges are keyed '*' (per platform where they diverge), which Metro's checks fall back
+    // to where their own key records none.
     cpSync(fullFixture, tmp, { recursive: true })
     rmSync(join(tmp, 'stasis.lock.json'))
     const bundlePath = join(tmp, 'snapshot.br')
@@ -1169,7 +1178,7 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
     t.assert.equal(lock.formats['src/logo.png'], 'resource:base64', 'binary asset tagged "resource:base64"')
     // Resource imports are resolved like code ones and carry an edge, as `stasis bundle --metro` and
     // the esbuild plugin record them.
-    t.assert.deepStrictEqual(lock.imports, { '*': { 'src/entry.js': { './icon.svg': 'src/icon.svg', './logo.png': 'src/logo.png' } } })
+    t.assert.deepStrictEqual(lock.imports, { [METRO_KEY]: { 'src/entry.js': { './icon.svg': 'src/icon.svg', './logo.png': 'src/logo.png' } } })
 
     // Bundle: all three files live together; resources are tagged in formats.
     const decoded = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
@@ -1997,7 +2006,7 @@ process.exit(1)
     const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
     t.assert.deepStrictEqual(Object.keys(lock.sources['.'].files).toSorted(), ['src/entry.js', 'src/hello.js'])
     // Only the real, resolved code edge is attested.
-    t.assert.deepStrictEqual(lock.imports['*']['src/entry.js'], { './hello.js': 'src/hello.js' })
+    t.assert.deepStrictEqual(lock.imports[METRO_KEY]['src/entry.js'], { './hello.js': 'src/hello.js' })
   }))
 
   test('real-Metro contract smoke test (ReadOnlyGraph / customSerializer / transformer)', { skip: 'metro is not a dependency; see comment' }, () => {
