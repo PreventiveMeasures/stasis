@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { isUtf8 } from 'node:buffer'
 import { packageType, readJson } from '@exodus/stasis-core/bundle-util'
 import { excludedText } from '@exodus/stasis-core/policy'
-import { classifyExtension, classifyFormat, JS_EXTENSIONS, mdxFormat, nestedMap, relativeEscapes, stylesheetFormat, SPLIT_WASM, SUFFIXED_MODULE, upsert } from '@exodus/stasis-core/util'
+import { classifyExtension, classifyFormat, JS_EXTENSIONS, mdxFormat, nestedMap, relativeEscapes, stylesheetFormat, SPLIT_WASM, SUFFIXED_MODULE, upsert, WASM_EXT } from '@exodus/stasis-core/util'
 import { CSS_KINDS, createCssResolver, cssRequests, cssSpecifiers } from './css.js'
 import { resolveConditions } from './resolve-fields.js'
 import { inNodeModules, isFile, isPathRequest, locatePackage, outsideNodeModules, ownPackage, realpathOr, resolveTypescriptFallback, typescriptAliasTargets, typescriptSource } from './resolve-typescript.js'
@@ -78,7 +78,6 @@ const suffixOf = (spec) => {
 // No path spells it.
 const HOLE = '\0'
 const NATIVE_EXT = '.node'
-const WASM_EXT = '.wasm'
 // Carried whole without `resources`: an addon a require() names, and WASM, read by its path (`@workflow/swc-plugin`) or
 // imported as Node's WASM module.
 const NATIVE_EXTS = new Set([NATIVE_EXT, WASM_EXT])

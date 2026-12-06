@@ -48,18 +48,21 @@ export const JS_EXTENSIONS = new Set(['.js', '.cjs', '.mjs', '.ts', '.cts', '.mt
 export const CODE_EXTENSIONS = new Set([...NODE_EXT_FORMATS.keys(), ...GENERIC_EXT_FORMATS.keys()])
 // As Node spells them, by extname: `Foo.MJS` and a `.mjs` dotfile are none (require loads them as commonjs).
 export const nodeExtFormat = (path) => NODE_EXT_FORMATS.get(extname(path).slice(1))
+export const WASM_EXT = '.wasm'
 
 // --bundle=load serves the bundle's one file as one module.
 export const SUFFIXED_MODULE = 'a query or fragment on a JS or JSON module, which Node loads as a module of its own'
 export const SPLIT_WASM = 'a WASM module an import instantiates under another URL too, which Node loads as a module of its own'
 
 // A path's own `?` and `#` are escaped in its URL: one here starts a query or fragment.
-export const suffixAt = (url) => (typeof url === 'string' && url.startsWith('file:') ? url.search(/[?#]/u) : -1)
+export const splitSuffix = (url) => (url.startsWith('file:') ? /^([^?#]*)(.*)$/su.exec(url).slice(1) : [url, ''])
 
+// None where the file can stand for the URL; a WASM module's first instance is checked where the import is recorded.
 export function suffixedURLReason(url, format) {
-  if (suffixAt(url) === -1) return undefined
-  const ext = extname(new URL(url).pathname)
-  if (NODE_FORMATS.has(format) || JS_EXTENSIONS.has(ext) || ext === '.json') return SUFFIXED_MODULE
+  const [bare, suffix] = splitSuffix(url)
+  const ext = extname(bare)
+  if (suffix === '' || ext === WASM_EXT) return undefined
+  if (NODE_FORMATS.has(format) || CODE_EXTENSIONS.has(ext.slice(1))) return SUFFIXED_MODULE
   return 'a query or fragment, which Node keeps in the URL it resolves to'
 }
 

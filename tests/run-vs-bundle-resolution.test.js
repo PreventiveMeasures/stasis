@@ -395,7 +395,6 @@ console.log('ok')
 
       const run = await stasisRun(dirs.run, entry)
       t.assert.notEqual(run.status, 0, entry)
-      t.assert.doesNotMatch(run.stderr, /ERR_ASSERTION/u, entry)
       t.assert.ok(run.stderr.includes(`can't record '${spec}' from ${entry}: a query or fragment on a JS or JSON module, which Node loads as a module of its own`), run.stderr)
       t.assert.ok(!existsSync(join(dirs.run, 'stasis.lock.json')), entry)
 

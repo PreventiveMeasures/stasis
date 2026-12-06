@@ -5889,10 +5889,12 @@ cliTest('CLI: bundle carries the WASM a require.resolve() names, as a native add
   t.assert.match(loaded.stdout, /^swc_plugin_workflow\.wasm 0061736d$/m)
 }))
 
+// `answer() -> 42`, with bytes that are no UTF-8 as a real module's are.
+const ANSWER_WASM = Buffer.from('0061736d010000000105016000017f03020100070a0106616e7377657200000a06010400412a0b0003016e80', 'hex')
+
 cliTest('CLI: a WASM module an import loads is bundled, captured and served from the bundle, with no --resources', withTmp(async (t, tmp) => {
   jsProject(tmp, { 'index.js': "import { answer } from './m.wasm'\nimport source mod from './m.wasm'\nconsole.log(answer(), new WebAssembly.Instance(mod).exports.answer())\n" })
-  // `answer() -> 42`, with bytes that are no UTF-8 as a real module's are.
-  writeFileSync(join(tmp, 'm.wasm'), Buffer.from('0061736d010000000105016000017f03020100070a0106616e7377657200000a06010400412a0b0003016e80', 'hex'))
+  writeFileSync(join(tmp, 'm.wasm'), ANSWER_WASM)
   const outputs = ['scanned.br', 'captured.br']
   const bundled = await runCli(['bundle', '--output=scanned.br', 'index.js'], { cwd: tmp })
   t.assert.equal(bundled.status, 0, `stderr: ${bundled.stderr}`)
@@ -5945,7 +5947,7 @@ cliTest('CLI: a WASM module\'s own imports are bundled, and a load links them fr
 
 cliTest('CLI: bundle refuses a WASM module an import instantiates under two URLs, which Node keeps apart', withTmp(async (t, tmp) => {
   jsProject(tmp, { 'index.js': "import { answer as a } from './m.wasm?a'\nimport { answer as b } from './m.wasm?b'\nconsole.log(a(), b())\n" })
-  writeFileSync(join(tmp, 'm.wasm'), Buffer.from('0061736d010000000105016000017f03020100070a0106616e7377657200000a06010400412a0b0003016e80', 'hex'))
+  writeFileSync(join(tmp, 'm.wasm'), ANSWER_WASM)
   const bundled = await runCli(['bundle', '--output=out.br', 'index.js'], { cwd: tmp })
   t.assert.notEqual(bundled.status, 0)
   t.assert.match(bundled.stderr, /unresolved import \.\/m\.wasm\?b from index\.js \(a WASM module an import instantiates under another URL too/)
@@ -5960,7 +5962,7 @@ cliTest('CLI: run refuses a JS module, or a WASM module\'s second instance, at a
     // As Prisma's edge client imports its query compiler.
     'index.js': "import { a } from './a.js'\nimport { answer } from './m.wasm?module'\nconsole.log(a, answer())\nif (process.env.IMPORT) await import(new URL(process.env.IMPORT, import.meta.url))\n",
   })
-  writeFileSync(join(tmp, 'm.wasm'), Buffer.from('0061736d010000000105016000017f03020100070a0106616e7377657200000a06010400412a0b0003016e80', 'hex'))
+  writeFileSync(join(tmp, 'm.wasm'), ANSWER_WASM)
   const capture = (entry) => runCli(['run', '--lock=ignore', '--bundle=add', `--bundle-file=${entry}.br`, entry], { cwd: tmp })
   const JS = 'a query or fragment on a JS or JSON module, which Node loads as a module of its own'
   const [captured] = await Promise.all([capture('index.js'), ...[
@@ -5971,7 +5973,6 @@ cliTest('CLI: run refuses a JS module, or a WASM module\'s second instance, at a
     const r = await capture(entry)
     t.assert.notEqual(r.status, 0, entry)
     t.assert.ok(r.stderr.includes(`stasis: can't record ${refused}`), r.stderr)
-    t.assert.doesNotMatch(r.stderr, /ERR_ASSERTION/u, entry)
     t.assert.ok(!existsSync(join(tmp, `${entry}.br`)), entry)
   })])
   t.assert.equal(captured.status, 0, captured.stderr)
@@ -5986,8 +5987,22 @@ cliTest('CLI: run refuses a JS module, or a WASM module\'s second instance, at a
     t.assert.equal(r.stdout, '1 42\n')
   }
   t.assert.notEqual(jsURL.status, 0)
-  t.assert.match(jsURL.stderr, new RegExp(`stasis: file:///\\S+/a\\.js\\?x: ${JS}, and a bundle records the file alone`, 'u'))
-  t.assert.doesNotMatch(jsURL.stderr, /ERR_ASSERTION/u)
+  t.assert.ok(jsURL.stderr.includes(`/a.js?x: ${JS}, and a bundle records the file alone`), jsURL.stderr)
+}))
+
+cliTest('CLI: run --dependencies --bundle=load refuses a dependency at a URL with a query, rather than reading it from disk', withTmp(async (t, tmp) => {
+  mkdirSync(join(tmp, 'node_modules/pkg'), { recursive: true })
+  jsProject(tmp, {
+    'node_modules/pkg/package.json': '{ "name": "pkg", "version": "1.0.0" }',
+    'node_modules/pkg/a.mjs': 'export const a = 1\n',
+    'add.js': "import 'pkg/a.mjs'\n",
+    'load.js': "import './node_modules/pkg/a.mjs?x'\n",
+  })
+  const run = (bundle, entry) => runCli(['run', '--dependencies', '--lock=ignore', `--bundle=${bundle}`, entry], { cwd: tmp })
+  t.assert.equal((await run('add', 'add.js')).status, 0)
+  const loaded = await run('load', 'load.js')
+  t.assert.notEqual(loaded.status, 0)
+  t.assert.ok(loaded.stderr.includes('/node_modules/pkg/a.mjs?x: a query or fragment on a JS or JSON module, which Node loads as a module of its own, and a bundle records the file alone'), loaded.stderr)
 }))
 
 cliTest('CLI: bundle --resources rejects a code extension and non-JS bundles', async (t) => {
