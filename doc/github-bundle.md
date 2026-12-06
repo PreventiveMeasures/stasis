@@ -238,8 +238,8 @@ stasis github-bundle owner/name/programs/vault/src/lib.rs --package-manager=carg
 - A `vendor/` the repo holds, and any `node_modules`, are ignored.
 - The `.cargo/config.toml` (or `.cargo/config`) at or above the root is read
   for its `[patch]`, as cargo resolves with it. A `[source]` whose `directory`
-  is not `vendor/` is refused, as are `paths` and `include`, before anything is
-  fetched.
+  is not `vendor/`, there or in an entry's package, is refused, as are `paths`
+  and `include`, before anything is fetched.
 - A git dependency, or one from a registry other than crates.io, is refused, as
   is a Windows tree (cargo unpacks and names files otherwise there).
 - Nothing runs: no cargo, no rustc. A crate's features are those a replay of

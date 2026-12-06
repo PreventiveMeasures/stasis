@@ -2,13 +2,13 @@ import { after, before, test } from 'node:test'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFileSync, readdirSync } from 'node:fs'
-import { cp, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliDecompressSync } from 'node:zlib'
 
-import { bundleCommand } from '../stasis/src/cmd/bundle.js'
+import { buildRustBundle, bundleCommand } from '../stasis/src/cmd/bundle.js'
 import { Vfs, buildGitHubBundle, buildVfsBundle, setCacheDir, suggestedEntries } from '../stasis/src/vfs-bundle.js'
 import { loadTree, vfsHost } from '../stasis/src/vfs-bundle/tree.js'
 import { rustFixture } from './rust-fixtures.helper.js'
@@ -186,10 +186,21 @@ test('whatever the project holds as vendored is ignored: a tampered vendor/ does
 
 test("buildVfsBundle with cargo takes a .cargo/config.toml's vendor/ source, and refuses, before anything is fetched, any other directory source", async (t) => {
   t.mock.method(console, 'warn', () => {})
-  const config = (directory) => ({ '.cargo/config.toml': `[source.crates-io]\nreplace-with = "vendored-sources"\n\n[source.vendored-sources]\ndirectory = "${directory}"\n` })
+  const config = (directory, at = '') => ({ [`${at}.cargo/config.toml`]: `[source.crates-io]\nreplace-with = "vendored-sources"\n\n[source.vendored-sources]\ndirectory = "${directory}"\n` })
   t.assert.equal((await build({ vfs: projectVfs(config('vendor')) })).bundle.serialize(), oracles.plain, 'as `cargo vendor` says to write it')
-  await t.assert.rejects(build({ vfs: projectVfs(config('third_party')), cache: false }), (err) => err.message === '/.cargo/config.toml: [source.vendored-sources] directory names third_party, and the tree is laid out in /vendor, as `cargo vendor` writes it')
+  const refused = (file) => `${file}: [source.vendored-sources] directory names third_party, and the tree is laid out in /vendor, as \`cargo vendor\` writes it`
+  await t.assert.rejects(build({ vfs: projectVfs(config('third_party')), cache: false }), (err) => err.message === refused('/.cargo/config.toml'))
+  // A member's, which the loader reads for an entry in it.
+  const member = projectVfs({ ...config('third_party', 'crates/util/'), 'crates/util/third_party/scopeguard/src/lib.rs': '' })
+  await t.assert.rejects(build({ vfs: member, entries: ['crates/util/src/lib.rs', 'src/main.rs'], cache: false }), (err) => err.message === refused('/crates/util/.cargo/config.toml'))
 })
+
+test('buildRustBundle given a requiredVendor reads crates.io packages from it alone', withTmp(async (t, dir) => {
+  await cp(join(fixture, 'project'), dir, { recursive: true })
+  await mkdir(join(dir, '.cargo'))
+  await writeFile(join(dir, '.cargo', 'config.toml'), '[source.crates-io]\nreplace-with = "mine"\n\n[source.mine]\ndirectory = "third_party"\n')
+  await t.assert.rejects(buildRustBundle({ cwd: dir, entries: ENTRIES, env: {}, requiredVendor: 'vendor' }), /^Error: createCargoContext: the cargo config of \. names third_party for crates\.io's packages, not vendor$/u)
+}))
 
 test("a .crate that does not match Cargo.lock's checksum fails closed", async (t) => {
   await t.assert.rejects(build({ vfs: projectVfs({ 'Cargo.lock': lockedTo('0'.repeat(64)) }) }), /^Error: \/Cargo\.lock: packages\["cfg-if 1\.0\.5 \(registry\+https:\/\/github\.com\/rust-lang\/crates\.io-index\)"\]: getCrate: integrity mismatch for cfg-if@1\.0\.5/u)

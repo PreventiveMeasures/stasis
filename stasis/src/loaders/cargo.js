@@ -343,8 +343,9 @@ export const HOST_UNIT = unitKey('host', 'host')
 const unitFeatureCtx = (unit) => unit.slice(0, unit.indexOf('|'))
 const unitPlatform = (unit) => unit.slice(unit.indexOf('|') + 1)
 
-// `files` is what the project is read through; `host` the platform cfgs of the machine cargo builds on.
-export function createCargoContext(baseDir, { entries = [], features = [], noDefaultFeatures = false, allFeatures = false, cargo = false, target = null, host = null, files = diskHost, env = process.env } = {}) {
+// `files` is what the project is read through; `host` the platform cfgs of the machine cargo builds on;
+// `requiredVendor`, where set, the one directory crates.io's packages may be read from.
+export function createCargoContext(baseDir, { entries = [], features = [], noDefaultFeatures = false, allFeatures = false, cargo = false, target = null, host = null, files = diskHost, env = process.env, requiredVendor = null } = {}) {
   if (files !== diskHost && (cargo || typeof target === 'string')) throw new Error(`createCargoContext: ${cargo ? 'cargo' : 'a target'} runs ${cargo ? 'cargo' : 'rustc'} on the disk, not on files read through another host`)
   const targetInfo = target === null ? null : (typeof target === 'string' ? rustcTargetCfgs(target, baseDir) : target)
   const hostInfo = target === 'host' ? targetInfo : host
@@ -439,6 +440,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   }) ?? '.'
   const configs = runDir === '.' ? rootConfigs : cargoConfigs(baseDir, runDir, files)
   const vendorDir = vendorDirOf(baseDir, configs, files)
+  if (requiredVendor !== null && vendorDir !== requiredVendor) throw new Error(`createCargoContext: the cargo config of ${runDir} names ${vendorDir} for crates.io's packages, not ${requiredVendor}`)
   const isVendoredDir = (dir) => dir !== vendorDir && dir.startsWith(`${vendorDir}/`)
   const direntsOf = (dir) => {
     try {

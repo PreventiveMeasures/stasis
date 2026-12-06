@@ -31,16 +31,19 @@ function workspaceOf(host, pkg) {
   }) ?? null
 }
 
+export const packageOf = (host, dir) => ancestors(dir).find((at) => host.stat(join(at, 'Cargo.toml'))?.isFile()) ?? null
+
 // Where cargo keeps Cargo.lock for `cwd`: beside the root manifest of the nearest package's workspace, else its own.
 export function cargoRoot(host, cwd) {
-  const pkg = ancestors(cwd).find((dir) => host.stat(join(dir, 'Cargo.toml'))?.isFile()) ?? null
+  const pkg = packageOf(host, cwd)
   return pkg === null ? null : workspaceOf(host, pkg) ?? pkg
 }
 
-// A directory source other than vendor/ would read the project's own copies, which nothing holds to Cargo.lock.
-export function checkVendorSource(host, root) {
+// Of the configs cargo reads run from `from`, a directory source other than vendor/ would read the project's own
+// copies, which nothing holds to Cargo.lock.
+export function checkVendorSource(host, root, from = root) {
   const vendor = join(root, VENDOR)
-  for (const dir of ancestors(root)) {
+  for (const dir of ancestors(from)) {
     // Cargo reads .cargo/config where it is, in .cargo/config.toml's stead.
     const file = ['.cargo/config', '.cargo/config.toml'].map((name) => join(dir, name)).find((path) => host.stat(path)?.isFile())
     const text = file === undefined ? null : readText(host, file)
