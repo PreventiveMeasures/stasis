@@ -30,10 +30,10 @@ export async function loadNodeModules({ vfs, packageManager, cwd = '/', packageM
   return loadTree({ project, packageManager, cwd, packageManagerVersion, os, cpu, libc, cache, installDevDependencies })
 }
 
-export async function suggestedEntries({ vfs, cwd = '/', packageManager, conditions, mainFields, metro, platforms, jsx, typescript, os, ...repo } = {}) {
+export async function suggestedEntries({ vfs, cwd = '/', packageManager, conditions, mainFields, metro, platforms, jsx, typescript, cargoFeatures, cargoNoDefaultFeatures, cargoAllFeatures, os, ...repo } = {}) {
   const name = 'suggestedEntries'
   checkTree(name, { os })
-  const resolution = { conditions, mainFields, metro, platforms, jsx, typescript }
+  const resolution = { conditions, mainFields, metro, platforms, jsx, typescript, cargoFeatures, cargoNoDefaultFeatures, cargoAllFeatures }
   if (vfs === undefined && repo.github === undefined) throw new Error(`${name}: a vfs or a github repo is required`)
   if (vfs !== undefined && repo.github !== undefined) throw new Error(`${name}: takes a vfs or a github repo, not both`)
   if (vfs === undefined) return suggestedRepoEntries({ ...repo, packageManager }, { ...resolution, os })

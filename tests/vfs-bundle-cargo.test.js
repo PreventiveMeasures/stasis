@@ -190,6 +190,72 @@ test('suggestedEntries takes the targets `cargo metadata` lists: a [lib] whateve
   t.assert.deepStrictEqual(await suggested('edition = "2021"', '[[bin]]\nname = "cli"\npath = "cli.rs"\n'), ['cli.rs', 'src/bin/unused.rs', 'src/lib.rs', 'src/main.rs'])
 })
 
+test('suggestedEntries leaves out a binary whose required-features are off, as `cargo build --workspace` skips it', async (t) => {
+  const pkg = (features, bin = 'name = "tool"\nrequired-features = ["cli"]') => ({
+    'Cargo.toml': `[package]\nname = "a"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nitoa = "1"\n\n[features]\n${features}\n\n[[bin]]\n${bin}\n`,
+    'src/lib.rs': '',
+    'src/bin/tool.rs': '',
+    'crates/util/Cargo.toml': undefined,
+  })
+  const suggested = (features, options = {}, bin = undefined, extra = {}) => suggestedEntries({ vfs: projectVfs({ ...pkg(features, bin), ...extra }), ...options })
+  const all = ['src/bin/tool.rs', 'src/lib.rs', 'src/main.rs']
+  const off = ['src/lib.rs', 'src/main.rs']
+  t.assert.deepStrictEqual(await suggested('cli = []'), off)
+  t.assert.deepStrictEqual(await suggested('cli = []\ndefault = ["cli"]'), all)
+  t.assert.deepStrictEqual(await suggested('cli = []\ndefault = ["cli"]', { cargoNoDefaultFeatures: true }), off)
+  t.assert.deepStrictEqual(await suggested('cli = []', { cargoFeatures: ['cli'] }), all)
+  t.assert.deepStrictEqual(await suggested('cli = []', { cargoAllFeatures: true }), all)
+  t.assert.deepStrictEqual(await suggested('cli = []\ndefault = ["cli"]', {}, 'name = "tool"\nrequired-features = ["cli", "gui"]'), off)
+  t.assert.deepStrictEqual(await suggested('', {}, 'name = "tool"\nrequired-features = ["itoa/std"]'), all)
+  // In place of the binary found at its path.
+  t.assert.deepStrictEqual(await suggested('cli = []', {}, 'name = "cli"\npath = "src/main.rs"\nrequired-features = ["cli"]'), ['src/bin/tool.rs', 'src/lib.rs'])
+  // The project's own vendor/ is not read, nor warned of.
+  const stale = { 'vendor/itoa/Cargo.toml': '[package]\nname = "itoa"\nversion = "1.0.0"\n', 'vendor/itoa/.cargo-checksum.json': json({ files: { 'Cargo.toml': '0'.repeat(64) }, package: '0'.repeat(64) }) }
+  const config = (directory) => ({ '.cargo/config.toml': `[source.crates-io]\nreplace-with = "vendored"\n\n[source.vendored]\ndirectory = "${directory}"\n` })
+  const warn = t.mock.method(console, 'warn')
+  t.assert.deepStrictEqual(await suggested('cli = []', {}, undefined, { ...stale, ...config('vendor') }), off)
+  t.assert.equal(warn.mock.callCount(), 0)
+  await t.assert.rejects(suggested('cli = []', {}, undefined, config('third_party')), /^Error: \/\.cargo\/config\.toml: crates\.io's packages are read from third_party/u)
+  // The fixture's, built from its Cargo.lock.
+  warn.mock.mockImplementation(() => {})
+  const client = fakeClient({ ...files, 'Cargo.toml': `${files['Cargo.toml']}\n[features]\ncli = []\n\n[[bin]]\nname = "tool"\nrequired-features = ["cli"]\n`, 'src/bin/tool.rs': 'fn main() {}\n' })
+  const built = async (options) => [...(await buildGitHubBundle({ github: GITHUB, sha: SHA, client, ...options })).bundle.entries]
+  t.assert.deepStrictEqual(await built({}), ['crates/util/src/lib.rs', 'src/main.rs'])
+  t.assert.deepStrictEqual(await built({ cargoFeatures: ['cli'] }), ['crates/util/src/lib.rs', 'src/bin/tool.rs', 'src/main.rs'])
+})
+
+test('suggestedEntries takes the features members turn on for each other', async (t) => {
+  const suggested = (deps, options = {}, extra = {}) => suggestedEntries({
+    vfs: projectVfs({
+      'Cargo.toml': '[workspace]\nmembers = ["app", "util"]\nresolver = "2"\n',
+      'app/Cargo.toml': `[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n\n${deps}\n`,
+      'app/src/main.rs': '',
+      'util/Cargo.toml': '[package]\nname = "util"\nversion = "0.1.0"\nedition = "2021"\n\n[features]\ncli = []\n\n[[bin]]\nname = "tool"\nrequired-features = ["cli"]\n',
+      'util/src/lib.rs': '',
+      'util/src/bin/tool.rs': '',
+      ...extra,
+    }),
+    ...options,
+  })
+  const all = ['app/src/main.rs', 'util/src/bin/tool.rs', 'util/src/lib.rs']
+  const off = ['app/src/main.rs', 'util/src/lib.rs']
+  const util = 'util = { path = "../util" }'
+  t.assert.deepStrictEqual(await suggested(`[dependencies]\n${util}`), off)
+  t.assert.deepStrictEqual(await suggested('[dependencies]\nutil = { path = "../util", features = ["cli"] }'), all)
+  t.assert.deepStrictEqual(await suggested(`[dependencies]\n${util}\n\n[features]\ndefault = ["util/cli"]`), all)
+  t.assert.deepStrictEqual(await suggested('[dependencies]\nutil = { path = "../util", optional = true, features = ["cli"] }'), off)
+  t.assert.deepStrictEqual(await suggested('[dependencies]\nutil = { path = "../util", optional = true, features = ["cli"] }\n\n[features]\ndefault = ["util"]'), all)
+  t.assert.deepStrictEqual(await suggested(`[dependencies]\n${util}`, { cargoFeatures: ['util/cli'] }), all)
+  t.assert.deepStrictEqual(await suggested(`[dependencies]\n${util}\n\n[target.'cfg(windows)'.dependencies]\nutil = { path = "../util", features = ["cli"] }`), all)
+  // A crates.io package not laid out yet may turn on a [patch]ed one's, and through it its dependencies'.
+  const patched = (name) => ({ 'Cargo.toml': `[workspace]\nmembers = ["app", "util"]\nresolver = "2"\n\n[patch.crates-io]\n${name} = { path = "${name}" }\n` })
+  t.assert.deepStrictEqual(await suggested(`[dependencies]\n${util}`, {}, patched('util')), all)
+  const bridge = { 'bridge/Cargo.toml': '[package]\nname = "bridge"\nversion = "0.1.0"\n\n[dependencies]\nutil = { path = "../util" }\n\n[features]\nfull = ["util/cli"]\n', 'bridge/src/lib.rs': '' }
+  t.assert.deepStrictEqual(await suggested(`[dependencies]\n${util}`, {}, { ...patched('bridge'), ...bridge }), all)
+  // A package left with nothing keeps its binaries.
+  t.assert.deepStrictEqual(await suggested(`[dependencies]\n${util}`, {}, { 'util/src/lib.rs': undefined }), ['app/src/main.rs', 'util/src/bin/tool.rs'])
+})
+
 test("cargoRoot finds a package's workspace as cargo does: the one it names, else one above it that lists or doesn't exclude it", (t) => {
   const host = vfsHost(vfsOf({
     'Cargo.toml': '[workspace]\nmembers = ["crates/kept"]\nexclude = ["crates"]\n',

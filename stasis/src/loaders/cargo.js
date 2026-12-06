@@ -1054,6 +1054,13 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
       }
       return [...out.values()]
     },
+    // Path-[patch]ed in-tree packages and what they depend on: crates out of the tree may turn their features on.
+    patchReach() {
+      const patched = patchSources().flatMap(({ patch, at }) => Object.values(patch).flatMap(Object.values).filter((spec) => spec.source.type === 'path').map((spec) => at(spec.source.path)))
+      const dirs = new Set(patched.filter((dir) => dir !== null))
+      for (const dir of dirs) for (const r of readManifest(dir)?.deps.values().flatMap((d) => d.kinds.values()) ?? []) if (r.dir !== null) dirs.add(r.dir)
+      return dirs
+    },
     // In-tree or not: rustc refuses a `use` path whose lead a glob import also provides, as ambiguous (E0659).
     declaresCrate(name, fromFile) {
       return packageFor(fromFile)?.deps.has(normName(name)) === true
