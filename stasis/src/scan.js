@@ -71,8 +71,8 @@ export function withoutSuffix(spec) {
   return at === -1 ? null : spec.slice(0, at + 1)
 }
 
-// The query and fragment of the URL an import names, which Node keys a module by beside its path (`./m.wasm?a` and
-// `./m.wasm#b` are two); none for an `imports` entry (`#wasm`), nor an empty one.
+// What Node keys a module by beside its path (`./m.wasm?a`, `./m.wasm#b`); none for an `imports` entry (`#wasm`) or an
+// empty query or fragment.
 const suffixOf = (spec) => {
   const bare = withoutSuffix(spec)
   if (bare === null) return ''
@@ -84,9 +84,8 @@ const suffixOf = (spec) => {
 const HOLE = '\0'
 const NATIVE_EXT = '.node'
 const WASM_EXT = '.wasm'
-// What Node's resolution carries whole, without `resources`: a native addon a require() or require.resolve() names, and
-// WASM, which code loads by its path (`@workflow/swc-plugin`'s main, the SWC plugin @swc/core reads) or an import
-// loads as Node's WASM module.
+// Carried whole without `resources`: an addon a require() names, and WASM, read by its path (`@workflow/swc-plugin`) or
+// imported as Node's WASM module.
 const NATIVE_EXTS = new Set([NATIVE_EXT, WASM_EXT])
 
 function spelledParts(node, parts = []) {
@@ -111,7 +110,7 @@ function nativePattern(node) {
   const parts = spelledParts(node)
   if (!parts.includes(null) || parts.some((part) => part?.includes(HOLE))) return null
   const path = parts.map((part) => part ?? HOLE).join('')
-  return RELATIVE_REQUEST.test(path) && NATIVE_EXTS.values().some((ext) => path.endsWith(ext)) ? path : null
+  return RELATIVE_REQUEST.test(path) && NATIVE_EXTS.has(extname(path)) ? path : null
 }
 
 const NODE_GYP_BUILD = 'node-gyp-build'
@@ -144,7 +143,7 @@ const fileUrlSpec = (spec) => spec !== null && spec !== '' && !URL_SCHEME.test(s
 
 const NO_CHILD_KEYS = new Set(['type', 'loc', 'range', 'start', 'end'])
 
-// `import source` and `import.source()`, which give a WASM module compiled, never instantiated: nothing it imports loads.
+// `import source` and `import.source()` compile a WASM module without instantiating it: nothing it imports loads.
 const sourcePhase = (node) => (node.phase === 'source' ? { phase: 'source' } : {})
 
 // Where `fn` returns a list, that is walked in place of the node's children.
@@ -268,7 +267,7 @@ export class Scan {
 
   // What an edge names to carry whole, whatever `resources` says: a native addon, a URL's file.
   #leaves = new Set()
-  // By WASM file, the first URL an import instantiates it at, as Node keys a module (suffixOf).
+  // By WASM file, the first URL an import instantiates it at (suffixOf).
   #instances = new Map()
   // A custom resolver's conditions, by the format (or kind) they're taken by: one Set each, as no edge changes them.
   #bundlerConditions = new Map()
@@ -313,7 +312,7 @@ export class Scan {
     for (let head = 0; head < queue.length; head++) {
       const url = queue[head]
       if (this.files.has(url)) continue
-      // A WASM file's never: its scan is as this scan's imports instantiate it or not (#instances).
+      // Never a WASM file's memo: its scan depends on whether this scan instantiates it.
       this.#takeIn(url, this.memo === null || extname(url) === WASM_EXT ? this.#scanFile(url) : this.#scanKept(url), queue)
     }
     return this
@@ -332,9 +331,8 @@ export class Scan {
     for (const parent of new Set([url, ...loans.map((loan) => loan.parent)])) this.#repay(parent, queue)
   }
 
-  // The first URL an import instantiates a WASM file at makes it a module, scanned for what it imports: again where it
-  // was scanned as a leaf before, as a native edge's child is queued. An import of it at another URL is a miss
-  // (SPLIT_WASM), in copies: `scanned` may be the memo's own.
+  // The first URL an import instantiates a WASM file at makes it a module, rescanned for its imports (its edge queued
+  // it). An import at another URL is a miss, built in copies as `scanned` may be the memo's.
   #oneInstance(url, scanned) {
     const split = new Set()
     for (const e of scanned.file.edges) {
@@ -347,17 +345,15 @@ export class Scan {
       } else if (first !== at) split.add(e.spec)
     }
     if (split.size === 0) return scanned
-    // Each import of the specifier, `import source` too: the bundle maps it to one file under import conditions.
-    const missed = scanned.file.edges.filter((e) => (e.instance || e.phase === 'source') && split.has(e.spec))
-    const edges = scanned.file.edges.map((e) => {
-      if (!missed.includes(e)) return e
-      const { child: _, native: _native, instance: _instance, manifest: _manifest, ...s } = e
-      return { ...s, error: SPLIT_WASM }
-    })
+    // `import source` of the specifier too: the import map holds one file per specifier.
+    const missed = new Set(scanned.file.edges.filter((e) => (e.instance || e.phase === 'source') && split.has(e.spec)))
+    const asMiss = ({ kind, spec, phase }) => ({ kind, spec, ...(phase && { phase }), error: SPLIT_WASM })
+    const edges = scanned.file.edges.map((e) => (missed.has(e) ? asMiss(e) : e))
     const key = [...this.#nodeConditions('import')].join(', ')
     const imports = new Map(scanned.imports)
     imports.set(key, new Map(imports.get(key).entries().filter(([spec]) => !split.has(spec))))
-    const unresolved = [...scanned.unresolved, ...missed.map((e) => ({ parentURL: url, kind: e.kind, spec: e.spec, reason: SPLIT_WASM }))]
+    const misses = missed.values().map(({ kind, spec }) => ({ parentURL: url, kind, spec, reason: SPLIT_WASM }))
+    const unresolved = [...scanned.unresolved, ...misses]
     return { ...scanned, file: { ...scanned.file, edges }, imports, unresolved }
   }
 
@@ -670,9 +666,8 @@ export class Scan {
     }
   }
 
-  // What a WASM module imports, by module name, as Node's loader reads it (WebAssembly.Module.imports), each once: none
-  // `wasm:` names, V8's builtins, nor `wasm-js:`, which Node refuses to link. None where it doesn't compile, as Node's
-  // load then fails alike.
+  // The module names it imports, but V8's `wasm:` builtins and `wasm-js:`, which Node refuses to link. None where it
+  // doesn't compile: Node's load fails alike.
   #parseWasm(file) {
     let imports
     try {
@@ -692,7 +687,7 @@ export class Scan {
     const ext = extname(file)
     const stylesheet = stylesheetFormat(file)
     const mdx = mdxFormat(file) !== undefined
-    // Node's WASM module, which an import instantiates: carried whole, as a leaf is, with the edges of what it imports.
+    // Instantiated by an import: carried whole, with edges to what it imports.
     const wasm = ext === WASM_EXT && this.#instances.has(url)
     const scanned = { imports: new Map(), unresolved: [], parseErrors: [], queued: [], loans: [] }
     const { imports, unresolved, parseErrors, queued, loans } = scanned
@@ -846,13 +841,12 @@ export class Scan {
       if (resolved.builtin) edges.push({ ...s, builtin: true })
       else if (resolved.empty) edges.push({ ...s, empty: true })
       else if (resolved.excluded !== undefined) addMiss(s, resolved.excluded)
-      // A require() Node resolves to an addon loads it, a package's whose main is one (napi-rs's `@swc/core-linux-x64-gnu`)
-      // as its own path; ESM imports none, but WASM, which one instantiates but in the source phase. Not under a custom
-      // resolver, as addNatives.
+      // An addon a require() resolves to, also as a package's main (napi-rs's `@swc/core-linux-x64-gnu`), and any WASM,
+      // which an import instantiates but in the source phase. Not under a custom resolver, as addNatives.
       else if (resolved.url !== undefined) {
-        const childExt = extname(resolved.path)
-        const native = !this.customResolve && (childExt === WASM_EXT || (REQUIRE_KINDS.has(s.kind) && childExt === NATIVE_EXT))
-        const instance = native && childExt === WASM_EXT && !REQUIRE_KINDS.has(s.kind) && s.phase === undefined
+        const childExt = this.customResolve ? null : extname(resolved.path)
+        const native = childExt === WASM_EXT || (childExt === NATIVE_EXT && REQUIRE_KINDS.has(s.kind))
+        const instance = childExt === WASM_EXT && !REQUIRE_KINDS.has(s.kind) && s.phase === undefined
         const manifest = this.#directoryManifest(file, spec, resolved.path)
         addChild({ ...s, ...(native && { native }), ...(instance && { instance }), ...(manifest !== null && { manifest }) }, conditions, resolved.url, resolved.path)
       }

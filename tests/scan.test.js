@@ -612,7 +612,7 @@ test('scan carries the WASM a require.resolve() names or an import loads, as a n
 
   const modules = scan([join(tmp, 'index.mjs')])
   t.assert.deepStrictEqual(nativesOf(t, modules, tmp, 'index.mjs'), { files: ['a.wasm', 'b.wasm', 'c.wasm'], edges: { './a.wasm': 'a.wasm', './b.wasm': 'b.wasm', './c.wasm': 'c.wasm' } })
-  // Instantiated, but by `import source`.
+  // All but `import source` instantiate it.
   t.assert.deepStrictEqual(modules.toRelative(tmp).files.get('index.mjs').edges.map(({ kind, native, instance, phase }) => ({ kind, native, instance, phase })), [
     { kind: 'import', native: true, instance: true, phase: undefined },
     { kind: 'import', native: true, instance: undefined, phase: 'source' },
@@ -652,7 +652,7 @@ test('scan follows what a WASM module an import instantiates imports, as Node li
     t.assert.deepStrictEqual(result.files.get('m.wasm'), traced, entry)
     t.assert.deepStrictEqual([...result.imports.values()].flatMap((byParent) => [...byParent.get('m.wasm') ?? []]), [['./dep.js', 'dep.js']], entry)
   }
-  // Compiled alone, whatever another scan of the memo's took it for; carried as an addon is.
+  // Never instantiated: a leaf, whatever the memo's earlier scans made of it.
   const compiled = scan([join(tmp, 'source.mjs')], { host, memo }).toRelative(tmp)
   t.assert.deepStrictEqual([[...compiled.files.keys()], compiled.files.get('m.wasm')], [['source.mjs', 'm.wasm'], { format: null, edges: [], resource: true }])
 }))
@@ -660,7 +660,7 @@ test('scan follows what a WASM module an import instantiates imports, as Node li
 test('scan refuses a WASM module an import instantiates under a second URL, which Node keeps apart', withTmp((t, tmp) => {
   writeTree(tmp, {
     'm.wasm': wasmImporting(),
-    // An empty fragment is no other URL; `import source` of the second is refused with it, as the import maps one file.
+    // An empty fragment is the same URL; `import source` of a refused specifier is refused too.
     'index.mjs': "import './m.wasm?a'\nimport './m.wasm?a#'\nimport source s from './m.wasm?b'\nawait import('./m.wasm?b')\n",
     'other.mjs': "import './m.wasm#c'\nimport source s from './m.wasm'\n",
   })
