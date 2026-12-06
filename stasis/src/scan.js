@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { isUtf8 } from 'node:buffer'
 import { packageType, readJson } from '@exodus/stasis-core/bundle-util'
 import { excludedText } from '@exodus/stasis-core/policy'
-import { classifyExtension, classifyFormat, JS_EXTENSIONS, mdxFormat, nestedMap, relativeEscapes, stylesheetFormat, upsert } from '@exodus/stasis-core/util'
+import { classifyExtension, classifyFormat, JS_EXTENSIONS, mdxFormat, nestedMap, relativeEscapes, stylesheetFormat, SPLIT_WASM, SUFFIXED_MODULE, upsert } from '@exodus/stasis-core/util'
 import { CSS_KINDS, createCssResolver, cssRequests, cssSpecifiers } from './css.js'
 import { resolveConditions } from './resolve-fields.js'
 import { inNodeModules, isFile, isPathRequest, locatePackage, outsideNodeModules, ownPackage, realpathOr, resolveTypescriptFallback, typescriptAliasTargets, typescriptSource } from './resolve-typescript.js'
@@ -28,11 +28,6 @@ const isScanned = (path) => RESOLVABLE_EXTS.has(extname(path)) || stylesheetForm
 const JSX_EXTS = new Set(['.js', '.cjs', '.mjs'])
 
 const TS_EXTS = new Set(['.ts', '.cts', '.mts', '.tsx'])
-
-// Node instantiates `./dep.mjs?a` apart from `./dep.mjs`, which --bundle=load would serve as one instance.
-const SUFFIXED_MODULE = 'a query or fragment on a JS or JSON module, which Node loads as a module of its own'
-// Node instantiates `./m.wasm?a` apart from `./m.wasm?b` and `./m.wasm`; the bundle's one file stands for one of them.
-const SPLIT_WASM = 'a WASM module an import instantiates under another URL too, which Node loads as a module of its own'
 
 const EXCLUDED_REASON = 'excluded by excludeModules'
 // Those of the css-loader resolver resolving a stylesheet's edge.

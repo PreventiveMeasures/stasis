@@ -21,6 +21,8 @@ const WASM = 'wasm'
 const WASM_EXT = '.wasm'
 // Resolved with no format: Node dlopens a `.node` past the hooks, and the load hook serves a `.wasm` itself.
 const FORMATLESS_EXTS = new Set(['.node', WASM_EXT])
+// Past any query or fragment: a `file:` specifier is served as written.
+const urlExt = (url) => extname(new URL(url).pathname)
 
 function assertNodeFormat(format, url) {
   if (NODE_FORMATS.has(format)) return
@@ -294,7 +296,7 @@ function load(url, context, nextLoad) {
     if (!inScope(state, url)) return nextLoad(url, context)
     const { source, format } = state.getFile(url)
     // Served as Node's WASM module; a require() of it fails as it does without stasis.
-    if (RESOURCE_FORMATS.has(format) && extname(url) === WASM_EXT) {
+    if (RESOURCE_FORMATS.has(format) && urlExt(url) === WASM_EXT) {
       servedFromBundle.add(url)
       return { source: Buffer.from(source), format: WASM, shortCircuit: true }
     }
@@ -408,7 +410,7 @@ function resolve(specifier, context, nextResolve) {
     }
     assertImportAttributes(importAttributes, url)
     // Friendlier error here; the load gate is the load-bearing one. Metro's code is never served.
-    const formatless = GENERIC_FORMATS.has(format) || (RESOURCE_FORMATS.has(format) && FORMATLESS_EXTS.has(extname(url)))
+    const formatless = GENERIC_FORMATS.has(format) || (RESOURCE_FORMATS.has(format) && FORMATLESS_EXTS.has(urlExt(url)))
     if (format != null && !formatless) assertNodeFormat(format, url)
     assertInfraMatchesBundle(url)
     return { url, format: formatless ? undefined : format, importAttributes: undefined, shortCircuit: true }
@@ -422,6 +424,8 @@ function resolve(specifier, context, nextResolve) {
   if (parentURL) assert.ok(state)
   if (parentURL) missIfExcluded(specifier, parentURL, url, conditions)
   if (loadMode) return res
+  // addImport checks too, but only after promoteInfraUrl records a URL a preload loaded.
+  if (parentURL) recording(() => state.assertOneInstance(parentURL, specifier, url, { conditions, format }))
   promoteInfraUrl(url, !parentURL)
   if (parentURL) recording(() => state.addImport(parentURL, specifier, url, { conditions, format: edgeFormat(format), importAttributes }))
   return res
