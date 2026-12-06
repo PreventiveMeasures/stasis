@@ -288,7 +288,7 @@ test("buildVfsBundle refuses stasis.config.json's lockfiles a tree can't be laid
     t.assert.deepStrictEqual(cache.calls, [], 'nothing fetched')
   }
   // A lockfile no tree is laid out of (yet).
-  await refused(configured({ ...TWO, 'ios/Podfile.lock': 'PODS: []\n' }, { lockfiles: ['pnpm-lock.yaml', 'ios/Podfile.lock'] }), {}, /^Error: buildVfsBundle: stasis\.config\.json's lockfiles names ios\/Podfile\.lock, which is none of pnpm-lock\.yaml, yarn\.lock, package-lock\.json, soldeer\.lock$/u)
+  await refused(configured({ ...TWO, 'ios/Podfile.lock': 'PODS: []\n' }, { lockfiles: ['pnpm-lock.yaml', 'ios/Podfile.lock'] }), {}, /^Error: buildVfsBundle: stasis\.config\.json's lockfiles names ios\/Podfile\.lock, which is none of pnpm-lock\.yaml, yarn\.lock, package-lock\.json, soldeer\.lock, Cargo\.lock$/u)
   // One above the root, which the Vfs has not: none is taken for it.
   await refused(configured(TWO, { lockfiles: ['pnpm-lock.yaml', '../tools/package-lock.json'] }), {}, /^Error: stasis\.config\.json's lockfiles names \.\.\/tools\/package-lock\.json, which climbs out of \/'s root$/u)
   // One that is not there.
@@ -336,7 +336,7 @@ test("buildGitHubBundle lays out a tree of each lockfile stasis.config.json name
   t.assert.deepStrictEqual([...told.bundle.entries], ['app/b.js'])
   // ...and where it names none, the tree refuses as the listings would.
   const none = fakeClient({ 'package.json': manifest('p'), 'apps/p/stasis.config.json': json({}), 'apps/p/a.js': '' })
-  await t.assert.rejects(buildGitHubBundle({ github: GITHUB, sha: SHA, client: none, directory: 'apps/p', entries: ['a.js'] }), new RegExp(`^Error: buildGitHubBundle: ${GITHUB}@${SHA}: no packageManager given, and none of pnpm-lock\\.yaml, yarn\\.lock, package-lock\\.json, soldeer\\.lock installs /apps/p$`, 'u'))
+  await t.assert.rejects(buildGitHubBundle({ github: GITHUB, sha: SHA, client: none, directory: 'apps/p', entries: ['a.js'] }), new RegExp(`^Error: buildGitHubBundle: ${GITHUB}@${SHA}: no packageManager given, and none of pnpm-lock\\.yaml, yarn\\.lock, package-lock\\.json, soldeer\\.lock, Cargo\\.lock installs /apps/p$`, 'u'))
   t.assert.deepStrictEqual(none.calls.map(([method]) => method), ['getRepoHead', 'compareCommits', 'listRepoDir', 'listRepoDir', 'listRepoDir', 'getRepoTarball'])
 })
 
@@ -365,7 +365,7 @@ test('buildVfsBundle lays out, where no lockfile installs the directory, a tree 
   t.assert.ok(both.bundle.sources.has('tools/node_modules/tool/index.js'))
   t.assert.deepStrictEqual(await suggestedEntries({ vfs: vfsOf(files) }), ['tools/cli.js'])
   // An entry none installs is refused, as the directory is: the directory's own entry, or one below it.
-  const refusal = (dir) => new RegExp(`^Error: buildVfsBundle: no packageManager given, and none of pnpm-lock\\.yaml, yarn\\.lock, package-lock\\.json, soldeer\\.lock installs ${dir}$`, 'u')
+  const refusal = (dir) => new RegExp(`^Error: buildVfsBundle: no packageManager given, and none of pnpm-lock\\.yaml, yarn\\.lock, package-lock\\.json, soldeer\\.lock, Cargo\\.lock installs ${dir}$`, 'u')
   await t.assert.rejects(buildVfsBundle({ vfs: vfsOf({ ...TOOLS, 'lib/x.js': '' }), cache: store(), entries: ['tools/cli.js', 'lib/x.js'] }), refusal('/lib'))
   await t.assert.rejects(buildVfsBundle({ vfs: vfsOf({ ...TOOLS, 'x.js': '' }), cache: store(), entries: ['tools/cli.js', 'x.js'] }), refusal('/'))
   // A package manager given is the directory's, laid out from there.
@@ -411,7 +411,7 @@ test("buildVfsBundle and buildGitHubBundle lay out, where no lockfile installs t
   check(await buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient(files), cache: store(), entries: ['entry.js'] }))
   check(await buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient(configured(files, { entries: { 'entry.js': {} } })), cache: store() }))
   // A file there, no link, is refused from the listing, as the directory is.
-  await t.assert.rejects(buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient({ ...files, 'entry.js': '' }), cache: store(), entries: ['entry.js'] }), new RegExp(`^Error: buildGitHubBundle: ${GITHUB}@${SHA}: no packageManager given, and none of pnpm-lock\\.yaml, yarn\\.lock, package-lock\\.json, soldeer\\.lock installs /$`, 'u'))
+  await t.assert.rejects(buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient({ ...files, 'entry.js': '' }), cache: store(), entries: ['entry.js'] }), new RegExp(`^Error: buildGitHubBundle: ${GITHUB}@${SHA}: no packageManager given, and none of pnpm-lock\\.yaml, yarn\\.lock, package-lock\\.json, soldeer\\.lock, Cargo\\.lock installs /$`, 'u'))
 })
 
 test("stasis bundle --deptree lays out the lockfiles stasis.config.json names, of which detection can't tell one", withTmp(async (t, tmp) => {

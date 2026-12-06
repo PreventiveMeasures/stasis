@@ -18,7 +18,7 @@ For Solidity, PHP, Bash, Rust and TEAL, see [Other languages](#other-languages).
 | `--output` / `-o` | Where to write, see [Output](#output). `-` streams to stdout. |
 | `--add` | Merge the fresh build into the bundle already at `--output` instead of replacing it. Not with `--output=-`. |
 | `--format=(br\|tgz)` | Write a `stasis.code.br` (`br`) or a [`.stasis.tgz`](file-formats.md#stasistgz) (`tgz`). Default: the config's `format` (or `EXODUS_STASIS_FORMAT`), else `tgz` for an `--output` named `stasis.tgz` or `<name>.stasis.tgz`, else that of the config's `bundleFile` or the root's bundle, else `br` (see [Output](#output)). Refused if it disagrees with the config's `format`, `EXODUS_STASIS_FORMAT` or the `--output` name, or with `--brotli-quality` for a tgz. |
-| `--deptree` | Lay out the dependencies from the lockfile, with nothing installed, see [Dependencies from the lockfile](#dependencies-from-the-lockfile---deptree). JS and Solidity. |
+| `--deptree` | Lay out the dependencies from the lockfile, with nothing installed, see [Dependencies from the lockfile](#dependencies-from-the-lockfile---deptree). JS, Solidity and Rust. |
 | `--lockfile=path` | Also write a `stasis.lock.json` attesting every bundled file, see [Companion lockfile](#companion-lockfile---lockfile). |
 | `--lockfile-only` | Write only the lockfile, see [Companion lockfile](#companion-lockfile---lockfile). Not with `--output`, `--add`, `--format` or `--brotli-quality`. |
 | `--scope` | `full` (default) or `node_modules`, as for `stasis run`. `--mainFields`/`--vite`/`--metro` are always full scope and refuse any other, given here or by the cwd's [`stasis.config.json`](file-formats.md#stasisconfigjson) (which `--scope=full` overrides). |
@@ -137,19 +137,20 @@ stasis bundle --deptree --lockfile=stasis.lock.json src/index.js
 ```
 
 - The lockfile is whichever of `pnpm-lock.yaml`, `yarn.lock`,
-  `package-lock.json` and `soldeer.lock` installs the cwd; none, more than one,
+  `package-lock.json`, `soldeer.lock` and `Cargo.lock` installs the cwd; none, more than one,
   or the other language's (a `soldeer.lock` for JS entries) is refused. The
   config's [`lockfiles`](github-bundle.md#several-lockfiles-lockfiles) replace
   it; where none installs the cwd, those
   [installing the entries](github-bundle.md#the-entries-lockfiles) do.
 - Nothing may be installed where a tree installs (each of the lockfile's
-  projects' `node_modules`, or Soldeer's `dependencies`), not even a link.
+  projects' `node_modules`, Soldeer's `dependencies`, or Cargo's `vendor/`),
+  not even a link.
   Every refusal comes before anything is fetched.
 - Only the bundle and `--lockfile` are written in the project. Fetches are
   cached in the user cache directory, or `STASIS_CACHE_DIR` if set (see
   [audit](audit.md#repository-advisories)).
 - The tree is never [lazy](github-bundle.md#lazy---no-lazy): every package is
-  fetched first, every tarball and zip checked against the lockfile.
+  fetched first, every tarball, zip and crate checked against the lockfile.
   [Electron](github-bundle.md#electron)'s binary is laid out as by
   `github-bundle`, once the build reads it. An npm
   tarball in npm's cache or stasis's own is read from there. A Soldeer git
@@ -163,7 +164,11 @@ stasis bundle --deptree --lockfile=stasis.lock.json src/index.js
   entry can set `deptree`.
 - `--babel` and `--metro-resolver` are refused: they run the project's code from
   disk, where nothing is installed. `--babel-aliases` takes the same aliases
-  without running anything.
+  without running anything. `--cargo` and `--cargo-target` are refused too:
+  they run cargo and rustc, so a Rust build's features are the manifests'
+  replay, as [`github-bundle`](github-bundle.md#cargo) resolves them.
+- A Rust build is run from its Cargo workspace's root, where `vendor/` is laid
+  out: from a member below it, it is refused.
 
 ## Entry options (`stasis.config.json`)
 
@@ -1280,8 +1285,8 @@ given together (`stasis bundle src/index.js src/Token.sol`) or by
 [entries](#entry-options-stasisconfigjson), are built apart and merged, their
 paths relative to the same root (the JS project's, at the cwd); a directory
 entry is Solidity's. A single-language flag (`--conditions`, `--mapping`) is
-refused: set it per entry. `--lockfile` is refused; `--deptree` lays out both
-trees where [`lockfiles`](github-bundle.md#several-lockfiles-lockfiles) names
+refused: set it per entry. `--lockfile` is refused; `--deptree` lays out each
+tree where [`lockfiles`](github-bundle.md#several-lockfiles-lockfiles) names
 them.
 
 ```sh
@@ -1289,7 +1294,7 @@ stasis bundle [--deptree] [--mapping=path/to/remappings(.txt|.toml)] [--manifest
 stasis bundle [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.php ...
 stasis bundle [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.(sh|bash) ...
 stasis bundle [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.teal ...
-stasis bundle [--cargo] [--cargo-features=a,b,pkg/c] [--cargo-no-default-features] [--cargo-all-features] [--cargo-target=(triple|host)] [--cargo-manifests] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.rs ...
+stasis bundle [--deptree] [--cargo] [--cargo-features=a,b,pkg/c] [--cargo-no-default-features] [--cargo-all-features] [--cargo-target=(triple|host)] [--cargo-manifests] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.rs ...
 ```
 
 A Solidity directory entry stands for every `.sol` file under it

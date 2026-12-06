@@ -1,5 +1,5 @@
 import { isUtf8 } from 'node:buffer'
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { brotliCompressSync, constants as zlibConstants } from 'node:zlib'
@@ -121,12 +121,12 @@ function makeRustClassifier(cargo) {
 }
 
 // A FIFO would hang a read; `within` refuses a vendored crate's manifest linked to a project file.
-function readFileWithinBase(baseDir, realBase, rel, within) {
+function readFileWithinBase(baseDir, realBase, rel, within, host = diskHost) {
   try {
-    assertRealPathWithinBase(realBase, baseDir, rel)
-    if (!withinRealDir(baseDir, rel, within, { who: 'loader.cargo' })) return null
-    if (!statSync(join(baseDir, rel)).isFile()) return null
-    return readFileSync(join(baseDir, rel))
+    assertRealPathWithinBase(realBase, baseDir, rel, host)
+    if (!withinRealDir(baseDir, rel, within, { who: 'loader.cargo', host })) return null
+    if (!isFile(join(baseDir, rel), host)) return null
+    return host.readFile(join(baseDir, rel))
   } catch (err) {
     if (err.code === 'ENOENT' || err.code === 'EISDIR') return null
     throw err
@@ -294,23 +294,23 @@ export async function buildTealBundle({ cwd = process.cwd(), entries } = {}) {
   return codeBundle({ baseDir, entries: normalized, sources, workspaceName: 'teal-bundle', format: 'teal' })
 }
 
-export async function buildRustBundle({ cwd = process.cwd(), entries, cargo = false, cargoFeatures = [], cargoNoDefaultFeatures = false, cargoAllFeatures = false, cargoTarget = null, cargoManifests = false } = {}) {
+export async function buildRustBundle({ cwd = process.cwd(), entries, cargo = false, cargoFeatures = [], cargoNoDefaultFeatures = false, cargoAllFeatures = false, cargoTarget = null, cargoManifests = false, env = process.env, host = diskHost } = {}) {
   assertEntries('buildRustBundle', entries, 'rust')
   const baseDir = resolve(cwd)
   const normalized = normalizeEntries(entries, cwd)
   // One Cargo context for the walk, the edges and the bucketing, so their crate and feature decisions agree.
   const cargoCtx = createCargoContext(baseDir, {
-    entries: normalized, cargo, features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, target: cargoTarget,
+    entries: normalized, cargo, features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, target: cargoTarget, files: host, env,
   })
-  const { sources, formats, tree } = await collectRustBundle(baseDir, normalized, { cargo: cargoCtx, buildScripts: cargoManifests })
+  const { sources, formats, tree } = await collectRustBundle(baseDir, normalized, { cargo: cargoCtx, buildScripts: cargoManifests, host })
   if (cargoManifests) {
     // Carried as written, credentials too.
     const files = new Set()
     for (const path of sources.keys()) for (const f of cargoCtx.buildFilesFor(path)) files.add(f.path)
-    const realBase = realpathSync(baseDir)
+    const realBase = host.realpath(baseDir)
     for (const rel of files) {
       if (sources.has(rel)) continue
-      const buf = readFileWithinBase(baseDir, realBase, rel, boundaryOf(rel, cargoCtx))
+      const buf = readFileWithinBase(baseDir, realBase, rel, boundaryOf(rel, cargoCtx), host)
       if (buf === null) continue
       cargoCtx.checkVendoredFile(rel, buf)
       if (!isUtf8(buf)) throw new Error(`Rust manifest is not valid UTF-8: ${rel}`)
@@ -344,9 +344,9 @@ export async function buildRustBundle({ cwd = process.cwd(), entries, cargo = fa
   if (names.length > 0) {
     const shown = names.slice(0, 10).join(', ') + (names.length > 10 ? `, ... and ${names.length - 10} more` : '')
     console.warn(`[stasis] ${names.length} crate${names.length === 1 ? '' : 's'} referenced but not in the bundle: ${shown}`)
-    if (!existsSync(join(baseDir, cargoCtx.vendorDir))) console.warn('[stasis] Registry dependencies are bundled only when vendored in-tree: run `cargo vendor` first.')
+    if (host.stat(join(baseDir, cargoCtx.vendorDir)) === null) console.warn('[stasis] Registry dependencies are bundled only when vendored in-tree: run `cargo vendor` first.')
   }
-  return codeBundle({ baseDir, entries: normalized, sources, resolutions, workspaceName: 'rust-bundle', format: 'rust', formats, classifyDep: makeRustClassifier(cargoCtx) })
+  return codeBundle({ baseDir, entries: normalized, sources, resolutions, workspaceName: 'rust-bundle', format: 'rust', formats, classifyDep: makeRustClassifier(cargoCtx), host })
 }
 
 // No PHP executed: the require/include graph strictly, Composer's autoload best-effort.
@@ -1872,12 +1872,20 @@ async function solidityFrom(build, from, { cwd, ...args }) {
   return bundleUnder(bundle, posix.relative(cwd, from))
 }
 
+async function rustFrom(build, from, { cwd, ...args }) {
+  if (from === cwd) return buildRustBundle({ ...build, ...args, cwd })
+  const bundle = await buildRustBundle({ ...build, ...args, cwd: from, entries: build.entries.map((path) => posix.relative(from, posix.resolve(cwd, path))) })
+  return bundleUnder(bundle, posix.relative(cwd, from))
+}
+
 // Before anything is fetched (`host` an empty tree's, with `fetched: false`).
 export function checkVfsOptions(name, options) {
   const kind = classifyEntries(name, options)
   if (options.metroResolver) throw new Error(`${name}: metroResolver is not supported`)
-  // The project's Babel config is code, run from the disk.
+  // The project's Babel config is code, run from the disk; so are cargo and rustc.
   if (options.babel) throw new Error(`${name}: babel is not supported`)
+  if (options.cargo) throw new Error(`${name}: cargo is not supported`)
+  if (options.cargoTarget !== undefined && options.cargoTarget !== null) throw new Error(`${name}: cargoTarget is not supported`)
   const { generate } = options
   if (generate !== undefined && (!Array.isArray(generate) || generate.some((step) => step !== 'prisma'))) throw new TypeError(`${name}: generate must be an array of 'prisma'`)
   if (generate?.length > 0 && kind !== 'js') throw new Error(`${name}: --generate is only valid for JS bundles`)
@@ -1942,7 +1950,7 @@ export async function prismaClientsOf({ vfs, cwd = '/', packageManager, client, 
 }
 
 async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/', packageManagerVersion, os, cpu, libc, repo, innermostRoot = false, generate, client, cache, lazy, ...options } = {}, { env = {}, plan, outputsAt = () => [], refuseInstalled = false, why } = {}) {
-  const { checkKind, checkLazy, checkTree, layOutTrees, packageManagerOf, pinFromTree, treeHost, unpackedOf, vfsHost } = await import('../vfs-bundle/tree.js')
+  const { checkKind, checkLazy, checkTree, layOutTrees, lockfileRoot, packageManagerOf, pinFromTree, treeHost, unpackedOf, vfsHost } = await import('../vfs-bundle/tree.js')
   const { checkGlob } = await import('../vfs-bundle/glob.js')
   checkTree(name, { os, cpu, libc, cache })
   if (lazy !== undefined && typeof lazy !== 'boolean') throw new TypeError(`${name}: lazy must be a boolean`)
@@ -1991,6 +1999,27 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
     for (const [from, entries] of Map.groupBy(expandSolidityEntries(cwd, normalizeEntries(build.entries, cwd), args.host), projectOf)) {
       // eslint-disable-next-line no-await-in-loop -- one project at a time, in the order its warnings read
       out.push({ bundle: await solidityFrom({ ...build, entries }, from, args), root: cwd })
+    }
+    return out
+  }
+  // Each .rs file is built from the root of the innermost Cargo workspace the trees lay out holding it, beside its
+  // vendor/, which a build from below that root wouldn't reach: refused before anything is fetched.
+  const rustRoots = specs.filter((_, i) => pms[i].kind === 'rust').map((spec) => lockfileRoot(project, spec.packageManager, spec.cwd, os))
+  const workspaceOf = (entry) => {
+    const abs = posix.resolve(cwd, entry)
+    const holding = rustRoots.filter((dir) => isPathWithin(dir, abs))
+    if (holding.length === 0) throw new Error(`${name}: ${entry} is in no Cargo workspace the trees lay out`)
+    const root = holding.reduce((inner, dir) => (isPathWithin(inner, dir) ? dir : inner))
+    if (root !== cwd && !isPathWithin(cwd, root)) throw new Error(`${name}: ${entry} is built from its Cargo workspace's root, ${root}, which holds its vendor/: bundle from there, not ${cwd}`)
+    return root
+  }
+  // A tree with no Cargo.lock to lay out is its own to refuse, naming where the lockfile was looked for.
+  if (!rustRoots.includes(null)) for (const [i, build] of builds.entries()) if (kinds[i] === 'rust') for (const entry of build.entries) workspaceOf(entry)
+  const rustBuilt = async (build, args) => {
+    const out = []
+    for (const [from, entries] of Map.groupBy(build.entries, workspaceOf)) {
+      // eslint-disable-next-line no-await-in-loop -- one workspace at a time, in the order its warnings read
+      out.push({ bundle: await rustFrom({ ...build, entries }, from, args), root: cwd })
     }
     return out
   }
@@ -2046,7 +2075,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
       let built
       try {
         // eslint-disable-next-line no-await-in-loop -- one build at a time, in the order its warnings read
-        built = kinds[i] === 'sol' ? await solidityBuilt(build, args) : [await jsBuilt(build, memos?.[i])]
+        built = kinds[i] === 'sol' ? await solidityBuilt(build, args) : kinds[i] === 'rust' ? await rustBuilt(build, args) : [await jsBuilt(build, memos?.[i])]
       } catch (error) {
         if (reads === undefined || reads.asked.size === 0) throw error
         voided ??= { error }

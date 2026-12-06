@@ -25,9 +25,9 @@ function packagesLabel(modules) {
   return `${packages} package${packages === 1 ? '' : 's'}`
 }
 
-export function unpackedSummary({ unpacked, installed, dependencies, files, bytes, tarballs }) {
+export function unpackedSummary({ unpacked, installed, dependencies, vendored, files, bytes, tarballs }) {
   const fetched = typeof tarballs === 'number' ? `, ${tarballs} tarball${tarballs === 1 ? '' : 's'} fetched` : ''
-  return `[stasis] Unpacked ${unpacked} of ${installed ?? dependencies} packages: ${files} files, ${(bytes / 2 ** 20).toFixed(1)} MiB${fetched}`
+  return `[stasis] Unpacked ${unpacked} of ${installed ?? dependencies ?? vendored} packages: ${files} files, ${(bytes / 2 ** 20).toFixed(1)} MiB${fetched}`
 }
 
 export function summarize(count, modules, from, { held, dest, added, locked }) {
