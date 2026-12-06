@@ -266,6 +266,9 @@ test('nextAppFiles refuses pageExtensions set past an early exit in a branch the
   const early = (exit, rest = `return { pageExtensions: ${SET} }`) => `export default (phase) => {\n  if (phase !== 'phase-production-build') ${exit}\n  ${rest}\n}\n`
   // At the `if`: no define decides the phase.
   t.assert.throws(() => of(join(tmp, 'phase'), early('return {}')), /sets pageExtensions by a test the build's defines don't decide \(at offset 30\)/u)
+  // Within an expression's branch too: a class's static block runs where it is.
+  const expression = `process.env.CHECK && class { static { throw new Error('check') } }\nexport default { pageExtensions: ${SET} }\n`
+  t.assert.throws(() => of(join(tmp, 'expression'), expression), /sets pageExtensions by a test the build's defines don't decide \(at offset 0\)/u)
   const decided = `export default () => {\n  if (process.env.MDX) return {}\n  return { pageExtensions: ${SET} }\n}\n`
   t.assert.deepStrictEqual(of(join(tmp, 'unset'), decided, { 'process.env.MDX': '' }), PAGE)
   t.assert.deepStrictEqual(of(join(tmp, 'sets'), decided, { 'process.env.MDX': '1' }), ['app/layout.tsx', 'app/page.tsx'])
