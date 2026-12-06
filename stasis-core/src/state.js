@@ -11,7 +11,7 @@ import { parseShard, serializeShard } from './shard.js'
 import { bundledIntegrity, canonicalizePath, inScope, sha512integrity, readFileSyncMaybe, noupsert, realContained } from './state-util.js'
 import { compressBundleText } from './brotli.js'
 import { parseBundleFile } from './bundle-file.js'
-import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, bundlerKey, isBundlerKey, keyParts, parseKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, SPLIT_WASM, splitNodeModulesPath, suffixAt, suffixedURLReason, toPosix, unionImports, upsert, upsertFormat, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, mdxFormat, stylesheetFormat } from './util.js'
+import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, bundlerKey, isBundlerKey, keyParts, parseKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, SPLIT_WASM, splitNodeModulesPath, splitSuffix, suffixedURLReason, toPosix, unionImports, upsert, upsertFormat, WASM_EXT, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, mdxFormat, stylesheetFormat } from './util.js'
 import { detectRepo, inNamespaceOf, invalidPackageConfig, isPackagesManifest, manifestIdentity, namedManifestOf, packageJSONStat, packageJSONText, packageRepo, readModuleManifest, scopeManifestOf, vendoredPackageOf } from './bundle-util.js'
 import { classifiedFiles, expandExtra, fileKind } from './add.js'
 import { linksOn, moduleExcluder } from './policy.js'
@@ -53,12 +53,6 @@ function readsConditions(specifier) {
   if (specifier.startsWith('#')) return true
   return !(specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../') ||
     specifier.startsWith('/') || /^[a-z][a-z\d+.-]*:/i.test(specifier))
-}
-
-// Only a WASM module is admitted at a URL with a query or fragment (State#assertOneInstance).
-function withoutWasmSuffix(url) {
-  const at = suffixAt(url)
-  return at !== -1 && extname(url.slice(0, at)) === '.wasm' ? url.slice(0, at) : url
 }
 
 const distinctTargets = (files) => files.filter((file, i) => files.findIndex((other) => importTargetsEqual(file, other)) === i)
@@ -533,8 +527,6 @@ export class State {
 
   absolute(url) {
     const absolute = fileURLToPath(url)
-    const suffixed = suffixedURLReason(url)
-    if (suffixed !== undefined) throw new Error(`stasis: ${url}: ${suffixed}, and a bundle records the file alone`)
     assert.equal(pathToFileURL(absolute).toString(), url)
     assert.equal(absolute, resolve(absolute))
     return absolute
@@ -557,8 +549,9 @@ export class State {
   }
 
   // A linked-in workspace source (pnpm) keys by its REAL path. Cached, as the tree holds still: never mutate a result.
+  // A query or fragment names the file too: what a bundle can't stand for is refused where it's recorded or served.
   #canonical = memoized((url) => {
-    const absolute = this.absolute(withoutWasmSuffix(url))
+    const absolute = this.absolute(splitSuffix(url)[0])
     const file = this.#keyOf(absolute)
     if (file === undefined || !splitNodeModulesPath(file)) return { absolute, file }
     let real
@@ -995,6 +988,7 @@ export class State {
   }
 
   getFile(url) {
+    this.#assertServable(url)
     let file
     try { file = this.#canonicalFile(url) }
     catch (cause) { throw new Error(`stasis: file is outside the project root: ${url}`, { cause }) }
@@ -1020,7 +1014,13 @@ export class State {
   }
 
   getFormat(url) {
+    this.#assertServable(url)
     return this.#loaderFormat(this.#canonicalFile(url))
+  }
+
+  #assertServable(url) {
+    const reason = suffixedURLReason(url)
+    if (reason !== undefined) throw new Error(`stasis: ${url}: ${reason}, and a bundle records the file alone`)
   }
 
   #conditionsKey(conditions, importAttributes, mainFields) {
@@ -1054,18 +1054,17 @@ export class State {
     }
   }
 
-  // A bundle records a file as one module, where Node loads each URL as its own. As the scan does, a WASM file keeps the
-  // first URL an import instantiates it at; any other URL with a query or fragment is refused.
-  assertOneInstance(parentURL, specifier, url, { conditions, mainFields, format } = {}) {
-    const at = suffixAt(url)
-    const bare = at === -1 ? url : url.slice(0, at)
+  // As the scan does, a WASM file keeps the first URL an import instantiates it at, and a bundle records no other URL
+  // with a query or fragment: Node loads each as a module of its own.
+  #assertOneInstance(parentURL, specifier, url, { conditions, mainFields, format }) {
+    const [bare, suffix] = splitSuffix(url)
+    const wasm = extname(bare) === WASM_EXT
+    if (suffix === '' && !wasm) return
     let reason = suffixedURLReason(url, format)
-    const instance = mainFields === undefined && Array.isArray(conditions) && resolutionContext(conditions) === 'import'
-    if (instance && typeof bare === 'string' && extname(bare) === '.wasm') {
+    if (wasm && mainFields === undefined && resolutionContext(conditions) === 'import') {
       const file = this.#canonicalFileMaybe(bare)
       const first = file === undefined ? url : upsert(this.#wasmInstances, file, () => url)
-      if (first === url) return
-      reason = `${SPLIT_WASM} (first as ${this.#shown(first)})`
+      if (first !== url) reason = `${SPLIT_WASM} (first as ${this.#shown(first)})`
     }
     if (reason === undefined) return
     const parent = this.#canonicalFileMaybe(parentURL) ?? parentURL
@@ -1073,13 +1072,12 @@ export class State {
   }
 
   #shown(url) {
-    const at = suffixAt(url)
-    const bare = at === -1 ? url : url.slice(0, at)
-    return (this.#canonicalFileMaybe(bare) ?? fileURLToPath(bare)) + (at === -1 ? '' : url.slice(at))
+    const [bare, suffix] = splitSuffix(url)
+    return (this.#canonicalFileMaybe(bare) ?? fileURLToPath(bare)) + suffix
   }
 
   addImport(parentURL, specifier, url, { conditions = '*', mainFields, format, importAttributes } = {}) {
-    this.assertOneInstance(parentURL, specifier, url, { conditions, mainFields, format })
+    this.#assertOneInstance(parentURL, specifier, url, { conditions, mainFields, format })
     if (this.#requireConditions === null && mainFields === undefined && Array.isArray(conditions) && resolutionContext(conditions) === 'require') {
       this.#requireConditions = conditions
     }

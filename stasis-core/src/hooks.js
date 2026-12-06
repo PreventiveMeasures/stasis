@@ -10,7 +10,7 @@ import { State } from './state.js'
 import { excludedText } from './policy.js'
 import { installFsHooks } from './fs.js'
 import { inScope, sha512integrity } from './state-util.js'
-import { GENERIC_FORMATS, MDX_FORMATS, NATIVE_BUILD_FORMATS, NODE_FORMATS, RESOURCE_FORMATS, SOURCE_LANGUAGE_FORMATS, STAT_FORMATS, STYLESHEET_FORMATS, erasedTypeScriptFormat, upsert } from './util.js'
+import { GENERIC_FORMATS, MDX_FORMATS, NATIVE_BUILD_FORMATS, NODE_FORMATS, RESOURCE_FORMATS, SOURCE_LANGUAGE_FORMATS, STAT_FORMATS, STYLESHEET_FORMATS, WASM_EXT, erasedTypeScriptFormat, splitSuffix, upsert } from './util.js'
 
 // Snapshot off the namespace so `--fs` can't redirect stasis's own capture/shard reads.
 const { mkdtempSync, opendirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = fs
@@ -18,11 +18,8 @@ const { mkdtempSync, opendirSync, readFileSync, renameSync, rmSync, statSync, wr
 const CJS_FORMATS = new Set(['commonjs', 'commonjs-typescript'])
 
 const WASM = 'wasm'
-const WASM_EXT = '.wasm'
 // Resolved with no format: Node dlopens a `.node` past the hooks, and the load hook serves a `.wasm` itself.
 const FORMATLESS_EXTS = new Set(['.node', WASM_EXT])
-// Past any query or fragment: a `file:` specifier is served as written.
-const urlExt = (url) => extname(new URL(url).pathname)
 
 function assertNodeFormat(format, url) {
   if (NODE_FORMATS.has(format)) return
@@ -295,8 +292,8 @@ function load(url, context, nextLoad) {
   if (state?.config.loadBundle) {
     if (!inScope(state, url)) return nextLoad(url, context)
     const { source, format } = state.getFile(url)
-    // Served as Node's WASM module; a require() of it fails as it does without stasis.
-    if (RESOURCE_FORMATS.has(format) && urlExt(url) === WASM_EXT) {
+    // Served as Node's WASM module, at any URL an out-of-scope parent resolves; a require() of it fails as Node's does.
+    if (RESOURCE_FORMATS.has(format) && extname(splitSuffix(url)[0]) === WASM_EXT) {
       servedFromBundle.add(url)
       return { source: Buffer.from(source), format: WASM, shortCircuit: true }
     }
@@ -407,10 +404,12 @@ function resolve(specifier, context, nextResolve) {
       // A forked child's main module isn't a declared CLI entry (getFile still fails closed).
       if (!parentURL && !forkedChild) state.assertEntry(url)
       format = state.getFormat(url)
+      // At the file's URL, as getImport serves it: one instance of a WASM module, as the capture made.
+      url = splitSuffix(url)[0]
     }
     assertImportAttributes(importAttributes, url)
     // Friendlier error here; the load gate is the load-bearing one. Metro's code is never served.
-    const formatless = GENERIC_FORMATS.has(format) || (RESOURCE_FORMATS.has(format) && FORMATLESS_EXTS.has(urlExt(url)))
+    const formatless = GENERIC_FORMATS.has(format) || (RESOURCE_FORMATS.has(format) && FORMATLESS_EXTS.has(extname(url)))
     if (format != null && !formatless) assertNodeFormat(format, url)
     assertInfraMatchesBundle(url)
     return { url, format: formatless ? undefined : format, importAttributes: undefined, shortCircuit: true }
@@ -424,10 +423,9 @@ function resolve(specifier, context, nextResolve) {
   if (parentURL) assert.ok(state)
   if (parentURL) missIfExcluded(specifier, parentURL, url, conditions)
   if (loadMode) return res
-  // addImport checks too, but only after promoteInfraUrl records a URL a preload loaded.
-  if (parentURL) recording(() => state.assertOneInstance(parentURL, specifier, url, { conditions, format }))
-  promoteInfraUrl(url, !parentURL)
+  // Ahead of promoteInfraUrl, as its own edges are, so a URL addImport refuses is never recorded.
   if (parentURL) recording(() => state.addImport(parentURL, specifier, url, { conditions, format: edgeFormat(format), importAttributes }))
+  promoteInfraUrl(url, !parentURL)
   return res
 }
 
