@@ -458,7 +458,9 @@ export function parseFormats(json) {
 }
 
 function assertImports(imports) {
-  for (const [, byParent] of imports) {
+  for (const [key, byParent] of imports) {
+    // An unreleased build's one key for every bundler's resolution: no lookup can tell whose it is, and Node's would take it.
+    assert(keyParts(key)[0] !== 'bundler', "imports: the 'bundler' key names no build's conditions and mainFields: bundle the entries anew")
     assert(byParent instanceof Map)
     for (const [parent, specifiers] of byParent) {
       assertArtifactPath(parent, 'imports')
