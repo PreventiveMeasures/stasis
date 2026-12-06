@@ -707,20 +707,25 @@ bundle: node_modules/dep/.npmrc is a file no bundle may carry
   Statically built JS bundles use `"*"`, except that a `(parent, specifier)`
   resolving differently under the require() and import() contexts, or that
   only one of them resolves (or keeps within the root), keeps each target under
-  its real condition key. Of entries built apart that resolve one differently,
-  a bundler's (`--mainFields`, `--metro`) keeps `"*"` and a Node build's goes
-  under its condition keys. Under `bundle = load`, a lookup missing its exact key
-  takes the `"*"` one, else the edge's one target under the keys related to its
+  its real condition key. Of entries built apart, one they resolve differently,
+  or that a Node build resolves under one context alone or misses where a
+  bundler (`--mainFields`, `--metro`) resolves it, has no `"*"` key: a Node
+  build's goes under its condition keys and a bundler's under `"bundler"`, a key
+  no lookup naming Node's conditions takes. Lookups naming no conditions (the
+  bundler plugins', `stasis build`'s, Metro's) take the `"bundler"` one, else
+  the `"*"` one. Under `bundle = load`, a lookup missing its exact key takes the
+  `"*"` one, else the edge's one target under the keys related to its
   conditions, or, where those diverge, the one the keys of its own context
-  (naming `require`, or `import`) agree on. Every key is related, except, for a
-  bare or `#` specifier, one naming the other context. Lookups naming no
-  conditions (the bundler plugins', Metro's) take any key.
+  (naming `require`, or `import`) agree on. Every key but `"bundler"` is
+  related, except, for a bare or `#` specifier, one naming the other context.
+  Lookups naming no conditions take any key.
 - With a `stasis.lock.json` loaded alongside, the bundle's `entries`,
   module/source dirs, `name`/`version` and per-module file lists must match it,
   and each loaded source is hash-verified against it. Where it records
   `imports`, every bundle edge must land on the file it attests for that
-  `(parent, specifier)`, under the same conditions key, else only if every
-  condition set it records agrees on that target; an unknown or inconsistently
+  `(parent, specifier)`, under the same conditions key (for one naming none,
+  else `"bundler"`), else only if every condition set it records agrees on that
+  target, `"bundler"` aside for one naming Node's; an unknown or inconsistently
   attested edge is fatal.
 - In `bundle = load` with `scope = full`, entry-point resolutions are checked
   against `entries`.

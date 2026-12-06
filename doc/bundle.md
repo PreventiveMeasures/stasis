@@ -214,15 +214,22 @@ flags. `stasis build` reads an entry's `jsx`, `flow`, `define` and
   built with the flags exactly as without the config.
 - Entries with different options or languages (JS and `.sol`) are built apart
   and merged as `--add` merges; their paths must be relative to the same root.
-  An import they resolve apart keeps each resolution: a bundler's
-  (`--mainFields`, `--metro`) under `"*"`, which the bundler plugins and
-  `stasis build` look up, and a Node build's under Node's conditions, which
-  `stasis run` and `stasis build --platform=node` look up (see
-  [`imports`](file-formats.md#stasiscodebr)). So an app built with
+  An import they resolve apart keeps each resolution, none under `"*"`, which
+  every lookup missing its own key falls back to: a bundler's (`--mainFields`,
+  `--metro`) under `"bundler"`, which the bundler plugins and `stasis build`
+  look up, and a Node build's under Node's conditions, which `stasis run` and
+  `stasis build --platform=node` look up, a run under other conditions
+  (`--conditions`, `--no-addons`) included (see
+  [`imports`](file-formats.md#stasiscodebr)). So does one a Node build resolves
+  under `require()` and `import()` apart, or misses, where a bundler resolves
+  it. So an app built with
   `--conditions=browser,production --mainFields=browser,module,main`, as
   Vite's client build resolves, shares a bundle with the services it shares
   code with. Two bundler builds resolving it apart, or two Node builds with the
   same conditions, are refused: a bundle holds one resolution for each.
+  `--add` keeps an import apart so where the bundle there already does; where
+  that bundle records it under `"*"`, nothing says which of its builds resolved
+  it, and `--add` is refused: bundle the entries in one run.
 - The config's `resources` applies to every entry's graph, except where an
   entry sets its own, which replaces it for that graph only. The config's
   `extra` is added once, by the config's `resources`.

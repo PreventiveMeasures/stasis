@@ -22,7 +22,7 @@ import { installedRecords, nameAt, pinInstalled } from '../installed.js'
 import { State } from '@exodus/stasis-core/state'
 import { bundledIntegrity, readFileSyncMaybe } from '@exodus/stasis-core/state-util'
 import { checkoutCommit, detectRepo, normalizeEntries, packageLookup, packageJSONStat, packageType, parseGithubRepository, readJson, readModuleManifest, readPackageJson, readRegularFileOrNull, scopeManifestOf } from '@exodus/stasis-core/bundle-util'
-import { attestsAny, BUNDLE_FILE, bundleFileOf, CONFIG_FILE, ROOT_FILES, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo } from '@exodus/stasis-core/util'
+import { attestsAny, BUNDLE_FILE, BUNDLER_KEY, bundleFileOf, CONFIG_FILE, ROOT_FILES, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo } from '@exodus/stasis-core/util'
 import { diskHost } from '@exodus/stasis-core/host'
 import { linksOn, moduleExcluder, parsePolicy, recordedIn } from '@exodus/stasis-core/policy'
 import { compressBundleText, parseBundleBytes } from '@exodus/stasis-core/brotli'
@@ -1653,40 +1653,62 @@ function pinnedOf(built, root) {
   return { ...built, accounts, accountsOf: (modules) => new Map([...archiveAccounts(modules, root), ...installedRecords(modules, root, diskHost, cache)]), ...(built.lockfile && { lockfile: () => withAttested(built.lockfile(), built.bundle) }) }
 }
 
-// The keys Node looks a build's edges up by, a State-built one's; a bundler's (--mainFields, --metro) look up `*`.
-const lookupKeys = (build, built) => (built.stateBuilt ? ['require', 'import'].map((kind) => [...nodeConditions(kind, cleanConditions(build.conditions ?? []))].join(', ')) : ['*'])
+// Where builds resolve an edge apart, the keys each looks its resolution up by: a State-built one's, Node's conditions;
+// a bundler's (--mainFields, --metro), whose lookups name none, the bundler key.
+const apartKeys = (build, built) => (built.stateBuilt ? ['require', 'import'].map((kind) => [...nodeConditions(kind, cleanConditions(build.conditions ?? []))].join(', ')) : [BUNDLER_KEY])
 const shownTarget = (target) => (typeof target === 'string' ? target : JSON.stringify(Object.fromEntries(target)))
+const edgeOf = (parent, spec) => `${parent}\0${spec}`
+const edgesUnder = (imports, keyed) => new Set([...imports].filter(([key]) => keyed(key)).flatMap(([, byParent]) => [...byParent].flatMap(([parent, specs]) => [...specs.keys()].map((spec) => edgeOf(parent, spec)))))
+const filesOf = ({ modules, config }) => moduleFileKeys(modules, { scope: config.scope })
+const partOf = (build, built) => ({ label: build.entries[0], entries: build.entries, kind: built.stateBuilt ? 'node' : 'bundler', keys: apartKeys(build, built), imports: built.bundle.imports, files: filesOf(built.bundle) })
+// A Node build's claim on an edge of a file it bundles that it has no `*` resolution of: resolved under its conditions
+// alone, or missed.
+const UNSHARED = Symbol('unshared')
 
-// The `*` edges builds resolve apart. A bundle holds one resolution for a bundler's lookups and one for each set of
-// Node's conditions, so builds looked up alike must agree.
-function apartOf(name, builds, builts) {
-  const seen = new Map()
-  for (const [i, { bundle }] of builts.entries()) {
-    for (const [parent, specs] of bundle.imports.get('*') ?? []) {
-      for (const [spec, target] of specs) upsert(seen, `${parent}\0${spec}`, () => []).push({ i, target })
-    }
-  }
+// The edges to key apart: `*` serves every lookup its exact key misses, so it keeps only an edge every build resolves
+// alike, not one a bundler resolves that a Node build resolves under its conditions alone or misses, nor one a `held`
+// bundle (--add's) keeps apart. Builds looked up alike must agree, and nothing tells whose a held `*` edge is.
+function apartOf(name, parts) {
+  const edges = new Set(parts.flatMap(({ kind, imports }) => [...edgesUnder(imports, (key) => key === '*' || (kind === 'held' && key === BUNDLER_KEY))]))
   const apart = new Set()
-  for (const [edge, ones] of seen) {
-    if (ones.every(({ target }) => importTargetsEqual(target, ones[0].target))) continue
-    for (const [, alike] of Map.groupBy(ones, ({ i }) => lookupKeys(builds[i], builts[i]).join('\n'))) {
+  for (const edge of edges) {
+    const [parent, spec] = edge.split('\0')
+    const claims = []
+    for (const [i, { kind, imports, files }] of parts.entries()) {
+      const star = imports.get('*')?.get(parent)?.get(spec)
+      const kept = kind === 'held' ? imports.get(BUNDLER_KEY)?.get(parent)?.get(spec) : undefined
+      if (star !== undefined) claims.push({ i, kind, target: star })
+      if (kept !== undefined) claims.push({ i, kind: 'bundler', target: kept, kept: true })
+      if (star === undefined && kept === undefined && kind !== 'bundler' && files.has(parent)) claims.push({ i, kind: 'node', target: UNSHARED })
+    }
+    const resolved = claims.filter(({ target }) => typeof target !== 'symbol')
+    const differ = resolved.some(({ target }) => !importTargetsEqual(target, resolved[0].target))
+    const servesNode = resolved.some(({ kind }) => kind !== 'node') && claims.some(({ target }) => typeof target === 'symbol')
+    const keptApart = claims.some(({ kept }) => kept) && resolved.some(({ kind }) => kind === 'node' || kind === 'bundler')
+    if (!differ && !servesNode && !keptApart) continue
+    const held = claims.find(({ kind }) => kind === 'held')
+    if (held !== undefined) {
+      const entries = [...new Set(parts.flatMap((part) => part.entries))].toSorted()
+      throw new Error(`${name}: ${spec} from ${parent} resolves to ${shownTarget(held.target)} in ${parts[held.i].label}, which records none of its builds as resolving it so, and apart in this one: bundle ${entries.join(', ')} in one run, which keeps each build's resolution`)
+    }
+    for (const [, alike] of Map.groupBy(resolved, ({ i, kind }) => (kind === 'bundler' ? BUNDLER_KEY : parts[i].keys.join('\n')))) {
       const [one] = alike
       const other = alike.find(({ target }) => !importTargetsEqual(target, one.target))
       if (other === undefined) continue
-      const [parent, spec] = edge.split('\0')
-      throw new Error(`${name}: ${spec} from ${parent} resolves to ${shownTarget(one.target)} for ${builds[one.i].entries[0]} and to ${shownTarget(other.target)} for ${builds[other.i].entries[0]}, and a bundle holds one resolution for a bundler's lookups and one for each set of Node's conditions: bundle them apart`)
+      throw new Error(`${name}: ${spec} from ${parent} resolves to ${shownTarget(one.target)} for ${parts[one.i].label} and to ${shownTarget(other.target)} for ${parts[other.i].label}, and a bundle holds one resolution for a bundler's lookups and one for each set of Node's conditions: bundle them apart`)
     }
     apart.add(edge)
   }
   return apart
 }
 
-// `imports` with the edges `apart` moved from `*` to `keys`.
-function rekeyed(imports, apart, keys) {
+// `imports` with each `*` edge `keysOf` gives keys moved under them.
+function rekeyed(imports, keysOf) {
   const out = new Map([...imports].map(([key, byParent]) => [key, new Map([...byParent].map(([parent, specs]) => [parent, new Map(specs)]))]))
   for (const [parent, specs] of out.get('*') ?? []) {
     for (const [spec, target] of specs) {
-      if (!apart.has(`${parent}\0${spec}`)) continue
+      const keys = keysOf(edgeOf(parent, spec))
+      if (keys === undefined) continue
       specs.delete(spec)
       for (const key of keys) nestedMap(nestedMap(out, key), parent).set(spec, target)
     }
@@ -1695,28 +1717,38 @@ function rekeyed(imports, apart, keys) {
   return out
 }
 
-// Where builds resolve an edge apart, a bundler's keeps `*` and each Node build's goes under the keys Node looks it up by,
-// as --metro keys its configs'.
+const rekeyedBundle = (bundle, keysOf) => new Bundle({ ...bundle, imports: rekeyed(bundle.imports, keysOf), repo: bundle.repo, package: bundle.package })
+const rekeyedLockfile = (lock, keysOf) => new Lockfile({ ...lock, imports: lock.imports && rekeyed(lock.imports, keysOf), repo: lock.repo })
+
+// Where builds resolve an edge apart, each's resolution goes under the keys it's looked up by, none under `*`: a Node
+// build's under Node's conditions, as --metro keys its configs', a bundler's under the bundler key.
 function unionOfBuilds(name, builds, builts) {
   const [{ root }] = builts
   const other = builts.findIndex((built) => built.root !== root)
   if (other !== -1) {
     throw new Error(`${name}: ${builds[0].entries[0]} and ${builds[other].entries[0]} can't be bundled together: their bundles' paths are relative to different roots (${root} and ${builts[other].root})`)
   }
-  const apart = apartOf(name, builds, builts)
-  const placed = builts.map((built, i) => {
-    if (apart.size === 0 || !built.stateBuilt) return built
-    const moved = (imports) => rekeyed(imports, apart, lookupKeys(builds[i], built))
-    const { bundle, lockfile } = built
-    return {
-      bundle: new Bundle({ ...bundle, imports: moved(bundle.imports), repo: bundle.repo, package: bundle.package }),
-      lockfile: lockfile && (() => {
-        const lock = lockfile()
-        return new Lockfile({ ...lock, imports: lock.imports && moved(lock.imports), repo: lock.repo })
-      }),
-    }
+  const parts = builts.map((built, i) => partOf(builds[i], built))
+  const apart = apartOf(name, parts)
+  const placed = builts.map(({ bundle, lockfile }, i) => {
+    if (apart.size === 0) return { bundle, lockfile }
+    const keysOf = (edge) => (apart.has(edge) ? parts[i].keys : undefined)
+    return { bundle: rekeyedBundle(bundle, keysOf), lockfile: lockfile && (() => rekeyedLockfile(lockfile(), keysOf)) }
   })
   return placed.reduce((a, b) => ({ bundle: a.bundle.merge(b.bundle), lockfile: a.lockfile && b.lockfile && (() => a.lockfile().merge(b.lockfile())) }))
+}
+
+// For --add: where the bundle and lockfile there (`held`) and `builts` resolve an edge apart, the keys their union's `*`
+// edge goes under, those of the builds resolving it so.
+function addedApart(name, held, builds, builts) {
+  const parts = builts.map((built, i) => partOf(builds[i], built))
+  const apart = apartOf(name, [...parts, ...held.map(({ label, artifact }) => ({ label, entries: [...artifact.entries ?? []], kind: 'held', imports: artifact.imports, files: filesOf(artifact) }))])
+  return (edge) => {
+    if (!apart.has(edge)) return undefined
+    const [parent, spec] = edge.split('\0')
+    const keys = new Set(parts.filter(({ imports }) => imports.get('*')?.get(parent)?.has(spec)).flatMap((part) => part.keys))
+    return keys.size === 0 ? undefined : [...keys]
+  }
 }
 
 function bundleUnder(bundle, dir) {
@@ -1931,7 +1963,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
     if (voided !== undefined) throw voided.error
     const { root } = builts[0]
     const union = unionOfBuilds(name, ofBuilds, builts)
-    return { root, builts, host, ...bundleExtra || !builts[0].stateBuilt ? withExtra(union, root, { outputs: outputsAt(root), resources: bundleExtra ? undefined : builds[0].resources, host, name }) : union }
+    return { root, builts, builds: ofBuilds, host, ...bundleExtra || !builts[0].stateBuilt ? withExtra(union, root, { outputs: outputsAt(root), resources: bundleExtra ? undefined : builds[0].resources, host, name }) : union }
   }
   const since = counts()
   const built = tree.unpack === undefined
@@ -1946,7 +1978,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   const unpacked = unpackedOf(tree)
   // Built when first read: `stasis github-bundle` and `stasis bundle --deptree` read it for --lockfile alone.
   let lock
-  return { bundle, get lockfile() { return (lock ??= lockfile && withAttested(lockfile(), bundle)) }, stats: { ...tree.stats, unpacked }, packageManager: packageManagers.length === 1 ? packageManagers[0] : undefined, packageManagers, root, accounts, accountsOf: (modules) => pinFromTree({ modules }, root, tree) }
+  return { bundle, get lockfile() { return (lock ??= lockfile && withAttested(lockfile(), bundle)) }, stats: { ...tree.stats, unpacked }, packageManager: packageManagers.length === 1 ? packageManagers[0] : undefined, packageManagers, root, accounts, accountsOf: (modules) => pinFromTree({ modules }, root, tree), builds: built.builds, builts: built.builts }
 }
 
 // `to` is a Lockfile or a Bundle: a build's lockfile, taken before its bundle was pinned, with the bundle's.
@@ -2073,10 +2105,9 @@ export async function bundleCommand({ cwd = process.cwd(), output, format: asked
     }
     held?.hold(deferredLockfile(existing))
     heldAsInstalled(existing, target)
-    bundle = existing.merge(bundle)
     // The lockfile there merged too; in replace, which reads none, the bundle there recorded anew.
+    let existingLock
     if (lockData) {
-      let existingLock
       if (mode === 'replace') {
         existingLock = deferredLockfile(existing)()
       } else {
@@ -2089,8 +2120,12 @@ export async function bundleCommand({ cwd = process.cwd(), output, format: asked
         policy?.assertArtifact(existingLock, { hint: recordedIn(lockTarget), links })
         heldAsInstalled(existingLock, lockTarget)
       }
-      lockData = existingLock.merge(Lockfile.parse(lockData)).serialize()
     }
+    // An edge the build and what's there resolve apart, as builds bundled together keep it.
+    const there = [{ label: target, artifact: existing }, ...existingLock ? [{ label: lockTarget, artifact: existingLock }] : []]
+    const keysOf = addedApart('bundleCommand', there, built.builds, built.builts)
+    bundle = existing.merge(rekeyedBundle(bundle, keysOf))
+    if (existingLock) lockData = existingLock.merge(rekeyedLockfile(Lockfile.parse(lockData), keysOf)).serialize()
   } else if (add && lockData && mode !== 'replace' && existsSync(lockAbs)) {
     // No bundle to add to, but a lockfile: replaced, as one that can't be read is, unless rooted elsewhere.
     existingAt('lockfile', lockTarget, lockAbs, parseLockfile, true)
@@ -2240,7 +2275,7 @@ async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, ou
     await stampPrivateRepos(client, built.bundle)
     root = built.root
     // A lockfile of JS builds alone, as unionOfBuilds has one.
-    union = { bundle: built.bundle, lockfile: kinds.every((kind) => kind === 'js') ? () => built.lockfile : undefined, accounts: built.accounts, accountsOf: built.accountsOf }
+    union = { bundle: built.bundle, lockfile: kinds.every((kind) => kind === 'js') ? () => built.lockfile : undefined, accounts: built.accounts, accountsOf: built.accountsOf, builds: built.builds, builts: built.builts }
   } else {
     const builts = []
     for (const [i, plan] of plans.entries()) {
@@ -2251,7 +2286,7 @@ async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, ou
     root = builts[0].root
     // State-built bundles keep the State root's repo (no cwd fallback: their paths are relative to that root).
     for (const built of builts) if (!built.stateBuilt) built.bundle.repo ??= detectRepo(cwd)
-    union = unionOfBuilds('bundleCommand', plans, builts)
+    union = { ...unionOfBuilds('bundleCommand', plans, builts), builds: plans, builts }
     // By the allowlist of the stasis.config.json at the root, not any entry's.
     if (bundleExtra) union = withExtra(union, root, { outputs: outputsAt(root) })
     union = pinnedOf(union, root)

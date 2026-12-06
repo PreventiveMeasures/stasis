@@ -567,6 +567,11 @@ export function serializedParts({ config: { scope }, entries, modules, formats, 
   }
 }
 
+// Where builds resolve an edge apart, a bundler's resolution, none under `*`, every lookup's last resort: a lookup naming
+// no conditions (a bundler's) takes it first, one naming Node's never.
+export const BUNDLER_KEY = 'bundler'
+export const isBundlerKey = (key) => key.split(' (with: ')[0] === BUNDLER_KEY
+
 export function importTargetsEqual(a, b) {
   if (!(a instanceof Map) || !(b instanceof Map)) return a === b
   return a.size === b.size && a.entries().every(([platform, file]) => b.get(platform) === file)

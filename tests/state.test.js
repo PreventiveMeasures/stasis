@@ -599,6 +599,42 @@ test('inNodeModules classifies a real dependency in, a symlinked workspace sourc
   t.assert.equal(st.inNodeModules(wsp), false)
 })
 
+// Where builds resolve an edge apart, a bundler's resolution is keyed `bundler`, none `*`: a lookup naming no conditions
+// (a bundler's) takes it, Node's never does, nor is held to it, and a bundler's capture of it stays under it.
+test('the bundler key serves a lookup naming no conditions, never Node\'s', (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'stasis-bundler-key-'))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  const fixture = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'bundle-context-diverge')
+  const url = (file) => pathToFileURL(join(fixture, file)).toString()
+  const parentURL = url('src/entry.js')
+  const node = url('node_modules/dual/cjs.cjs')
+  const bundler = url('node_modules/dual/esm.mjs')
+  const cap = new State(fixture, { scope: 'full', bundle: 'add' })
+  cap.addFile(parentURL, { format: 'commonjs', isEntry: true })
+  cap.addFile(node)
+  cap.addFile(bundler)
+  cap.addImport(parentURL, 'dual', bundler, { conditions: ['bundler'] })
+  cap.addImport(parentURL, 'dual', node, { conditions: ['node', 'import', 'module-sync', 'node-addons'] })
+  const bundleFile = join(tmp, 'stasis.code.br')
+  writeFileSync(bundleFile, brotliCompressSync(cap.sourceBundle.serialize()))
+
+  const load = new State(fixture, { scope: 'full', lock: 'none', bundle: 'load', bundleFile })
+  t.assert.equal(load.getImport(parentURL, 'dual').url, bundler)
+  t.assert.equal(load.getImport(parentURL, 'dual', { conditions: ['node', 'import', 'module-sync', 'node-addons'] }).url, node)
+  // Under conditions no key records, Node's, by its context: the bundler's alone would be none.
+  t.assert.equal(load.getImport(parentURL, 'dual', { conditions: ['node', 'import', 'development'] }).url, node)
+  t.assert.throws(() => load.getImport(parentURL, 'dual', { conditions: ['require', 'node', 'development'] }), { code: 'ERR_MODULE_NOT_FOUND' })
+  // As Metro's resolution is checked against the bundle.
+  t.assert.doesNotThrow(() => load.assertImport(parentURL, 'dual', bundler))
+  t.assert.throws(() => load.assertImport(parentURL, 'dual', node), /mismatches the bundle/)
+
+  const frozen = new State(fixture, { scope: 'full', lock: 'none', bundle: 'frozen', bundleFile })
+  t.assert.doesNotThrow(() => frozen.addImport(parentURL, 'dual', bundler))
+  t.assert.equal(frozen.imports.get('*')?.get('src/entry.js')?.has('dual') ?? false, false, 'a bundler\'s capture stays under the bundler key')
+  t.assert.doesNotThrow(() => frozen.addImport(parentURL, 'dual', node, { conditions: ['node', 'import', 'development'] }))
+  t.assert.throws(() => frozen.addImport(parentURL, 'dual', bundler, { conditions: ['node', 'import', 'development'] }), /mismatches the frozen bundle/)
+})
+
 test('getImport reads an edge recorded under a symlinked workspace parent (canonical round-trip)', (t) => {
   const tmp = workspaceLinkTree(t, { scope: 'full' })
   writeFileSync(join(tmp, 'packages', 'lib', 'util.js'), 'export const u = 1\n')
