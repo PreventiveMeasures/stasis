@@ -4678,15 +4678,15 @@ test('buildBundle --metro traces its configs as Node runs them, with all they im
   })
   t.assert.equal(bundle.formats.get('node_modules/dual/rn.js'), 'generic-javascript', 'what only Metro bundles is generic')
   // Node's edges under the conditions Node resolves each with, as the Metro plugin's run records them:
-  // a require()'s, an import's. Metro's `dual` from shared.js under '*', apart from Node's.
+  // a require()'s, an import's. Metro's `dual` from shared.js, which Node resolves apart, under Metro's own key.
   const required = bundle.imports.get('require, node, node-addons, module-sync')
   const imported = bundle.imports.get('node, import, module-sync, node-addons')
   t.assert.deepStrictEqual(Object.fromEntries(required.get('metro.config.js')), { '@react-native/metro-config': 'node_modules/@react-native/metro-config/dist/index.js', './shared.js': 'shared.js' })
   t.assert.deepStrictEqual(Object.fromEntries(imported.get('react-native.config.js')), { './rn/project.js': 'rn/project.js' })
   t.assert.deepStrictEqual(Object.fromEntries(required.get('babel.config.js')), { './babel/base.json': 'babel/base.json' })
   t.assert.deepStrictEqual(Object.fromEntries(required.get('shared.js')), { dual: 'node_modules/dual/node.js' })
-  t.assert.deepStrictEqual(Object.fromEntries(bundle.imports.get('*').get('shared.js')), { dual: 'node_modules/dual/rn.js' })
-  t.assert.deepStrictEqual([...bundle.imports.get('*').keys()].toSorted(), ['index.js', 'shared.js'], 'none of Node\'s under \'*\'')
+  t.assert.deepStrictEqual(Object.fromEntries(bundle.imports.get('react-native (mainFields: react-native, browser, main)').get('shared.js')), { dual: 'node_modules/dual/rn.js' })
+  t.assert.deepStrictEqual([...bundle.imports.get('*').keys()], ['index.js'], 'none of Node\'s under \'*\', nor what Node resolves apart')
   t.assert.ok(![...bundle.sources.keys()].some((rel) => rel.endsWith('.m')), 'no native walk of a package only a config runs')
 }))
 
@@ -5092,9 +5092,9 @@ test('buildBundle --metro traces the CLI an app runs Metro through, Metro, what 
   t.assert.equal(bundle.formats.get('node_modules/react-native/cli.js'), 'commonjs')
 }))
 
-test('buildBundle --metro refuses an import of a file both graphs reach that Metro resolves and Node misses', withTmp(async (t, tmp) => {
-  // No miss is recorded, so Metro's edge would serve Node, which the config catches the miss of,
-  // the package's React Native file. A miss in a file the configs alone reach is only warned of.
+test('buildBundle --metro keeps Metro\'s resolution apart where Node, for the configs, misses an import of a file both reach', withTmp(async (t, tmp) => {
+  // Under `*`, Metro's edge would serve Node, which the config catches the miss of, the package's React Native
+  // file. A miss in a file the configs alone reach is only warned of.
   jsProject(tmp, {
     'index.js': "import shared from './shared.js'\nexport default shared\n",
     'shared.js': "let rn = null\ntry { rn = require('rn-only') } catch {}\nmodule.exports = rn\n",
@@ -5110,7 +5110,10 @@ test('buildBundle --metro refuses an import of a file both graphs reach that Met
   t.assert.ok(!bundle.imports.get('*').has('metro.config.js'), 'the config\'s miss is none of the edges')
 
   writeFileSync(join(tmp, 'metro.config.js'), "require('./shared.js')\nmodule.exports = {}\n")
-  await t.assert.rejects(() => buildBundle(metro), /rn-only from shared\.js resolves under Metro, for the app, and not under Node/u)
+  const { imports } = await buildBundle(metro)
+  t.assert.equal(imports.get('*').get('shared.js')?.has('rn-only') ?? false, false)
+  t.assert.equal(imports.get('react-native (mainFields: react-native, browser, main)').get('shared.js').get('rn-only'), 'node_modules/rn-only/rn.js')
+  t.assert.deepStrictEqual([...imports].filter(([, byParent]) => byParent.get('shared.js')?.has('rn-only')).map(([key]) => key), ['react-native (mainFields: react-native, browser, main)'])
 }))
 
 test('buildBundle --metro records the code Metro builds as generic, as the Metro plugin does, but in the format its name gives it', withTmp(async (t, tmp) => {

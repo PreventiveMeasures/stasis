@@ -555,7 +555,7 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
       loadGraph: { modules: [{ path: 'src/entry.js', deps: [['./hello.js', 'src/entry.js']] }, { path: 'src/hello.js', deps: [] }] },
     })
     t.assert.notEqual(r.status, 0)
-    t.assert.match(r.stderr, /observed resolution '\.\/hello\.js' from src\/entry\.js \(\*\) mismatches the bundle/)
+    t.assert.match(r.stderr, /observed resolution '\.\/hello\.js' from src\/entry\.js \(react-native \(mainFields: react-native, browser, main\)\) mismatches the bundle/)
   }))
 
   test('bundle=load fails on an edge the bundle doesn\'t carry', withTmp(async (t, tmp) => {
@@ -564,7 +564,7 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
       loadGraph: { modules: [{ path: 'src/entry.js', deps: [['./hello.js', 'src/hello.js'], ['./greet', 'src/hello.js']] }, { path: 'src/hello.js', deps: [] }] },
     })
     t.assert.notEqual(r.status, 0)
-    t.assert.match(r.stderr, /observed resolution '\.\/greet' from src\/entry\.js \(\*\) is not attested by the bundle/)
+    t.assert.match(r.stderr, /observed resolution '\.\/greet' from src\/entry\.js \(react-native \(mainFields: react-native, browser, main\)\) is not attested by the bundle/)
   }))
 
   test('bundle=load asserts an edge Babel rewrote under the specifier written in the source', withTmp(async (t, tmp) => {
@@ -577,7 +577,7 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
     mkdirSync(tmp)
     const rewritten = await captureThenLoad(tmp, { captureGraph, loadGraph: graph([['./hello.js', 'src/hello.js']]) })
     t.assert.notEqual(rewritten.status, 0)
-    t.assert.match(rewritten.stderr, /observed resolution '\.\/hello\.js' from src\/entry\.js \(\*\) is not attested by the bundle/)
+    t.assert.match(rewritten.stderr, /observed resolution '\.\/hello\.js' from src\/entry\.js \(react-native \(mainFields: react-native, browser, main\)\) is not attested by the bundle/)
   }))
 
   test('bundle=load fails when Metro resolves an asset import to another attested asset', withTmp(async (t, tmp) => {
@@ -598,7 +598,7 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
     t.assert.equal(same.status, 0, `stderr: ${same.stderr}`)
     const redirected = await run('src/entry.js', { cwd: tmp, graph: assets('src/icon.svg'), env: opts('frozen', 'load') })
     t.assert.notEqual(redirected.status, 0)
-    t.assert.match(redirected.stderr, /observed resolution '\.\/logo\.png' from src\/entry\.js \(\*\) mismatches the bundle/)
+    t.assert.match(redirected.stderr, /observed resolution '\.\/logo\.png' from src\/entry\.js \(react-native \(mainFields: react-native, browser, main\)\) mismatches the bundle/)
   }))
 
   test('bundle=load checks a per-platform edge for the platform Metro builds', withTmp(async (t, tmp) => {
@@ -621,10 +621,10 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
     t.assert.equal(ios.status, 0, `stderr: ${ios.stderr}`)
     const android = await loadWith({ android: 'src/hello.js', ios: 'src/entry.js' })
     t.assert.notEqual(android.status, 0)
-    t.assert.match(android.stderr, /observed resolution '\.\/hello\.js' from src\/entry\.js \(\*\) mismatches the bundle/)
+    t.assert.match(android.stderr, /observed resolution '\.\/hello\.js' from src\/entry\.js \(react-native \(mainFields: react-native, browser, main\)\) mismatches the bundle/)
     const web = await loadWith({ web: 'src/hello.js' })
     t.assert.notEqual(web.status, 0)
-    t.assert.match(web.stderr, /observed resolution '\.\/hello\.js' from src\/entry\.js \(\*\) is not attested for platform 'ios' by the bundle/)
+    t.assert.match(web.stderr, /observed resolution '\.\/hello\.js' from src\/entry\.js \(react-native \(mainFields: react-native, browser, main\)\) is not attested for platform 'ios' by the bundle/)
   }))
 
   test('bundle=load takes a `stasis bundle --metro` build as its own capture', withTmp(async (t, tmp) => {
@@ -642,7 +642,7 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
     const graph = { modules: [{ path: 'src/entry.js', deps: [['./hello.js', 'src/entry.js']] }, { path: 'src/hello.js', deps: [] }] }
     const redirected = await run('src/entry.js', { cwd: tmp, env, graph })
     t.assert.notEqual(redirected.status, 0)
-    t.assert.match(redirected.stderr, /observed resolution '\.\/hello\.js' from src\/entry\.js \(\*\) mismatches the bundle/)
+    t.assert.match(redirected.stderr, /observed resolution '\.\/hello\.js' from src\/entry\.js \(react-native \(mainFields: react-native, browser, main\)\) mismatches the bundle/)
   }))
 
   test('bundle=load in node_modules scope tolerates an unknown edge from a workspace file, not from a package', withTmp(async (t, tmp) => {
@@ -662,7 +662,7 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
       loadGraph: loadGraph({ from: 'node_modules/fake-esm-pkg/index.js', dep: ['./index', 'node_modules/fake-esm-pkg/index.js'] }),
     })
     t.assert.notEqual(fromPackage.status, 0)
-    t.assert.match(fromPackage.stderr, /observed resolution '\.\/index' from node_modules\/fake-esm-pkg\/index\.js \(\*\) is not attested by the bundle/)
+    t.assert.match(fromPackage.stderr, /observed resolution '\.\/index' from node_modules\/fake-esm-pkg\/index\.js \(react-native \(mainFields: react-native, browser, main\)\) is not attested by the bundle/)
   }))
 
   test('capture refuses a second serialization (watch/dev-server rebuild)', withTmp(async (t, tmp) => {

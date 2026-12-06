@@ -601,7 +601,7 @@ test('inNodeModules classifies a real dependency in, a symlinked workspace sourc
 
 // Where builds resolve an edge apart, a bundler's resolution is keyed `bundler`, none `*`: a lookup naming no conditions
 // (a bundler's) takes it, Node's never does, nor is held to it, and a bundler's capture of it stays under it.
-test('the bundler key serves a lookup naming no conditions, never Node\'s', (t) => {
+test('a bundler\'s key serves its lookups, and one naming no conditions where bundlers agree, never Node\'s', (t) => {
   const tmp = mkdtempSync(join(tmpdir(), 'stasis-bundler-key-'))
   t.after(() => rmSync(tmp, { recursive: true, force: true }))
   const fixture = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'bundle-context-diverge')
@@ -609,30 +609,49 @@ test('the bundler key serves a lookup naming no conditions, never Node\'s', (t) 
   const parentURL = url('src/entry.js')
   const node = url('node_modules/dual/cjs.cjs')
   const bundler = url('node_modules/dual/esm.mjs')
-  const cap = new State(fixture, { scope: 'full', bundle: 'add' })
-  cap.addFile(parentURL, { format: 'commonjs', isEntry: true })
-  cap.addFile(node)
-  cap.addFile(bundler)
-  cap.addImport(parentURL, 'dual', bundler, { conditions: ['bundler'] })
-  cap.addImport(parentURL, 'dual', node, { conditions: ['node', 'import', 'module-sync', 'node-addons'] })
-  const bundleFile = join(tmp, 'stasis.code.br')
-  writeFileSync(bundleFile, brotliCompressSync(cap.sourceBundle.serialize()))
+  const browser = { conditions: ['module', 'browser'], mainFields: ['browser', 'main'] }
+  const worker = { conditions: ['module', 'worker'], mainFields: ['main'] }
+  const nodeImport = { conditions: ['node', 'import', 'module-sync', 'node-addons'] }
+  const written = (edges) => {
+    const cap = new State(fixture, { scope: 'full', bundle: 'add' })
+    cap.addFile(parentURL, { format: 'commonjs', isEntry: true })
+    cap.addFile(node)
+    cap.addFile(bundler)
+    for (const [target, lookup] of edges) cap.addImport(parentURL, 'dual', target, lookup)
+    const bundleFile = join(tmp, `${edges.length}.br`)
+    writeFileSync(bundleFile, brotliCompressSync(cap.sourceBundle.serialize()))
+    return bundleFile
+  }
+  const bundleFile = written([[bundler, browser], [node, nodeImport]])
+  t.assert.deepStrictEqual([...Bundle.parse(brotliDecompressSync(readFileSync(bundleFile)).toString('utf8')).imports.keys()].toSorted(), ['module, browser (mainFields: browser, main)', 'node, import, module-sync, node-addons'])
 
   const load = new State(fixture, { scope: 'full', lock: 'none', bundle: 'load', bundleFile })
   t.assert.equal(load.getImport(parentURL, 'dual').url, bundler)
-  t.assert.equal(load.getImport(parentURL, 'dual', { conditions: ['node', 'import', 'module-sync', 'node-addons'] }).url, node)
+  t.assert.equal(load.getImport(parentURL, 'dual', browser).url, bundler)
+  t.assert.throws(() => load.getImport(parentURL, 'dual', worker), { code: 'ERR_MODULE_NOT_FOUND' })
+  t.assert.equal(load.getImport(parentURL, 'dual', nodeImport).url, node)
   // Under conditions no key records, Node's, by its context: the bundler's alone would be none.
   t.assert.equal(load.getImport(parentURL, 'dual', { conditions: ['node', 'import', 'development'] }).url, node)
   t.assert.throws(() => load.getImport(parentURL, 'dual', { conditions: ['require', 'node', 'development'] }), { code: 'ERR_MODULE_NOT_FOUND' })
   // As Metro's resolution is checked against the bundle.
-  t.assert.doesNotThrow(() => load.assertImport(parentURL, 'dual', bundler))
-  t.assert.throws(() => load.assertImport(parentURL, 'dual', node), /mismatches the bundle/)
+  t.assert.doesNotThrow(() => load.assertImport(parentURL, 'dual', bundler, browser))
+  t.assert.throws(() => load.assertImport(parentURL, 'dual', node, browser), /mismatches the bundle/)
+  t.assert.throws(() => load.assertImport(parentURL, 'dual', bundler, worker), /is not attested by the bundle/)
 
+  // A capture naming no conditions goes under the bundler key resolving it so, and is refused where none does.
   const frozen = new State(fixture, { scope: 'full', lock: 'none', bundle: 'frozen', bundleFile })
   t.assert.doesNotThrow(() => frozen.addImport(parentURL, 'dual', bundler))
-  t.assert.equal(frozen.imports.get('*')?.get('src/entry.js')?.has('dual') ?? false, false, 'a bundler\'s capture stays under the bundler key')
+  t.assert.equal(frozen.imports.get('*')?.get('src/entry.js')?.has('dual') ?? false, false, 'a bundler\'s capture stays under its key')
+  t.assert.throws(() => frozen.addImport(parentURL, 'dual', node), /the builds that keep it apart resolve it to node_modules\/dual\/esm\.mjs \(module, browser \(mainFields: browser, main\)\)/)
   t.assert.doesNotThrow(() => frozen.addImport(parentURL, 'dual', node, { conditions: ['node', 'import', 'development'] }))
   t.assert.throws(() => frozen.addImport(parentURL, 'dual', bundler, { conditions: ['node', 'import', 'development'] }), /mismatches the frozen bundle/)
+
+  // Bundlers apart: each lookup by its own, and one naming none told to name one.
+  const apart = new State(fixture, { scope: 'full', lock: 'none', bundle: 'load', bundleFile: written([[bundler, browser], [node, worker]]) })
+  t.assert.equal(apart.getImport(parentURL, 'dual', browser).url, bundler)
+  t.assert.equal(apart.getImport(parentURL, 'dual', worker).url, node)
+  t.assert.throws(() => apart.getImport(parentURL, 'dual'), { code: 'ERR_STASIS_AMBIGUOUS_RESOLUTION' })
+  t.assert.throws(() => apart.getImport(parentURL, 'dual', nodeImport), { code: 'ERR_MODULE_NOT_FOUND' })
 })
 
 test('getImport reads an edge recorded under a symlinked workspace parent (canonical round-trip)', (t) => {

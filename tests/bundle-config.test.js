@@ -280,13 +280,14 @@ test('bundleCommand builds each of builds and writes their union: bundle:metro b
   t.assert.deepStrictEqual(Object.keys(lock.modules.get('.').files).toSorted(), ['a.android.js', 'a.ios.js', 'b.js', 'cli.js', 'index.js'])
 }))
 
-// Vite's production client build.
+// Vite's production client build, and the key its resolution of an edge builds resolve apart is under.
 const vite = { conditions: ['browser', 'production'], mainFields: ['browser', 'module', 'jsnext:main', 'jsnext', 'main'] }
+const viteKey = 'module, browser, production (mainFields: browser, module, jsnext:main, jsnext, main)'
 const nodeKeys = (target, extra = []) => ({ [['node', 'import', 'module-sync', 'node-addons', ...extra].join(', ')]: target, [['require', 'node', 'node-addons', ...extra, 'module-sync'].join(', ')]: target })
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('EXODUS_STASIS_') && key !== 'NODE_OPTIONS'))
 const runIn = (cwd, args, nodeOptions = '') => spawnSync(process.execPath, [cli, 'run', ...args], { cwd, env: { ...cleanEnv, NODE_OPTIONS: nodeOptions }, encoding: 'utf8' })
 
-test('bundleCommand keeps an edge builds resolve apart: none under `*`, a bundler\'s under the bundler key, each Node build\'s under its own conditions', withTmp(async (t, tmp) => {
+test('bundleCommand keeps an edge builds resolve apart: none under `*`, a bundler\'s under its conditions and mainFields, each Node build\'s under its own conditions', withTmp(async (t, tmp) => {
   const logs = "import { where } from './shared.js'\nconsole.log(where)\n"
   writeTree(tmp, {
     'package.json': { name: 'app', version: '1.0.0', type: 'module' },
@@ -299,7 +300,7 @@ test('bundleCommand keeps an edge builds resolve apart: none under `*`, a bundle
     'worker.js': logs,
   })
   const edge = (imports) => Object.fromEntries([...imports].map(([key, byParent]) => [key, byParent.get('shared.js')?.get('pkg')]).filter(([, to]) => to))
-  const both = { bundler: 'node_modules/pkg/index.browser.js', ...nodeKeys('node_modules/pkg/index.js') }
+  const both = { [viteKey]: 'node_modules/pkg/index.browser.js', ...nodeKeys('node_modules/pkg/index.js') }
   for (const builds of [[{ entries: ['app.js'], ...vite }, { entries: ['api.js'] }], [{ entries: ['api.js'] }, { entries: ['app.js'], ...vite }]]) {
     // eslint-disable-next-line no-await-in-loop -- each order's bundle read before the next overwrites it
     await bundleCommand({ cwd: tmp, lockfile: 'stasis.lock.json', builds })
@@ -327,10 +328,18 @@ test('bundleCommand keeps an edge builds resolve apart: none under `*`, a bundle
   const apart = readBundle(join(tmp, 'stasis.code.br')).imports
   t.assert.deepStrictEqual(edge(apart), { ...nodeKeys('node_modules/pkg/index.js'), ...nodeKeys('node_modules/pkg/index.browser.js', ['browser']) })
   t.assert.equal(apart.get('*').has('shared.js'), false)
-  // Bundlers' apart are looked up alike.
-  await t.assert.rejects(bundleCommand({ cwd: tmp, builds: [{ entries: ['app.js'], ...vite }, { entries: ['worker.js'], mainFields: ['main'] }] }), {
-    message: "bundleCommand: pkg from shared.js resolves to node_modules/pkg/index.browser.js for app.js and to node_modules/pkg/index.js for worker.js, and a bundle holds one resolution for a bundler's lookups and one for each set of Node's conditions: bundle them apart",
+  // Bundlers' apart each under its own, which stasis build is told to name.
+  await bundleCommand({ cwd: tmp, builds: [{ entries: ['app.js'], ...vite }, { entries: ['worker.js'], mainFields: ['main'] }] })
+  t.assert.deepStrictEqual(edge(readBundle(join(tmp, 'stasis.code.br')).imports), { [viteKey]: 'node_modules/pkg/index.browser.js', 'module (mainFields: main)': 'node_modules/pkg/index.js' })
+  await t.assert.rejects(buildCommand({ cwd: tmp, artifact: 'stasis.code.br', entry: 'app.js', platform: 'browser', output: join(tmp, 'out', 'app.js') }), (error) => {
+    t.assert.deepStrictEqual(error.cause.errors.map((e) => e.detail?.keys.toSorted()), [['module (mainFields: main)', viteKey]])
+    return true
   })
+  for (const [entry, options, where] of [['app.js', vite, 'browser'], ['worker.js', { mainFields: ['main'] }, 'node']]) {
+    // eslint-disable-next-line no-await-in-loop -- one esbuild at a time
+    await buildCommand({ cwd: tmp, artifact: 'stasis.code.br', entry, platform: 'browser', output: join(tmp, 'out', entry), ...options })
+    t.assert.match(readFileSync(join(tmp, 'out', entry), 'utf8'), new RegExp(`where = "${where}"`, 'u'), entry)
+  }
 
   // --add keeps them so where the bundle there keeps an edge apart, and refuses where its `*` edge could be either's.
   await bundleCommand({ cwd: tmp, builds: [{ entries: ['app.js'], ...vite }, { entries: ['api.js'] }] })
@@ -338,13 +347,71 @@ test('bundleCommand keeps an edge builds resolve apart: none under `*`, a bundle
   t.assert.deepStrictEqual(edge(readBundle(join(tmp, 'stasis.code.br')).imports), { ...both, ...nodeKeys('node_modules/pkg/index.js', ['worker']) })
   await bundleCommand({ cwd: tmp, add: true, entries: ['worker.js'] })
   t.assert.deepStrictEqual(edge(readBundle(join(tmp, 'stasis.code.br')).imports), { ...both, ...nodeKeys('node_modules/pkg/index.js', ['worker']) })
-  await t.assert.rejects(bundleCommand({ cwd: tmp, add: true, entries: ['worker.js'], mainFields: ['main'] }), {
-    message: "bundleCommand: pkg from shared.js resolves to node_modules/pkg/index.js for worker.js and to node_modules/pkg/index.browser.js for stasis.code.br, and a bundle holds one resolution for a bundler's lookups and one for each set of Node's conditions: bundle them apart",
-  })
+  await bundleCommand({ cwd: tmp, add: true, entries: ['worker.js'], mainFields: ['main'] })
+  t.assert.deepStrictEqual(edge(readBundle(join(tmp, 'stasis.code.br')).imports), { ...both, ...nodeKeys('node_modules/pkg/index.js', ['worker']), 'module (mainFields: main)': 'node_modules/pkg/index.js' })
   await bundleCommand({ cwd: tmp, entries: ['app.js'], ...vite })
   await t.assert.rejects(bundleCommand({ cwd: tmp, add: true, entries: ['api.js'] }), {
     message: "bundleCommand: pkg from shared.js resolves to node_modules/pkg/index.browser.js in stasis.code.br, which records none of its builds as resolving it so, and apart in this one: bundle api.js, app.js in one run, which keeps each build's resolution",
   })
+}))
+
+test('a frozen lockfile holds a Node run under conditions no key records to the import and the require() its edges resolve apart', withTmp(async (t, tmp) => {
+  writeTree(tmp, {
+    'package.json': { name: 'app', version: '1.0.0', type: 'module' },
+    'node_modules/dual/package.json': { name: 'dual', version: '1.0.0', exports: { require: './c.cjs', import: './m.js' } },
+    'node_modules/dual/c.cjs': "module.exports = 'cjs'\n",
+    'node_modules/dual/m.js': "export default 'esm'\n",
+    'legacy.cjs': "const cjs = require('dual')\nmodule.exports = import('dual').then((esm) => [esm.default, cjs])\n",
+    'api.js': "import both from './legacy.cjs'\nconsole.log(...await both)\n",
+  })
+  await bundleCommand({ cwd: tmp, lockfile: 'stasis.lock.json', builds: [{ entries: ['api.js'] }] })
+  const imports = Lockfile.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf8')).imports
+  t.assert.deepStrictEqual(Object.fromEntries([...imports].map(([key, byParent]) => [key, byParent.get('legacy.cjs')?.get('dual')]).filter(([, to]) => to)), {
+    'node, import, module-sync, node-addons': 'node_modules/dual/m.js',
+    'require, node, node-addons, module-sync': 'node_modules/dual/c.cjs',
+  })
+  rmSync(join(tmp, 'stasis.code.br'))
+  for (const options of ['', '--conditions=development']) {
+    const run = runIn(tmp, ['--lock=frozen', 'api.js'], options)
+    t.assert.equal(run.stdout, 'esm cjs\n', `${options}: ${run.stderr}`)
+  }
+}))
+
+test('a config\'s bundler entries under different conditions share a bundle, and stasis build takes each\'s own', withTmp(async (t, tmp) => {
+  const logs = "import { where } from './shared.js'\nconsole.log(where)\n"
+  writeTree(tmp, {
+    'package.json': { name: 'app', version: '1.0.0', type: 'module' },
+    'node_modules/pkg/package.json': { name: 'pkg', version: '1.0.0', exports: { worker: './index.worker.js', browser: './index.browser.js', default: './index.js' } },
+    'node_modules/pkg/index.browser.js': "export const where = 'browser'\n",
+    'node_modules/pkg/index.worker.js': "export const where = 'worker'\n",
+    'node_modules/pkg/index.js': "export const where = 'node'\n",
+    'shared.js': "export { where } from 'pkg'\n",
+    'app.js': logs,
+    'worker.js': logs,
+    'api.js': logs,
+    // Carried (`extra`), so stasis build reads each entry's options.
+    'stasis.config.json': { extra: [], entries: { 'app.js': vite, 'worker.js': { conditions: 'worker', mainFields: 'browser,module,main' }, 'api.js': {} } },
+  })
+  const bundled = spawnSync(process.execPath, [cli, 'bundle', '--lockfile=stasis.lock.json', 'app.js', 'worker.js', 'api.js'], { cwd: tmp, env: cleanEnv, encoding: 'utf8' })
+  t.assert.equal(bundled.status, 0, bundled.stderr)
+  const edge = (imports) => Object.fromEntries([...imports].map(([key, byParent]) => [key, byParent.get('shared.js')?.get('pkg')]).filter(([, to]) => to))
+  const each = {
+    [viteKey]: 'node_modules/pkg/index.browser.js',
+    'module, worker (mainFields: browser, module, main)': 'node_modules/pkg/index.worker.js',
+    ...nodeKeys('node_modules/pkg/index.js'),
+  }
+  t.assert.deepStrictEqual(edge(readBundle(join(tmp, 'stasis.code.br')).imports), each)
+  t.assert.deepStrictEqual(edge(Lockfile.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf8')).imports), each)
+  for (const [entry, platform, where] of [['app.js', 'browser', 'browser'], ['worker.js', 'browser', 'worker'], ['api.js', 'node', 'node']]) {
+    // eslint-disable-next-line no-await-in-loop -- one esbuild at a time
+    await buildCommand({ cwd: tmp, artifact: 'stasis.code.br', entry, platform, output: join(tmp, 'out', entry) })
+    t.assert.match(readFileSync(join(tmp, 'out', entry), 'utf8'), new RegExp(`where = "${where}"`, 'u'), entry)
+  }
+  // Never a bundler's, its condition named or not.
+  for (const options of ['', '--conditions=worker']) {
+    const run = runIn(tmp, ['--lock=frozen', '--bundle=load', 'api.js'], options)
+    t.assert.equal(run.stdout, 'node\n', `${options}: ${run.stderr}`)
+  }
 }))
 
 test('bundleCommand keeps a bundler\'s resolution apart where a Node build resolves an edge under require() and import() apart, or misses it', withTmp(async (t, tmp) => {
@@ -365,11 +432,11 @@ test('bundleCommand keeps a bundler\'s resolution apart where a Node build resol
   const { imports } = readBundle(join(tmp, 'stasis.code.br'))
   const edges = (parent, spec) => Object.fromEntries([...imports].map(([key, byParent]) => [key, byParent.get(parent)?.get(spec)]).filter(([, to]) => to))
   t.assert.deepStrictEqual(edges('legacy.cjs', 'dual'), {
-    'bundler': 'node_modules/dual/c.cjs',
+    [viteKey]: 'node_modules/dual/c.cjs',
     'node, import, module-sync, node-addons': 'node_modules/dual/m.js',
     'require, node, node-addons, module-sync': 'node_modules/dual/c.cjs',
   })
-  t.assert.deepStrictEqual(edges('probe.js', 'web'), { bundler: 'node_modules/web/web.js' })
+  t.assert.deepStrictEqual(edges('probe.js', 'web'), { [viteKey]: 'node_modules/web/web.js' })
   // Under conditions no key records, Node's resolution by its context, and its miss a miss.
   for (const options of ['', '--conditions=development']) {
     const run = runIn(tmp, ['--lock=ignore', '--bundle=load', 'api.js'], options)

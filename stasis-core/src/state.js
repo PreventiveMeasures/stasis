@@ -11,7 +11,7 @@ import { parseShard, serializeShard } from './shard.js'
 import { bundledIntegrity, canonicalizePath, inScope, sha512integrity, readFileSyncMaybe, noupsert, realContained } from './state-util.js'
 import { compressBundleText } from './brotli.js'
 import { parseBundleFile } from './bundle-file.js'
-import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, BUNDLER_KEY, isBundlerKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, splitNodeModulesPath, toPosix, unionImports, upsert, upsertFormat, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, stylesheetFormat } from './util.js'
+import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, bundlerKey, isBundlerKey, keyParts, parseKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, splitNodeModulesPath, toPosix, unionImports, upsert, upsertFormat, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, stylesheetFormat } from './util.js'
 import { detectRepo, inNamespaceOf, invalidPackageConfig, isPackagesManifest, manifestIdentity, namedManifestOf, packageJSONStat, packageJSONText, packageRepo, readModuleManifest, scopeManifestOf, vendoredPackageOf } from './bundle-util.js'
 import { classifiedFiles, expandExtra, fileKind } from './add.js'
 import { linksOn, moduleExcluder } from './policy.js'
@@ -37,14 +37,15 @@ function readPackageJSON(host, pkgAbsolute) {
 const TYPED_FORMATS = { __proto__: null, '.js': { commonjs: 'commonjs', module: 'module' }, '.ts': { commonjs: 'commonjs-typescript', module: 'module-typescript' } }
 
 function resolutionContext(conditions) {
-  const list = typeof conditions === 'string' ? conditions.split(' (with: ')[0].split(', ') : conditions
+  if (typeof conditions === 'string' && isBundlerKey(conditions)) return null
+  const list = typeof conditions === 'string' ? keyParts(conditions)[0].split(', ') : conditions
   const asImport = list.includes('import')
   if (asImport === list.includes('require')) return null
   return asImport ? 'import' : 'require'
 }
 
-// A lookup naming no conditions is a bundler's, as is one by the bundler key.
-const bundlerLookup = (key) => key.split(' (with: ')[0] === '*' || isBundlerKey(key)
+// A lookup naming Node's conditions, never served a bundler's resolution.
+const nodeLookup = (key) => keyParts(key)[0] !== '*' && !isBundlerKey(key)
 
 // A bare specifier reads `exports` conditions (its own name's included), a `#` one `imports`'.
 function readsConditions(specifier) {
@@ -52,6 +53,37 @@ function readsConditions(specifier) {
   if (specifier.startsWith('#')) return true
   return !(specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../') ||
     specifier.startsWith('/') || /^[a-z][a-z\d+.-]*:/i.test(specifier))
+}
+
+const distinctTargets = (files) => files.filter((file, i) => files.findIndex((other) => importTargetsEqual(file, other)) === i)
+
+// The bundler keys' resolutions of an edge, each [key, target], under the import attributes `suffix` gives.
+const bundlerResolutions = (imports, parent, spec, suffix) => [...imports]
+  .filter(([key]) => isBundlerKey(key) && keyParts(key)[1] === suffix)
+  .map(([key, byParent]) => [key, byParent.get(parent)?.get(spec)])
+  .filter(([, target]) => target !== undefined)
+
+// Where neither a lookup's key nor `*` records an edge: the one resolution of the keys it may take, Node's never a
+// bundler's, and where conditions decide (readsConditions) its own context's (import, require) if the other's differs. A
+// relative edge resolves alike under either context, as a capture's replay can ask it (tsx's CJS lane does). Null where
+// they disagree.
+function agreedResolution(imports, parent, spec, key) {
+  const context = resolutionContext(key)
+  const contextual = context !== null && readsConditions(spec)
+  const matches = []
+  const own = []
+  for (const [other, byParent] of imports) {
+    const file = byParent.get(parent)?.get(spec)
+    if (file === undefined || (nodeLookup(key) && isBundlerKey(other))) continue
+    const otherContext = resolutionContext(other)
+    if (contextual && otherContext !== null && otherContext !== context) continue
+    matches.push(file)
+    if (context !== null && otherContext === context) own.push(file)
+  }
+  const all = distinctTargets(matches)
+  if (all.length <= 1) return all[0]
+  const mine = distinctTargets(own)
+  return mine.length === 1 ? mine[0] : null
 }
 
 // Anchored against `/${file}`, so a project-root file merely ending in `@exodus/stasis-core/...` isn't matched.
@@ -387,21 +419,22 @@ export class State {
     }
   }
 
-  // An observed edge from a workspace parent in node_modules scope may be unknown.
+  // Held to what a lookup by its key takes, as getImport serves it. An observed edge from a workspace parent in
+  // node_modules scope may be unknown.
   #assertAttestedResolution(attestation, source, { key, parent, specifier }, file, { what = 'observed', targetPlatform } = {}) {
     const edge = `'${specifier}' from ${parent} (${key})`
-    let attested = attestation.get(key)?.get(parent)?.get(specifier)
-    if (attested === undefined && bundlerLookup(key)) attested = attestation.get(BUNDLER_KEY)?.get(parent)?.get(specifier)
-    if (attested === undefined) {
-      // Node's lookups are never held to a bundler's resolution.
-      const keyed = attestation.entries().filter(([attestedKey]) => bundlerLookup(key) || !isBundlerKey(attestedKey))
-      const targets = new Set(keyed.map(([, parents]) => parents.get(parent)?.get(specifier)))
-      targets.delete(undefined)
-      if (targets.size === 0 && what === 'observed' && !this.config.full && !hasNodeModulesSegment(parent)) return
-      assert.ok(targets.size > 0, `${what} resolution ${edge} is not attested by the ${source}`)
-      assert.ok(targets.size === 1, `${what} resolution ${edge} is attested inconsistently across condition sets in the ${source}`)
-      ;[attested] = targets
+    const [base, suffix] = keyParts(key)
+    const at = (other) => attestation.get(other)?.get(parent)?.get(specifier)
+    let attested = at(key) ?? (base === '*' ? undefined : at(`*${suffix}`))
+    if (attested === undefined && !isBundlerKey(key)) {
+      // Kept apart, a bundle's `*` edge would serve Node's lookups a bundler's resolution.
+      const apart = base === '*' && what === 'bundle' && bundlerResolutions(attestation, parent, specifier, suffix).length > 0
+      assert.ok(!apart, `${what} resolution ${edge} is kept apart by the ${source}, which records none under '*'`)
+      attested = agreedResolution(attestation, parent, specifier, key)
     }
+    if (attested === undefined && what === 'observed' && !this.config.full && !hasNodeModulesSegment(parent)) return
+    assert.ok(attested !== undefined, `${what} resolution ${edge} is not attested by the ${source}`)
+    assert.ok(attested !== null, `${what} resolution ${edge} is attested inconsistently across condition sets in the ${source}`)
     if (targetPlatform !== undefined && attested instanceof Map && !(file instanceof Map)) {
       attested = attested.get(targetPlatform)
       assert.ok(attested !== undefined, `${what} resolution ${edge} is not attested for platform '${targetPlatform}' by the ${source}`)
@@ -974,9 +1007,9 @@ export class State {
     return this.#loaderFormat(this.#canonicalFile(url))
   }
 
-  #conditionsKey(conditions, importAttributes) {
-    const cond = conditions === '*' ? '*' : conditions.join(', ')
-    assert.ok(!cond.includes('(') && !cond.includes(')'), 'conditions must not contain "(" or ")"')
+  #conditionsKey(conditions, importAttributes, mainFields) {
+    const cond = mainFields === undefined ? conditions === '*' ? '*' : conditions.join(', ') : bundlerKey(conditions, mainFields)
+    assert.ok(mainFields !== undefined || (!cond.includes('(') && !cond.includes(')')), 'conditions must not contain "(" or ")"')
     const attrs = importAttributes ? Object.entries(importAttributes) : []
     if (attrs.length === 0) return cond
     const sorted = Object.fromEntries(attrs.toSorted(([a], [b]) => (a < b ? -1 : 1)))
@@ -994,51 +1027,68 @@ export class State {
     return rel.startsWith('.') ? rel : `./${rel}`
   }
 
-  #edgeOf(parentURL, specifier, conditions, importAttributes, requiresParent) {
-    if (conditions !== '*') assert.ok(Array.isArray(conditions))
+  // A lookup by a bundler's conditions names its `mainFields` too (bundlerLookupOf).
+  #edgeOf(parentURL, specifier, { conditions, importAttributes, mainFields }, requiresParent) {
+    if (conditions !== '*' || mainFields !== undefined) assert.ok(Array.isArray(conditions))
     assert.ok(parentURL, requiresParent)
     return {
       parent: this.#canonicalFile(parentURL),
       specifier: this.#canonicalSpecifier(parentURL, specifier),
-      key: this.#conditionsKey(conditions, importAttributes),
+      key: this.#conditionsKey(conditions, importAttributes, mainFields),
     }
   }
 
-  addImport(parentURL, specifier, url, { conditions = '*', format, importAttributes } = {}) {
-    if (this.#requireConditions === null && Array.isArray(conditions) && resolutionContext(conditions) === 'require') {
+  addImport(parentURL, specifier, url, { conditions = '*', mainFields, format, importAttributes } = {}) {
+    if (this.#requireConditions === null && mainFields === undefined && Array.isArray(conditions) && resolutionContext(conditions) === 'require') {
       this.#requireConditions = conditions
     }
-    const edge = this.#edgeOf(parentURL, specifier, conditions, importAttributes, 'addImport requires a parent (entries go through addFile)')
-    // A bundler's capture of an edge its lockfile keys apart stays apart: under `*`, Node's lookups would fall back to it.
-    if (edge.key === '*' && [this.#lock, ...this.#frozenBy.map(([, held]) => held)].some((held) => held?.imports.get(BUNDLER_KEY)?.get(edge.parent)?.has(edge.specifier))) {
-      edge.key = BUNDLER_KEY
-    }
+    const edge = this.#edgeOf(parentURL, specifier, { conditions, importAttributes, mainFields }, 'addImport requires a parent (entries go through addFile)')
     const file = this.#canonicalFile(url)
-    // Hashes can't see a redirect to another attested file.
-    for (const [source, { imports }] of this.#frozenBy) this.#assertAttestedResolution(imports, source, edge, file)
-
-    noupsert(nestedMap(nestedMap(this.imports, edge.key), edge.parent), edge.specifier, file)
+    // A capture naming no conditions of an edge kept apart goes under the bundler keys resolving it so: under `*`, Node's
+    // lookups would fall back to it.
+    const [base, suffix] = keyParts(edge.key)
+    const kept = base !== '*' ? [] : [this.#lock, ...this.#frozenBy.map(([, held]) => held), this]
+      .flatMap((held) => (held === null ? [] : bundlerResolutions(held.imports, edge.parent, edge.specifier, suffix)))
+    const alike = new Set(kept.filter(([, target]) => importTargetsEqual(target, file)).map(([key]) => key))
+    if (kept.length > 0 && alike.size === 0) {
+      throw new Error(`'${edge.specifier}' from ${edge.parent} resolves to ${file}, and the builds that keep it apart resolve it to ${kept.map(([key, target]) => `${typeof target === 'string' ? target : JSON.stringify(Object.fromEntries(target))} (${key})`).join(', ')}: bundle it anew`)
+    }
+    for (const key of kept.length > 0 ? alike : [edge.key]) {
+      const keyed = { ...edge, key }
+      // Hashes can't see a redirect to another attested file.
+      for (const [source, { imports }] of this.#frozenBy) this.#assertAttestedResolution(imports, source, keyed, file)
+      noupsert(nestedMap(nestedMap(this.imports, key), edge.parent), edge.specifier, file)
+    }
     if (format) {
       this.#checkUnreadPath(file)
       upsertFormat(this.formats, file, format)
     }
   }
 
-  assertImport(parentURL, specifier, url, { conditions = '*', importAttributes, platform: targetPlatform } = {}) {
+  assertImport(parentURL, specifier, url, { conditions = '*', mainFields, importAttributes, platform: targetPlatform } = {}) {
     assert.ok(this.config.loadBundle, 'assertImport checks a resolution against a loaded bundle (bundle=load)')
-    const edge = this.#edgeOf(parentURL, specifier, conditions, importAttributes, 'assertImport requires a parent')
+    const edge = this.#edgeOf(parentURL, specifier, { conditions, importAttributes, mainFields }, 'assertImport requires a parent')
     this.#assertAttestedResolution(this.imports, 'bundle', edge, this.#canonicalFile(url), { targetPlatform })
   }
 
-  getImport(parentURL, specifier, { conditions = '*', importAttributes, platform } = {}) {
-    const { parent, specifier: spec, key } = this.#edgeOf(parentURL, specifier, conditions, importAttributes, 'getImport requires a parent')
+  getImport(parentURL, specifier, { conditions = '*', mainFields, importAttributes, platform } = {}) {
+    const { parent, specifier: spec, key } = this.#edgeOf(parentURL, specifier, { conditions, importAttributes, mainFields }, 'getImport requires a parent')
     // Static bundles store edges under '*' (Node's condition set is unpredictable); the precise key wins. Where builds
-    // resolve an edge apart, none is under '*': a bundler's lookup takes the bundler's, Node's its own conditions'.
+    // resolve an edge apart, none is under '*': a lookup naming no conditions takes the bundlers' where they agree.
+    const [base, suffix] = keyParts(key)
     let file = this.imports.get(key)?.get(parent)?.get(spec)
-    if (file === undefined && bundlerLookup(key)) file = this.imports.get(BUNDLER_KEY)?.get(parent)?.get(spec)
-    if (file === undefined && key !== '*') file = this.imports.get('*')?.get(parent)?.get(spec)
+    if (file === undefined && base !== '*') file = this.imports.get(`*${suffix}`)?.get(parent)?.get(spec)
+    if (file === undefined && base === '*') {
+      const kept = bundlerResolutions(this.imports, parent, spec, suffix)
+      if (distinctTargets(kept.map(([, target]) => target)).length > 1) {
+        const keys = kept.map(([other]) => keyParts(other)[0])
+        throw Object.assign(new Error(`Resolution of '${spec}' from ${parent} differs between the builds a bundle keeps it for: look it up by one's conditions and mainFields (${keys.join('; ')})`), { code: 'ERR_STASIS_AMBIGUOUS_RESOLUTION', keys })
+      }
+      file = kept[0]?.[1]
+    }
     if (file === undefined) {
-      if (this.config.loadBundle) {
+      // A bundler's lookup never takes Node's.
+      if (this.config.loadBundle && mainFields === undefined) {
         const abs = this.resolveBundled(parentURL, spec, { conditions })
         if (abs !== undefined) return { url: pathToFileURL(abs).toString(), format: this.#loaderFormat(relative(this.root, abs)) }
       }
@@ -1061,23 +1111,7 @@ export class State {
   resolveBundled(parentURL, specifier, { conditions = '*' } = {}) {
     const parent = this.#canonicalFileMaybe(parentURL)
     if (parent === undefined) return undefined
-    const spec = this.#canonicalSpecifier(parentURL, specifier)
-    const context = resolutionContext(conditions)
-    // A relative edge resolves alike under either context, as a capture's replay can ask it (tsx's CJS lane does).
-    const contextual = context !== null && readsConditions(spec)
-    const matches = new Set()
-    const ownContext = new Set()
-    for (const [key, byParent] of this.imports) {
-      const file = byParent.get(parent)?.get(spec)
-      if (file === undefined || (conditions !== '*' && isBundlerKey(key))) continue
-      const keyContext = resolutionContext(key)
-      if (contextual && keyContext !== null && keyContext !== context) continue
-      matches.add(file)
-      if (context !== null && keyContext === context) ownContext.add(file)
-    }
-    const candidates = matches.size === 1 ? matches : ownContext
-    if (candidates.size !== 1) return undefined
-    const [only] = candidates
+    const only = agreedResolution(this.imports, parent, this.#canonicalSpecifier(parentURL, specifier), conditions === '*' ? '*' : conditions.join(', '))
     return typeof only === 'string' ? resolve(this.root, only) : undefined
   }
 
@@ -1439,20 +1473,15 @@ export class State {
         this.addFsStat(pathToFileURL(absolute).toString(), kind)
       } catch { /* gone/dangling, or a kind conflict with the root's capture */ }
     }
-    for (const [conditions, byParent] of shard.imports) {
-      // Reverse #conditionsKey, so attributed edges merge under the child's key.
-      const withAt = conditions.indexOf(' (with: ')
-      const condStr = withAt === -1 ? conditions : conditions.slice(0, withAt)
-      let importAttributes
-      if (withAt !== -1) {
-        try { importAttributes = JSON.parse(conditions.slice(withAt + ' (with: '.length, -1)) } catch { /* leave undefined */ }
-      }
-      const cond = condStr === '*' ? '*' : condStr.split(', ')
+    for (const [key, byParent] of shard.imports) {
+      // Reverse #conditionsKey, so each edge merges under the child's key.
+      let lookup
+      try { lookup = parseKey(key) } catch { continue }
       for (const [parent, specs] of byParent) {
         const parentURL = this.#urlOf(parent)
         for (const [specifier, file] of specs) {
           const url = this.#urlOf(file)
-          try { this.addImport(parentURL, specifier, url, { conditions: cond, importAttributes }) } catch { /* skipped */ }
+          try { this.addImport(parentURL, specifier, url, lookup) } catch { /* skipped */ }
         }
       }
     }

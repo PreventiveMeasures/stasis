@@ -6,7 +6,7 @@ artifact's **recorded import graph exactly**, not esbuild's resolution, and
 takes every module's bytes from the artifact.
 
 ```sh
-stasis build --output=(dir|file.js) [--format=(esm|cjs|iife)] [--platform=(node|browser|neutral|hermes)] [--babel|--flow] [--minify] [--sourcemap] [--define=K=V ...] [--external=pkg ...] [--loader=.ext:name ...] [--metro=(ios|android|...) [--assets-dest=dir]] path/to/(stasis.code.br|stasis.lock.json|name.stasis.tgz) [entry]
+stasis build --output=(dir|file.js) [--format=(esm|cjs|iife)] [--platform=(node|browser|neutral|hermes)] [--babel|--flow] [--minify] [--sourcemap] [--define=K=V ...] [--external=pkg ...] [--loader=.ext:name ...] [--metro=(ios|android|...) [--assets-dest=dir]] [--conditions=a,b] [--mainFields=a,b] path/to/(stasis.code.br|stasis.lock.json|name.stasis.tgz) [entry]
 ```
 
 The first argument (**required**) is the artifact to build from, the second
@@ -16,7 +16,7 @@ The first argument (**required**) is the artifact to build from, the second
 | - | - |
 | `--output` / `-o` (**required**) | Where to write. A path ending in `.js`/`.cjs`/`.mjs` names a single file; anything else is a directory. |
 | `--format` | esbuild output format `esm`\|`cjs`\|`iife`. Default `esm` (`iife` under `--platform=hermes`). |
-| `--platform` | Target platform `node`\|`browser`\|`neutral` (esbuild's), or `hermes`. Default `node`, under which, without `--metro`, an import is looked up as `stasis run` looks it up: by Node's conditions where the artifact records it under them (a `require()` and an `import()` resolving apart, or a Node build's resolution beside a bundler's), else by its `"*"` key, never by a bundler's. Under the others, or `--metro`, by its `"bundler"` key (a bundler's, where builds resolve it apart), else its `"*"` key. See [Hermes](#hermes---platformhermes). |
+| `--platform` | Target platform `node`\|`browser`\|`neutral` (esbuild's), or `hermes`. Default `node`, under which, without `--metro` or `--mainFields`, an import is looked up as `stasis run` looks it up: by Node's conditions (and `--conditions`) where the artifact records it under them (a `require()` and an `import()` resolving apart, or a Node build's resolution beside a bundler's), else by its `"*"` key, never by a bundler's. Under the others, by its `"*"` key, else the target of the bundler keys it's kept apart under, where they agree. See [Hermes](#hermes---platformhermes). |
 | `--babel` | Transform every code file with the project's own `babel.config.*` before bundling. See [`--babel`](#the-projects-babel-config---babel). |
 | `--flow` | Strip Flow types from `.js`/`.cjs`/`.mjs`/`.jsx` files marked `@flow` or that esbuild can't parse. On under `--metro` (not with `--babel`). See [Flow](#flow). |
 | `--minify`, `--sourcemap` | Forwarded to esbuild. |
@@ -25,6 +25,7 @@ The first argument (**required**) is the artifact to build from, the second
 | `--loader=.EXT:NAME` (repeatable) | esbuild [loader](https://esbuild.github.io/api/#loader) override for an extension, e.g. `--loader=.js:jsx`, `--loader=.png:dataurl`. See [JSX in `.js`/`.ts`](#jsx-in-jsts). |
 | `--metro=PLATFORM` | Build a `--metro` bundle for one platform, as Metro's release build does. See [Metro](#metro---metroplatform). |
 | `--assets-dest=DIR` | With `--metro`: copy the assets' files to `DIR` as `react-native bundle --assets-dest` does. |
+| `--conditions=a,b`, `--mainFields=a,b` | The entry's build's, as `stasis bundle` took them: an import builds resolve apart is looked up by its key (see [`imports`](file-formats.md#stasiscodebr)), a bundler's (`--mainFields`) whatever the platform, a Node build's (`--conditions` alone) under `--platform=node`. Where the artifact keeps an import apart for several bundler builds, a build naming none fails, naming each one's flags. Not with `--metro`, which looks up Metro's own. |
 
 ## Entry options (`stasis.config.json`)
 
@@ -39,6 +40,7 @@ built, the entry's options below become flags:
 | `"flow": true` | `--flow`, unless `--babel` |
 | `"define": ["K=V", ...]` | `--define=K=V` for each |
 | `"metro": true` | `--metro=PLATFORM` for its one `platforms` entry, with all `--metro` implies. With several, `--metro` is required |
+| `"conditions"`, `"mainFields"` | `--conditions`, `--mainFields`, unless either is given |
 
 ```json
 { "extra": [], "entries": { "index.js": { "metro": true, "platforms": ["ios", "android"], "define": ["process.env.API=\"https://api.example.com\""] } } }

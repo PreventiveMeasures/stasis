@@ -22,7 +22,7 @@ import { installedRecords, nameAt, pinInstalled } from '../installed.js'
 import { State } from '@exodus/stasis-core/state'
 import { bundledIntegrity, readFileSyncMaybe } from '@exodus/stasis-core/state-util'
 import { checkoutCommit, detectRepo, normalizeEntries, packageLookup, packageJSONStat, packageType, parseGithubRepository, readJson, readModuleManifest, readPackageJson, readRegularFileOrNull, scopeManifestOf } from '@exodus/stasis-core/bundle-util'
-import { attestsAny, BUNDLE_FILE, BUNDLER_KEY, bundleFileOf, CONFIG_FILE, ROOT_FILES, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo } from '@exodus/stasis-core/util'
+import { attestsAny, BUNDLE_FILE, bundlerKey, bundlerLookupOf, isBundlerKey, keyParts, METRO_MAIN_FIELDS, bundleFileOf, CONFIG_FILE, ROOT_FILES, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo } from '@exodus/stasis-core/util'
 import { diskHost } from '@exodus/stasis-core/host'
 import { linksOn, moduleExcluder, parsePolicy, recordedIn } from '@exodus/stasis-core/policy'
 import { compressBundleText, parseBundleBytes } from '@exodus/stasis-core/brotli'
@@ -679,8 +679,6 @@ function innermostRootOf(baseDir, files, root, host) {
   return root
 }
 
-const METRO_MAIN_FIELDS = ['react-native', 'browser', 'main']
-
 // Loaded by a React Native app's build though nothing the app imports reaches them.
 const METRO_CONFIG_FILE = 'metro.config.js'
 const METRO_CONFIG_FILES = [METRO_CONFIG_FILE, 'react-native.config.js']
@@ -705,11 +703,8 @@ const BABEL_TOOLCHAIN = [{ name: '@react-native/metro-babel-transformer', via: [
 const STASIS_METRO_TRANSFORMERS = ['metro-transformer.js', 'metro-babel-transformer.js']
 const NODE_REQUIRE_CONDITIONS = new Set(['require', 'node', 'node-addons', 'module-sync'])
 const REQUIRE_KEY = [...NODE_REQUIRE_CONDITIONS].join(', ')
-// What esbuild and webpack 5 both assert besides `import`/`require` and `default`, which Node and Metro never do.
-const BUNDLER_CONDITIONS = ['module']
-
 export function fieldResolverFor(platform, { mainFields, metro, conditions = [], ...options }) {
-  const extras = metro ? ['react-native', ...(platform === 'web' ? ['browser'] : [])] : [...new Set([...BUNDLER_CONDITIONS, ...conditions])]
+  const extras = metro ? ['react-native', ...(platform === 'web' ? ['browser'] : [])] : bundlerLookupOf({ conditions }).conditions
   const fields = metro ? METRO_MAIN_FIELDS : mainFields
   const resolver = createFieldResolver({ ...options, mainFields: fields, platform, preferNative: platform !== null && platform !== 'web', conditions: resolveConditions('commonjs', extras), metro })
   return { extras, mainFields: fields, resolver }
@@ -1255,7 +1250,8 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
   // Node's configs and toolchain: edges keyed by Node's conditions, as the Metro plugin's run records them.
   const keyedResolutions = new Map()
   const keyedFrom = (key, parent) => nestedMap(nestedMap(keyedResolutions, key), parent)
-  const configMissed = new Map()
+  // What Node scans of them: where it resolves an import of one apart from Metro, or misses it, Metro's is kept apart.
+  const configScanned = new Set()
   const configReached = new Set()
   const configOnly = new Set()
   const configsAt = performance.now()
@@ -1288,14 +1284,14 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
       if (relWithin(real) !== null) configs.push(real)
     }
     const traceNode = (roots) => {
-      const { scanner, leftOut } = scanWithin(roots, { resources: resourceSet, host }, 'configs and toolchain')
+      const { scanner } = scanWithin(roots, { resources: resourceSet, host }, 'configs and toolchain')
       redirectsOf(scanner.files, redirects)
       for (const [url, info] of scanner.files) {
         const abs = pathOf(url)
         if (!reached.has(abs)) configOnly.add(toRel(abs))
         configReached.add(reach(abs, info.resource, info.format))
+        if (!info.resource) configScanned.add(toRel(abs))
       }
-      for (const u of [...scanner.unresolved, ...leftOut]) if (u.spec !== undefined) configMissed.set(`${toRel(pathOf(u.parentURL))}\0${u.spec}`, u)
       for (const [key, byParent] of scanner.imports) {
         for (const [parentURL, specs] of byParent) {
           const keyed = keyedFrom(key, toRel(pathOf(parentURL)))
@@ -1520,12 +1516,22 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     return distinct.size === 1 ? [...distinct][0] : new Map([...byPlatform].toSorted((a, b) => (a[0] < b[0] ? -1 : 1)))
   }
   const resolutions = new Map([...edges].map(([parent, bySpec]) => [parent, new Map([...bySpec].map(([spec, to]) => [spec, collapsed(to)]))]))
-  // Where Node misses a config's import Metro resolves for the app, the app's '*' edge would serve Node Metro's file.
-  for (const [key, { parentURL, spec }] of configMissed) {
-    if (!resolutions.get(key.slice(0, key.indexOf('\0')))?.has(spec)) continue
-    throw new Error(
-      `${spec} from ${displayPath(parentURL, baseDir)} resolves under Metro, for the app, and not under Node, for the project's configs`
-    )
+  // Where Node, for the project's configs, resolves an import Metro resolves for the app apart, or misses it, Metro's
+  // goes under its own key: under `*`, Node's lookups would fall back to it.
+  if (metro) {
+    const { conditions: metroConditions, mainFields: metroFields } = bundlerLookupOf({ metro })
+    const metroKey = bundlerKey(metroConditions, metroFields)
+    const nodeKeyed = [...keyedResolutions.values()]
+    for (const [parent, specs] of resolutions) {
+      if (!configScanned.has(parent)) continue
+      for (const [spec, target] of specs) {
+        const nodes = nodeKeyed.map((byParent) => byParent.get(parent)?.get(spec)).filter((node) => node !== undefined)
+        if (nodes.length > 0 && nodes.every((node) => importTargetsEqual(node, target))) continue
+        specs.delete(spec)
+        keyedFrom(metroKey, parent).set(spec, target)
+      }
+      if (specs.size === 0) resolutions.delete(parent)
+    }
   }
 
   const rootPkg = readJson(join(baseDir, 'package.json'), host) ?? {}
@@ -1654,65 +1660,82 @@ function pinnedOf(built, root) {
 }
 
 // Where builds resolve an edge apart, the keys each looks its resolution up by: a State-built one's, Node's conditions;
-// a bundler's (--mainFields, --metro), whose lookups name none, the bundler key.
-const apartKeys = (build, built) => (built.stateBuilt ? ['require', 'import'].map((kind) => [...nodeConditions(kind, cleanConditions(build.conditions ?? []))].join(', ')) : [BUNDLER_KEY])
+// a bundler's (--mainFields, --metro), its conditions and mainFields. Other builds' edges are never `*`'s.
+function apartKeys(build, built) {
+  if (built.stateBuilt) return ['require', 'import'].map((kind) => [...nodeConditions(kind, cleanConditions(build.conditions ?? []))].join(', '))
+  if (!build.metro && build.mainFields === undefined) return []
+  const { conditions, mainFields } = bundlerLookupOf(build)
+  return [bundlerKey(conditions, mainFields)]
+}
 const shownTarget = (target) => (typeof target === 'string' ? target : JSON.stringify(Object.fromEntries(target)))
-const edgeOf = (parent, spec) => `${parent}\0${spec}`
-const edgesUnder = (imports, keyed) => new Set([...imports].filter(([key]) => keyed(key)).flatMap(([, byParent]) => [...byParent].flatMap(([parent, specs]) => [...specs.keys()].map((spec) => edgeOf(parent, spec)))))
+// An edge by the import attributes its keys carry (`suffix`): `*${suffix}` serves each lookup its exact key misses.
+const edgeOf = (suffix, parent, spec) => `${suffix}\0${parent}\0${spec}`
 const filesOf = ({ modules, config }) => moduleFileKeys(modules, { scope: config.scope })
 const partOf = (build, built) => ({ label: build.entries[0], entries: build.entries, kind: built.stateBuilt ? 'node' : 'bundler', keys: apartKeys(build, built), imports: built.bundle.imports, files: filesOf(built.bundle) })
-// A Node build's claim on an edge of a file it bundles that it has no `*` resolution of: resolved under its conditions
-// alone, or missed.
+// A Node build's claim on an edge it doesn't resolve under `*`: resolved under its conditions alone, or missed.
 const UNSHARED = Symbol('unshared')
 
 // The edges to key apart: `*` serves every lookup its exact key misses, so it keeps only an edge every build resolves
-// alike, not one a bundler resolves that a Node build resolves under its conditions alone or misses, nor one a `held`
-// bundle (--add's) keeps apart. Builds looked up alike must agree, and nothing tells whose a held `*` edge is.
+// alike, not one a bundler resolves that a Node build resolves under its conditions alone or misses, nor one a build
+// (or a `held` bundle, --add's) keeps apart already. Builds looked up alike must agree, and nothing tells whose a held
+// `*` edge is.
 function apartOf(name, parts) {
-  const edges = new Set(parts.flatMap(({ kind, imports }) => [...edgesUnder(imports, (key) => key === '*' || (kind === 'held' && key === BUNDLER_KEY))]))
+  const edges = new Set()
+  for (const { imports } of parts) {
+    for (const [key, byParent] of imports) {
+      const [base, suffix] = keyParts(key)
+      if (base !== '*' && !isBundlerKey(key)) continue
+      for (const [parent, specs] of byParent) for (const spec of specs.keys()) edges.add(edgeOf(suffix, parent, spec))
+    }
+  }
   const apart = new Set()
   for (const edge of edges) {
-    const [parent, spec] = edge.split('\0')
+    const [suffix, parent, spec] = edge.split('\0')
     const claims = []
     for (const [i, { kind, imports, files }] of parts.entries()) {
-      const star = imports.get('*')?.get(parent)?.get(spec)
-      const kept = kind === 'held' ? imports.get(BUNDLER_KEY)?.get(parent)?.get(spec) : undefined
+      const star = imports.get(`*${suffix}`)?.get(parent)?.get(spec)
       if (star !== undefined) claims.push({ i, kind, target: star })
-      if (kept !== undefined) claims.push({ i, kind: 'bundler', target: kept, kept: true })
-      if (star === undefined && kept === undefined && kind !== 'bundler' && files.has(parent)) claims.push({ i, kind: 'node', target: UNSHARED })
+      const keyed = [...imports].filter(([key]) => key !== `*${suffix}` && keyParts(key)[1] === suffix).map(([key, byParent]) => [key, byParent.get(parent)?.get(spec)]).filter(([, target]) => target !== undefined)
+      for (const [key, target] of keyed) if (isBundlerKey(key)) claims.push({ i, kind: 'bundler', key: keyParts(key)[0], target, kept: true })
+      const nodeKeyed = keyed.some(([key]) => !isBundlerKey(key))
+      if (star === undefined && (nodeKeyed || (kind !== 'bundler' && files.has(parent)))) claims.push({ i, kind: 'node', target: UNSHARED })
     }
     const resolved = claims.filter(({ target }) => typeof target !== 'symbol')
     const differ = resolved.some(({ target }) => !importTargetsEqual(target, resolved[0].target))
     const servesNode = resolved.some(({ kind }) => kind !== 'node') && claims.some(({ target }) => typeof target === 'symbol')
-    const keptApart = claims.some(({ kept }) => kept) && resolved.some(({ kind }) => kind === 'node' || kind === 'bundler')
-    if (!differ && !servesNode && !keptApart) continue
-    const held = claims.find(({ kind }) => kind === 'held')
+    if (!differ && !servesNode && !claims.some(({ kept }) => kept)) continue
+    const held = resolved.find(({ kind }) => kind === 'held')
     if (held !== undefined) {
       const entries = [...new Set(parts.flatMap((part) => part.entries))].toSorted()
       throw new Error(`${name}: ${spec} from ${parent} resolves to ${shownTarget(held.target)} in ${parts[held.i].label}, which records none of its builds as resolving it so, and apart in this one: bundle ${entries.join(', ')} in one run, which keeps each build's resolution`)
     }
-    for (const [, alike] of Map.groupBy(resolved, ({ i, kind }) => (kind === 'bundler' ? BUNDLER_KEY : parts[i].keys.join('\n')))) {
+    for (const [, alike] of Map.groupBy(resolved, ({ i, key }) => key ?? parts[i].keys.join('\n'))) {
       const [one] = alike
+      if (one.key === undefined && parts[one.i].keys.length === 0) throw new Error(`${name}: ${parts[one.i].label} resolves ${spec} from ${parent} under '*', and its build keeps no keys apart`)
       const other = alike.find(({ target }) => !importTargetsEqual(target, one.target))
       if (other === undefined) continue
-      throw new Error(`${name}: ${spec} from ${parent} resolves to ${shownTarget(one.target)} for ${parts[one.i].label} and to ${shownTarget(other.target)} for ${parts[other.i].label}, and a bundle holds one resolution for a bundler's lookups and one for each set of Node's conditions: bundle them apart`)
+      throw new Error(`${name}: ${spec} from ${parent} resolves to ${shownTarget(one.target)} for ${parts[one.i].label} and to ${shownTarget(other.target)} for ${parts[other.i].label}, and a bundle holds one resolution for each set of conditions (and a bundler's mainFields): bundle them apart`)
     }
     apart.add(edge)
   }
   return apart
 }
 
-// `imports` with each `*` edge `keysOf` gives keys moved under them.
+// `imports` with each `*` edge (of any import attributes) `keysOf` gives keys moved under them.
 function rekeyed(imports, keysOf) {
   const out = new Map([...imports].map(([key, byParent]) => [key, new Map([...byParent].map(([parent, specs]) => [parent, new Map(specs)]))]))
-  for (const [parent, specs] of out.get('*') ?? []) {
-    for (const [spec, target] of specs) {
-      const keys = keysOf(edgeOf(parent, spec))
-      if (keys === undefined) continue
-      specs.delete(spec)
-      for (const key of keys) nestedMap(nestedMap(out, key), parent).set(spec, target)
+  for (const [star, byParent] of out) {
+    const [base, suffix] = keyParts(star)
+    if (base !== '*') continue
+    for (const [parent, specs] of byParent) {
+      for (const [spec, target] of specs) {
+        const keys = keysOf(edgeOf(suffix, parent, spec))
+        if (keys === undefined) continue
+        specs.delete(spec)
+        for (const key of keys) nestedMap(nestedMap(out, `${key}${suffix}`), parent).set(spec, target)
+      }
+      if (specs.size === 0) byParent.delete(parent)
     }
-    if (specs.size === 0) out.get('*').delete(parent)
   }
   return out
 }
@@ -1721,7 +1744,7 @@ const rekeyedBundle = (bundle, keysOf) => new Bundle({ ...bundle, imports: rekey
 const rekeyedLockfile = (lock, keysOf) => new Lockfile({ ...lock, imports: lock.imports && rekeyed(lock.imports, keysOf), repo: lock.repo })
 
 // Where builds resolve an edge apart, each's resolution goes under the keys it's looked up by, none under `*`: a Node
-// build's under Node's conditions, as --metro keys its configs', a bundler's under the bundler key.
+// build's under Node's conditions, as --metro keys its configs', a bundler's under its conditions and mainFields.
 function unionOfBuilds(name, builds, builts) {
   const [{ root }] = builts
   const other = builts.findIndex((built) => built.root !== root)
@@ -1742,11 +1765,11 @@ function unionOfBuilds(name, builds, builts) {
 // edge goes under, those of the builds resolving it so.
 function addedApart(name, held, builds, builts) {
   const parts = builts.map((built, i) => partOf(builds[i], built))
-  const apart = apartOf(name, [...parts, ...held.map(({ label, artifact }) => ({ label, entries: [...artifact.entries ?? []], kind: 'held', imports: artifact.imports, files: filesOf(artifact) }))])
+  const apart = apartOf(name, [...parts, ...held.map(({ label, artifact }) => ({ label, entries: [...artifact.entries ?? []], kind: 'held', keys: [], imports: artifact.imports, files: filesOf(artifact) }))])
   return (edge) => {
     if (!apart.has(edge)) return undefined
-    const [parent, spec] = edge.split('\0')
-    const keys = new Set(parts.filter(({ imports }) => imports.get('*')?.get(parent)?.has(spec)).flatMap((part) => part.keys))
+    const [suffix, parent, spec] = edge.split('\0')
+    const keys = new Set(parts.filter(({ imports }) => imports.get(`*${suffix}`)?.get(parent)?.has(spec)).flatMap((part) => part.keys))
     return keys.size === 0 ? undefined : [...keys]
   }
 }
