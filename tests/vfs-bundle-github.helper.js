@@ -55,6 +55,9 @@ async function verified(method, tarball, symlinksAbove = 0) {
   return bytes
 }
 
+// `files` moved under the directory `dir`.
+export const under = (dir, files) => Object.fromEntries(Object.entries(files).map(([path, text]) => [`${dir}/${path}`, text]))
+
 // A Vfs holding `files` as fakeClient serves them.
 export const vfsOf = (files) => {
   const vfs = new Vfs()

@@ -87,17 +87,19 @@ test('stasis bundle without --deptree never loads @preventive/upstream or @preve
 }))
 
 describe('stasis bundle --deptree usage', { concurrency: 4 }, () => {
-  test('is for JS and Solidity bundles alone', withTmp(async (t, tmp) => {
-    writeTree(tmp, { 'a.sh': 'echo\n', 'a.php': '<?php\n', 'a.rs': 'fn main() {}\n' })
-    await Promise.all(['a.sh', 'a.php', 'a.rs'].map((entry) => refused(t, ['bundle', '--deptree', entry], tmp, /^Error: --deptree is only valid for JS and \.sol bundles\n/u)))
+  test('is for JS, Solidity and Rust bundles alone', withTmp(async (t, tmp) => {
+    writeTree(tmp, { 'a.sh': 'echo\n', 'a.php': '<?php\n', 'a.teal': '#pragma version 8\n' })
+    await Promise.all(['a.sh', 'a.php', 'a.teal'].map((entry) => refused(t, ['bundle', '--deptree', entry], tmp, /^Error: --deptree is only valid for JS, \.sol and \.rs bundles\n/u)))
   }))
 
-  test('runs nothing of the project from disk: --babel and --metro-resolver are refused', withTmp(async (t, tmp) => {
-    writeTree(tmp, { 'a.js': '' })
+  test('runs nothing of the project from disk: --babel, --metro-resolver, --cargo and --cargo-target are refused', withTmp(async (t, tmp) => {
+    writeTree(tmp, { 'a.js': '', 'a.rs': 'fn main() {}\n' })
     const metro = ['bundle', '--deptree', '--metro', '--platforms=ios']
     await Promise.all([
       refused(t, [...metro, '--babel', 'a.js'], tmp, /^Error: --babel can't be combined with --deptree\n/u),
       refused(t, [...metro, '--metro-resolver', 'a.js'], tmp, /^Error: --metro-resolver can't be combined with --deptree\n/u),
+      refused(t, ['bundle', '--deptree', '--cargo', 'a.rs'], tmp, /^Error: --cargo can't be combined with --deptree\n/u),
+      refused(t, ['bundle', '--deptree', '--cargo-target=host', 'a.rs'], tmp, /^Error: --cargo-target can't be combined with --deptree\n/u),
     ])
   }))
 
@@ -116,7 +118,7 @@ describe('stasis bundle --deptree usage', { concurrency: 4 }, () => {
 describe('stasis bundle --deptree refusals, before anything is fetched', { concurrency: 4 }, () => {
   test('without a lockfile that installs cwd: none of the ones it lays out from', withTmp(async (t, tmp) => {
     writeTree(tmp, { 'package.json': '{"name":"p"}', 'a.js': '', 'b.sol': '', 'Cargo.lock': '' })
-    const none = new RegExp(`^Error: bundleCommand: --deptree lays out the dependencies from a lockfile, and none of pnpm-lock\\.yaml, yarn\\.lock, package-lock\\.json, soldeer\\.lock installs ${realpathSync(tmp)}$`, 'mu')
+    const none = new RegExp(`^Error: bundleCommand: --deptree lays out the dependencies from a lockfile, and none of pnpm-lock\\.yaml, yarn\\.lock, package-lock\\.json, soldeer\\.lock, Cargo\\.lock installs ${realpathSync(tmp)}$`, 'mu')
     await Promise.all(['a.js', 'b.sol'].map((entry) => refused(t, ['bundle', '--deptree', entry], tmp, none)))
     t.assert.deepStrictEqual(readdirSync(tmp).toSorted(), ['Cargo.lock', 'a.js', 'b.sol', 'package.json'], 'nothing is written')
   }))

@@ -1,8 +1,7 @@
 import { isUtf8 } from 'node:buffer'
-import { realpathSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
 import { join, posix, relative } from 'node:path'
 
+import { diskHost } from '@exodus/stasis-core/host'
 import { assertRealPathWithinBase, memoized, nestedMap, relativeEscapes, toPosix, upsert } from '@exodus/stasis-core/util'
 import { isFile } from '../resolve-typescript.js'
 import { TARGET_CFG_KEYS, TARGET_UNIT, VENDOR_DIR, cfgName, createCargoContext, evalCfg, evalCfgKey, isTestTargetPath, normName, normalizeCfg, normalizeRel } from './cargo.js'
@@ -652,34 +651,34 @@ export function getModuleDir(filePath, { root = false } = {}) {
 const ownsDir = (file, { roots, pathLoaded }) => roots?.has(file) === true || pathLoaded?.has(file) === true
 
 // A file owning its directory tries the `<stem>/` rule after, so a glob-listed module file still resolves.
-export function resolveModPath(modName, fromFile, { knownSources, baseDir, roots, pathLoaded, inlinePath = [], boundary = '.' } = {}) {
+export function resolveModPath(modName, fromFile, { knownSources, baseDir, host, roots, pathLoaded, inlinePath = [], boundary = '.' } = {}) {
   const owns = ownsDir(fromFile, { roots, pathLoaded })
   for (const dir of new Set([getModuleDir(fromFile, { root: owns }), getModuleDir(fromFile)])) {
     // An inline module's `#[path = "…"]` may climb (`..`): held to `boundary` like any explicit path.
     const base = normalizeRel(dir, [...inlinePath, modName].filter(Boolean).join('/'))
     if (base === null || !withinDir(base, boundary)) continue
-    const found = [`${base}.rs`, `${base}/mod.rs`].find((c) => isFileIn(c, knownSources, baseDir))
+    const found = [`${base}.rs`, `${base}/mod.rs`].find((c) => isFileIn(c, knownSources, baseDir, host))
     if (found) return found
   }
   return null
 }
 
 // Inside inline modules, relative to the file's module dir plus theirs.
-export function resolveExplicitModPath(explicitPath, fromFile, { knownSources, baseDir, roots, pathLoaded, inlinePath = [], boundary = '.' } = {}) {
+export function resolveExplicitModPath(explicitPath, fromFile, { knownSources, baseDir, host, roots, pathLoaded, inlinePath = [], boundary = '.' } = {}) {
   const dir = inlinePath.length === 0
     ? posix.dirname(fromFile)
     : [getModuleDir(fromFile, { root: ownsDir(fromFile, { roots, pathLoaded }) }), ...inlinePath].filter(Boolean).join('/')
   const rel = normalizeRel(dir, explicitPath)
   if (rel === null || !withinDir(rel, boundary)) return null
-  return isFileIn(rel, knownSources, baseDir) ? rel : null
+  return isFileIn(rel, knownSources, baseDir, host) ? rel : null
 }
 
 const withinDir = (rel, dir) => dir === '.' || rel === dir || rel.startsWith(`${dir}/`)
 
 // A vendored crate's file linked out of its package (to the project's `.env`, say) is refused.
-export function withinRealDir(baseDir, rel, within, { who = 'loader.rust', realDirs = new Map() } = {}) {
+export function withinRealDir(baseDir, rel, within, { who = 'loader.rust', realDirs = new Map(), host = diskHost } = {}) {
   if (within === '.') return true
-  const back = toPosix(relative(upsert(realDirs, within, () => realpathSync(join(baseDir, within))), realpathSync(join(baseDir, rel))))
+  const back = toPosix(relative(upsert(realDirs, within, () => host.realpath(join(baseDir, within))), host.realpath(join(baseDir, rel))))
   if (!relativeEscapes(back)) return true
   console.warn(`[${who}] Refusing file outside its package: ${rel} (a link out of ${within})`)
   return false
@@ -1988,14 +1987,14 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
 const RUST_SKIPPED = { ENOENT: '[loader.rust] Missing file', EISDIR: '[loader.rust] Skipping directory reference' }
 
 // Reads each file once into `sources`, an earlier walk's too: a file now compiled as more units is gone through again.
-export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null, formats = null, sources = new Map(), units = new Map(), crateRoots: rootsOf = new Map(), unloaded = new Set() } = {}) {
-  const realBase = realpathSync(baseDir)
+export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null, formats = null, sources = new Map(), units = new Map(), crateRoots: rootsOf = new Map(), unloaded = new Set(), host = diskHost } = {}) {
+  const realBase = host.realpath(baseDir)
   const roots = new Set(entries)
   const pathLoaded = new Set()
   const assets = new Map()
   const rustFiles = new Set(entries)
-  const ctx = cargo ?? createCargoContext(baseDir, { entries })
-  const modOpts = { baseDir, roots, pathLoaded }
+  const ctx = cargo ?? createCargoContext(baseDir, { entries, files: host })
+  const modOpts = { baseDir, host, roots, pathLoaded }
   // A vendored crate's files must really lie in its package, symlinks included.
   const boundaries = new Map(entries.map((e) => [e, boundaryOf(e, ctx)]))
   const realDirs = new Map()
@@ -2027,7 +2026,7 @@ export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null,
     const file = includeTarget(inc, from, ctx)
     if (file === null || file === from) return
     // A FIFO or device named would hang the read; a missing file is the tree pass's to report.
-    if (!sources.has(file) && !isFile(join(baseDir, file))) return
+    if (!sources.has(file) && !isFile(join(baseDir, file), host)) return
     if (inc.kind === 'include') {
       pathLoaded.add(file) // its own `mod`s resolve beside it, as rustc has it
       queue(from, file, { rust: true })
@@ -2061,16 +2060,16 @@ export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null,
     }
   }
 
-  const read = async (relPath) => {
+  const read = (relPath) => {
     try {
-      assertRealPathWithinBase(realBase, baseDir, relPath)
-      if (!withinRealDir(baseDir, relPath, boundaries.get(relPath) ?? '.', { realDirs })) {
+      assertRealPathWithinBase(realBase, baseDir, relPath, host)
+      if (!withinRealDir(baseDir, relPath, boundaries.get(relPath) ?? '.', { realDirs, host })) {
         unloaded.add(relPath)
         return null
       }
       // rustc rejects non-UTF-8 source and `include_str!` files: refused here, never carried with their bytes replaced.
       const kind = assets.get(relPath)
-      const buf = await readFile(join(baseDir, relPath))
+      const buf = host.readFile(join(baseDir, relPath))
       ctx.checkVendoredFile?.(relPath, buf)
       const utf8 = isUtf8(buf)
       if (!utf8 && kind !== 'include_bytes') throw new Error(`${kind === undefined ? 'Rust source' : 'include_str! file'} is not valid UTF-8: ${relPath}`)
@@ -2112,8 +2111,7 @@ export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null,
   for (let wave = entries; ;) {
     const toLoad = [...new Set(wave)].filter((p) => !sources.has(p))
     if (toLoad.length === 0 && revisit.size === 0) return sources
-    // eslint-disable-next-line no-await-in-loop -- each wave reads together the files the one before named
-    const reads = await Promise.all(toLoad.map(read))
+    const reads = toLoad.map(read)
     next = []
     for (const entry of reads) {
       if (!entry) continue
@@ -2134,8 +2132,8 @@ export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null,
 }
 
 // A root the tree pass wants that was refused or is gone isn't asked for again.
-export async function collectRustBundle(baseDir, entries, { cargo, buildScripts = false }) {
-  const walked = { cargo, formats: new Map(), sources: new Map(), units: new Map(), crateRoots: new Map(), unloaded: new Set() }
+export async function collectRustBundle(baseDir, entries, { cargo, buildScripts = false, host = diskHost }) {
+  const walked = { cargo, formats: new Map(), sources: new Map(), units: new Map(), crateRoots: new Map(), unloaded: new Set(), host }
   const { formats, sources, units, unloaded } = walked
   const roots = new Set(entries)
   const walk = async (wave) => {

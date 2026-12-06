@@ -11,6 +11,8 @@ import { readArchive, readProject, writeArchive, writeProject } from './fixture-
 // - `includes`: a crate with every include form, its assets and a build script.
 // - `cargo-recorded`: @preventive/lockfile's Cargo workspace fixture with the builds cargo
 //   recorded for it (from PreventiveMeasures/libraries#56, MIT).
+// - `cargo-bundle`: a workspace's `project/`, its real `cargo vendor` output (`vendor/`), and the
+//   .crate files that fetched (`registry/`).
 //
 // To edit them: `node tests/rust-fixtures.helper.js unpack <dir>`, change the files under
 // `<dir>/<project>/`, then `node tests/rust-fixtures.helper.js pack <dir>`.

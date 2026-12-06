@@ -44,14 +44,14 @@ test('buildVfsBundle takes the one package manager whose lockfile installs cwd',
 
 test('buildVfsBundle refuses to choose where no lockfile, or more than one, installs cwd', async (t) => {
   const build = (files, options) => buildVfsBundle({ vfs: vfsOf(files), entries: ['a.js'], ...options })
-  await t.assert.rejects(build(pkg), /^Error: buildVfsBundle: no packageManager given, and none of pnpm-lock\.yaml, yarn\.lock, package-lock\.json, soldeer\.lock installs \/$/u)
+  await t.assert.rejects(build(pkg), /^Error: buildVfsBundle: no packageManager given, and none of pnpm-lock\.yaml, yarn\.lock, package-lock\.json, soldeer\.lock, Cargo\.lock installs \/$/u)
   await t.assert.rejects(build({ ...pkg, 'pnpm-lock.yaml': lockfile('.'), 'yarn.lock': YARN_LOCK }), /^Error: buildVfsBundle: no packageManager given, and more than one lockfile installs \/: \/pnpm-lock\.yaml \(pnpm\), \/yarn\.lock \(yarn1\)$/u)
   // Each where its package manager installs cwd from: pnpm the nearest, yarn the one above.
   const nested = { 'yarn.lock': YARN_LOCK, 'package.json': json({ name: 'root', version: '1.0.0' }), 'apps/p/package.json': json({ name: 'p', version: '1.0.0' }), 'apps/p/pnpm-lock.yaml': lockfile('.'), 'apps/p/a.js': '' }
   await t.assert.rejects(build(nested, { cwd: '/apps/p' }), /^Error: buildVfsBundle: no packageManager given, and more than one lockfile installs \/apps\/p: \/apps\/p\/pnpm-lock\.yaml \(pnpm\), \/yarn\.lock \(yarn1\)$/u)
   // pnpm installs a workspace's package from the workspace's root, which holds no lockfile here.
   const workspace = { 'pnpm-workspace.yaml': 'packages:\n  - apps/*\n', 'apps/p/package.json': json({ name: 'p', version: '1.0.0' }), 'apps/p/pnpm-lock.yaml': lockfile('.'), 'apps/p/a.js': '' }
-  await t.assert.rejects(build(workspace, { cwd: '/apps/p' }), /^Error: buildVfsBundle: no packageManager given, and none of pnpm-lock\.yaml, yarn\.lock, package-lock\.json, soldeer\.lock installs \/apps\/p$/u)
+  await t.assert.rejects(build(workspace, { cwd: '/apps/p' }), /^Error: buildVfsBundle: no packageManager given, and none of pnpm-lock\.yaml, yarn\.lock, package-lock\.json, soldeer\.lock, Cargo\.lock installs \/apps\/p$/u)
   // A JS project beside a Solidity one, which a JS and a Solidity bundle are built from alike.
   await t.assert.rejects(build({ ...pkg, 'pnpm-lock.yaml': lockfile('.'), ...SOLDEER }), /more than one lockfile installs \/: \/pnpm-lock\.yaml \(pnpm\), \/soldeer\.lock \(soldeer\)$/u)
   // What the one detected builds is checked as for one given.

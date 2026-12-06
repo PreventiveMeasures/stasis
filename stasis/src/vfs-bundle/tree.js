@@ -7,13 +7,15 @@ import { byName } from '@exodus/stasis-core/host'
 import { archiveIntegrity, ATTESTED_METADATA, CONFIG_FILE, hasNodeModulesSegment, isPathWithin, isPlainObject, memoized, moduleInfo, posixPathEscapes, tarballIntegrityOf } from '@exodus/stasis-core/util'
 import { buildNpmTree, findNpmWorkspaces } from '@preventive/deptree/npm.js'
 import { buildPnpmTree, findPnpmProjects } from '@preventive/deptree/pnpm.js'
-import { LockfileError, TomlError, buildSoldeerTree } from '@preventive/deptree/soldeer.js'
+import { DeptreeError, LockfileError, TomlError, buildSoldeerTree } from '@preventive/deptree/soldeer.js'
 import { buildYarn1Tree, findYarn1Workspaces } from '@preventive/deptree/yarn1.js'
 import { parseYarn1Lockfile } from '@preventive/lockfile/yarn1.js'
 import { VfsError } from '@preventive/vfs'
 import { installedMetadata } from '../installed.js'
 import { ancestors } from '../loaders/paths.js'
 import { createNodeResolver } from '../resolve-node.js'
+import { VENDOR_DIR } from '../loaders/cargo.js'
+import { cargoRoot } from './cargo.js'
 import { electronInstalls, electronReleases } from './electron.js'
 import { globSync, matchesGlob } from './glob.js'
 import { lazyView, packagesAsking, settled, untouchedMemo } from './lazy.js'
@@ -40,8 +42,8 @@ function outsider(host, root, cwd, projects) {
   return null
 }
 
-const naming = (file, promise) => promise.catch((cause) => {
-  if (!(cause instanceof LockfileError || cause instanceof TomlError)) throw cause
+const naming = (file, promise, named = [LockfileError, TomlError]) => promise.catch((cause) => {
+  if (!named.some((type) => cause instanceof type)) throw cause
   throw new Error(`${file}: ${cause.message}`, { cause })
 })
 
@@ -133,6 +135,8 @@ function npmRoot(host, cwd, os) {
 // A JS subtree is laid out alone where nothing above it is read: `file`, nor a .yarnclean, which cleans from above.
 const noneAbove = (file) => async (names, above) => !(await above()).some((dir) => dir.includes(file) || dir.includes(YARNCLEAN))
 const foundryIn = (names) => names.includes('foundry.toml') || names.includes('soldeer.toml')
+// Cargo reads a workspace's manifest and every .cargo/config above the package too.
+const cargoAbove = (names) => names.includes('Cargo.toml') || names.includes('.cargo')
 
 const PACKAGE_MANAGERS = {
   pnpm: {
@@ -194,6 +198,22 @@ const PACKAGE_MANAGERS = {
       const tree = await naming(file, buildSoldeerTree({ project: view, host: { soldeer, os: given.os ?? process.platform }, github: given.client }))
       settleSoldeer(view, tree.vfs, dirname(file))
       return tree
+    },
+  },
+  cargo: {
+    kind: 'rust',
+    lockfile: 'Cargo.lock',
+    // Nothing pins it: a rust-toolchain is the compiler's, and 1.94 to 1.99 vendor alike but for a `$comment`.
+    version: '1.99.0',
+    root: cargoRoot,
+    alone: async (names, above) => !(await above()).some(cargoAbove),
+    projects: () => ['.'],
+    installs: VENDOR_DIR,
+    hides: hasNodeModulesSegment,
+    async build(view, cargo, file, given) {
+      const { buildCargoTree } = await import('@preventive/deptree/cargo.js')
+      const { stats: { vendored, ...stats }, ...tree } = await naming(file, buildCargoTree({ project: view, host: { cargo, os: given.os ?? process.platform } }), [LockfileError, TomlError, DeptreeError])
+      return { ...tree, stats: { ...stats, installed: vendored } }
     },
   },
 }
@@ -290,14 +310,15 @@ export function packageManagerFor(name, host, cwd, { packageManager, packageMana
   return packageManager
 }
 
-const KIND_LABELS = { js: 'JS', sol: 'Solidity' }
+export const KIND_LABELS = { js: 'JS', sol: 'Solidity', rust: 'Rust' }
+export const andList = (items) => new Intl.ListFormat('en', { type: 'conjunction' }).format(items)
 
 export function checkKind(name, kind, names = PACKAGE_MANAGER_NAMES) {
   const builders = Map.groupBy(names, (pm) => PACKAGE_MANAGERS[pm].kind)
   if (builders.has(kind)) return
   throw new Error(names.length === 1
     ? `${name}: only ${KIND_LABELS[PACKAGE_MANAGERS[names[0]].kind]} bundles are built with ${names[0]}`
-    : `${name}: only ${[...builders].map(([of, pms]) => `${KIND_LABELS[of]} bundles (${pms.join(', ')})`).join(' and ')} are built`)
+    : `${name}: only ${andList([...builders].map(([of, pms]) => `${KIND_LABELS[of]} bundles (${pms.join(', ')})`))} are built`)
 }
 
 export function packageManagerOf(name, packageManager, names = PACKAGE_MANAGER_NAMES) {
@@ -393,8 +414,9 @@ export function lockfileSpecs(name, project, cwd, lockfiles, os) {
 
 export const plannedTrees = ({ specs, ...options }) => specs.map((spec) => planTree({ ...options, ...spec }))
 
+// `plans`, where given, are plannedTrees(options) planned already.
 export async function layOutTrees(options) {
-  const plans = plannedTrees(options)
+  const plans = options.plans ?? plannedTrees(options)
   const claimed = new Map()
   for (const plan of plans) {
     const dirs = [...plan.projects].map((dir) => join(plan.root, dir, plan.pm.installs))
@@ -560,7 +582,7 @@ export function pinFromTree(bundle, root, tree) {
   const fromRoot = (path) => posix.relative(root, posix.join(from, path))
   const byDir = new Map(installed.map((pkg) => [fromRoot(pkg.path), pkg]))
   const integrities = tree.integrities?.()
-  const locked = ({ integrity, checksum }) => (PACKAGE_MANAGERS[packageManager].kind !== 'js' ? archiveIntegrity('soldeer', checksum) : (integrities?.has(tarballIntegrityOf(integrity)) ?? true) ? integrity : undefined)
+  const locked = ({ integrity, checksum }) => (PACKAGE_MANAGERS[packageManager].kind !== 'js' ? archiveIntegrity(packageManager, checksum) : (integrities?.has(tarballIntegrityOf(integrity)) ?? true) ? integrity : undefined)
   const accounts = new Map()
   for (const [dir, info] of bundle.modules) {
     const pkg = byDir.get(dir)
