@@ -347,7 +347,8 @@ other directory entry is a Solidity one. Else:
   with `--cargo-features`, `--cargo-no-default-features` and
   `--cargo-all-features`. One whose features may be on (for some platform, a
   `dep/feature`, or those of a `[patch]`ed package or what it depends on) is
-  taken, as are a package's binaries where they are all it builds.
+  taken. The bundle is built with those features, those a member whose
+  binaries are all left out turns on among them.
 
 Entries named in `stasis.config.json`'s `entries`, given or taken by default,
 are built with their options there, as in
@@ -597,7 +598,9 @@ To generate none for a repo, whoever bundles it:
   refuses `--brotli-quality`.
 - `buildVfsBundle(options)` builds from a project in a `Vfs` (exported too),
   which it only reads. It takes a project's `stasis.config.json` entries as the
-  command does, and all of them if given none.
+  command does, and all of them if given none. `cargoWorkspace: true` builds a
+  Cargo bundle with the features cargo resolves for every workspace member, as
+  the command builds the entries it takes, not for the entries' packages alone.
 - `loadNodeModules(options)` lays out only a project's `node_modules`, with
   deptree's `installed`, each package by its `path` with the `commit` its
   version document names. It installs every package, lays out no
@@ -628,6 +631,7 @@ To generate none for a repo, whoever bundles it:
 - `suggestedEntries({ github, ... } | { vfs, ... })` returns the entries the
   command would take without any, with the `cargoFeatures`,
   `cargoNoDefaultFeatures` and `cargoAllFeatures` given; for a `path` to a
-  file, that file.
+  file, that file. The command builds a Cargo project's with
+  `cargoWorkspace: true`.
 - `setCacheDir(dir)` sets where tarballs, zips and trees are cached; the CLI
   points it at the user cache directory.

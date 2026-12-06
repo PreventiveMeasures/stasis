@@ -402,8 +402,9 @@ export const HOST_UNIT = unitKey('host', 'host')
 const unitFeatureCtx = (unit) => unit.slice(0, unit.indexOf('|'))
 const unitPlatform = (unit) => unit.slice(unit.indexOf('|') + 1)
 
-// `files` is what the project is read through; `host` the platform cfgs of the machine cargo builds on.
-export function createCargoContext(baseDir, { entries = [], features = [], noDefaultFeatures = false, allFeatures = false, cargo = false, target = null, host = null, files = diskHost, env = process.env, fromLockfile = false } = {}) {
+// `files` is what the project is read through; `host` the platform cfgs of the machine cargo builds on. `workspace`
+// resolves features as `cargo build --workspace` does: for every member, whichever own the entries.
+export function createCargoContext(baseDir, { entries = [], features = [], noDefaultFeatures = false, allFeatures = false, cargo = false, target = null, host = null, files = diskHost, env = process.env, fromLockfile = false, workspace = false } = {}) {
   if ((fromLockfile || files !== diskHost) && (cargo || typeof target === 'string')) throw new Error(`createCargoContext: ${cargo ? 'cargo' : 'a target'} runs ${cargo ? 'cargo' : 'rustc'}, which a build from a lockfile, or of files read through another host than the disk, never runs`)
   const targetInfo = target === null ? null : (typeof target === 'string' ? rustcTargetCfgs(target, baseDir) : target)
   const hostInfo = target === 'host' ? targetInfo : host
@@ -767,8 +768,15 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     return { graph: { resolver: resolverVersion(), root: undefined, members: [...rootDirs], packages }, edges }
   }
 
+  // None where the workspace root lies above the bundle root, or a members pattern leaves it.
+  const memberManifests = () => {
+    const root = buildWorkspaceRoot()
+    const dirs = root === null || root.outside !== undefined ? null : workspaceMembers(root, readManifest, subdirs)
+    return dirs?.map(readManifest) ?? []
+  }
+
   const replay = () => {
-    const roots = [...new Set(entries.map(packageFor).filter(Boolean))]
+    const roots = [...new Set([...entries.map(packageFor), ...(workspace ? memberManifests() : [])].filter(Boolean))]
     if (roots.length === 0) return { resolved: { sure: new Map(), all: new Map() }, lacking: [] }
     const { graph, edges } = replayGraph(roots)
     const standIns = new Set(edges.filter((e) => e.standIn).map((e) => e.key))
@@ -849,7 +857,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     if (entryKeys.some((k) => !memberKeys.includes(k))) return { why: 'an entry\'s package isn\'t a member of the workspace' }
     const config = readNamed(configs[0]?.file ?? null, () => parseCargoConfig(configs.map((c) => c.text)))
     const graph = readNamed(lk.file, () => linkCargo(lk.lock, manifestsByKey, { workspace: root.cargo, members: memberKeys, config }))
-    return { graph, dirOf, keyOf, resolved: resolveGraph(graph, entryKeys, root.file, (key) => dirOf.get(key)) }
+    return { graph, dirOf, keyOf, resolved: resolveGraph(graph, workspace ? memberKeys : entryKeys, root.file, (key) => dirOf.get(key)) }
   })
 
   const resolveBuild = memoized(() => {
