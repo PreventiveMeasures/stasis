@@ -256,6 +256,57 @@ test('nextAppFiles refuses pageExtensions set only in a branch the build\'s defi
   t.assert.throws(() => of(join(tmp, 'different'), `${surely}['tsx']\nexport default config\n`), /sets pageExtensions to different lists/u)
 }))
 
+test('nextAppFiles refuses pageExtensions set past an early exit in a branch the build\'s defines don\'t decide', withTmp((t, tmp) => {
+  const tree = { 'app/page.tsx': '', 'app/layout.tsx': '', 'app/page.page.tsx': '' }
+  const of = (dir, source, define) => {
+    writeTree(dir, { ...tree, 'next.config.mjs': source })
+    return nextAppFiles('t', join(dir, 'next.config.mjs'), { define })
+  }
+  const SET = "['page.tsx']"
+  const UNSET = { 'process.env.MDX': '' }
+  const SETS = { 'process.env.MDX': '1' }
+  const DEFAULT = ['app/layout.tsx', 'app/page.tsx']
+  const refused = /^Error: t: .*next\.config\.mjs sets pageExtensions by a test the build's defines don't decide \(at offset \d+\): define what it tests, or name the app's entries instead$/u
+  const at = (source, branch) => new RegExp(String.raw`\(at offset ${source.indexOf(branch)}\)`, 'u')
+  // No define decides the phase Next calls the config with.
+  const phase = `export default (phase) => {\n  if (phase !== 'phase-production-build') return {}\n  return { pageExtensions: ${SET} }\n}\n`
+  t.assert.throws(() => of(join(tmp, 'phase'), phase, SETS), refused)
+  t.assert.throws(() => of(join(tmp, 'phase-at'), phase), at(phase, 'if'))
+  const forms = {
+    return: `export default () => {\n  if (process.env.MDX) return {}\n  return { pageExtensions: ${SET} }\n}\n`,
+    throw: `const config = {}\ntry {\n  if (process.env.MDX) throw new Error('mdx')\n  config.pageExtensions = ${SET}\n} catch {}\nexport default config\n`,
+    break: `const config = {}\nset: {\n  if (process.env.MDX) break set\n  config.pageExtensions = ${SET}\n}\nexport default config\n`,
+    continue: `const config = {}\ndo {\n  if (process.env.MDX) continue\n  config.pageExtensions = ${SET}\n} while (false)\nexport default config\n`,
+  }
+  for (const [what, source] of Object.entries(forms)) {
+    t.assert.throws(() => of(join(tmp, what, 'none'), source), refused, what)
+    t.assert.throws(() => of(join(tmp, what, 'at'), source), at(source, 'if'), what)
+    // Decided, the exit taken or not: past one taken, nothing runs.
+    t.assert.deepStrictEqual(of(join(tmp, what, 'unset'), source, UNSET), ['app/page.page.tsx'], what)
+    t.assert.deepStrictEqual(of(join(tmp, what, 'sets'), source, SETS), DEFAULT, what)
+  }
+  // At the outermost branch the defines don't decide, though they decide the one the exit is in.
+  const nested = `export default () => {\n  if (process.env.NEXT) {\n    if (process.env.MDX) return {}\n  }\n  return { pageExtensions: ${SET} }\n}\n`
+  t.assert.throws(() => of(join(tmp, 'nested'), nested, SETS), at(nested, 'if (process.env.NEXT)'))
+  const stays = {
+    // A `break` or `continue` within the branch, a `throw` a `catch` takes, a `return` from a function within: none
+    // leaves the block.
+    loop: `export default () => {\n  for (const each of []) if (process.env.MDX) break\n  return { pageExtensions: ${SET} }\n}\n`,
+    label: `export default () => {\n  if (process.env.MDX) inner: { break inner }\n  return { pageExtensions: ${SET} }\n}\n`,
+    switch: `export default () => {\n  switch (process.env.MDX) {\n    case '1': break\n  }\n  return { pageExtensions: ${SET} }\n}\n`,
+    caught: `export default () => {\n  try { if (process.env.MDX) throw new Error('mdx') } catch {}\n  return { pageExtensions: ${SET} }\n}\n`,
+    function: `export default () => {\n  const later = () => { if (process.env.MDX) return }\n  return { pageExtensions: ${SET} }\n}\n`,
+    // One that surely runs is the list, wherever an exit leaves another that may not.
+    surely: `const config = { pageExtensions: ${SET} }\nexport default (phase) => {\n  if (phase !== 'phase-production-build') return config\n  return { ...config, pageExtensions: ${SET} }\n}\n`,
+    // Hoisted, a function declared past an exit that surely runs may be called before it.
+    hoisted: `export default () => {\n  return config()\n  function config() { return { pageExtensions: ${SET} } }\n}\n`,
+  }
+  for (const [what, source] of Object.entries(stays)) t.assert.deepStrictEqual(of(join(tmp, what), source), ['app/page.page.tsx'], what)
+  // An exit on each side of a branch surely runs.
+  const either = `export default () => {\n  if (process.env.MDX) return {}\n  else return {}\n  return { pageExtensions: ${SET} }\n}\n`
+  t.assert.deepStrictEqual(of(join(tmp, 'either'), either), DEFAULT)
+}))
+
 test('nextAppFiles follows links as Next lists the app directory', withTmp((t, tmp) => {
   writeTree(tmp, { 'shared/routes/page.tsx': '', 'shared/layout.tsx': '' })
   const app = join(tmp, 'web')

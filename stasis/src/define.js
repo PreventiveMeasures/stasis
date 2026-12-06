@@ -229,16 +229,105 @@ const mayRun = (node, fold) => {
   return node.operator === '??' || fold?.({ type: 'ConditionalExpression', test: node.left }) === undefined ? ['right'] : []
 }
 
+// How a statement may end, by the fold and no function looked into: each way out (a `return`, a `throw`, a `break` or
+// `continue` by its label) that nothing inside it takes, with the outermost branch the defines don't decide that it lies
+// in; and ON where it may run on to the next.
+const ON = ''
+const LOOPS = new Set(['WhileStatement', 'DoWhileStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement'])
+const merge = (ways, more) => {
+  for (const [way, branch] of more) if (!ways.has(way)) ways.set(way, branch)
+  return ways
+}
+// Ways out taken where they lead: it runs on from there.
+const takes = (ways, taken) => {
+  for (const way of taken) if (ways.delete(way)) ways.set(ON, undefined)
+  return ways
+}
+const sequence = (list, fold, branch) => {
+  const ways = new Map()
+  for (const statement of list) {
+    const each = ends(statement, fold, branch)
+    const on = each.delete(ON)
+    merge(ways, each)
+    if (!on) return ways
+  }
+  return ways.set(ON, undefined)
+}
+function ends(node, fold, branch, labels = []) {
+  switch (node?.type) {
+    case 'ReturnStatement':
+    case 'ThrowStatement':
+      return new Map([[node.type, branch]])
+    case 'BreakStatement':
+    case 'ContinueStatement':
+      return new Map([[`${node.type} ${node.label?.name ?? ''}`, branch]])
+    case 'BlockStatement':
+      return sequence(node.body, fold, branch)
+    case 'WithStatement':
+      return ends(node.body, fold, branch)
+    case 'IfStatement': {
+      const kept = fold?.(node)
+      if (kept !== undefined) return ends(kept[1], fold, branch)
+      return merge(ends(node.consequent, fold, branch ?? node), ends(node.alternate, fold, branch ?? node))
+    }
+    case 'LabeledStatement':
+      return takes(ends(node.body, fold, branch, [...labels, node.label.name]), [`BreakStatement ${node.label.name}`])
+    case 'SwitchStatement': {
+      const ways = new Map([[ON, undefined]])
+      for (const each of node.cases) merge(ways, sequence(each.consequent, fold, branch ?? node))
+      return takes(ways, ['BreakStatement '])
+    }
+    case 'TryStatement': {
+      // Its block may throw before it ends, and the handler run instead.
+      const caught = node.handler ? (branch ?? node) : branch
+      const ways = ends(node.block, fold, caught)
+      if (node.handler) {
+        ways.delete('ThrowStatement')
+        merge(ways, ends(node.handler.body, fold, caught))
+      }
+      if (!node.finalizer) return ways
+      const last = ends(node.finalizer, fold, branch)
+      return last.delete(ON) ? merge(ways, last) : last
+    }
+    default: {
+      if (!LOOPS.has(node?.type)) return new Map([[ON, undefined]])
+      // Any loop may run on, as a `switch` may: a `do` too, though its body surely runs.
+      const ways = ends(node.body, fold, node.type === 'DoWhileStatement' ? branch : (branch ?? node)).set(ON, undefined)
+      return takes(ways, ['BreakStatement ', ...['', ...labels].map((label) => `ContinueStatement ${label}`)])
+    }
+  }
+}
+
+const LISTS = { __proto__: null, Program: 'body', BlockStatement: 'body', StaticBlock: 'body', SwitchCase: 'consequent' }
+const hoisted = (statement) => (statement.declaration ?? statement).type === 'FunctionDeclaration'
+
 // A walkAst visitor by `fold` (branchFolder's, or null): what the defines keep from running goes unwalked, and each node
 // walked is given to `visit` with the branch the defines don't decide that it lies in, the outermost; undefined where it
-// surely runs. A branch they decide within one they don't may not run either.
+// surely runs. A branch they decide within one they don't may not run either; nor what follows, in its list, a statement
+// that may end within one. What follows one that surely ends goes unwalked, but a function declared there: hoisted, it
+// may be called before.
 export function foldedVisitor(fold, visit) {
   const maybe = new WeakMap()
+  const unrun = new WeakSet()
   const mark = (child, branch) => {
     if (Array.isArray(child)) for (const each of child) mark(each, branch)
     else if (typeof child?.type === 'string') maybe.set(child, branch)
   }
+  const cut = (list) => {
+    let after
+    let ended = false
+    for (const statement of list) {
+      if (ended && !hoisted(statement)) unrun.add(statement)
+      else if (after !== undefined) maybe.set(statement, after)
+      if (ended) continue
+      const ways = ends(statement, fold)
+      if (!ways.delete(ON)) ended = true
+      // A way out in no such branch (a `return` a label's `break` may skip, or one in a `do`): the statement stands for it.
+      else if (ways.size > 0) after ??= ways.values().next().value ?? statement
+    }
+  }
   return (node) => {
+    if (unrun.has(node)) return []
     const branch = maybe.get(node)
     const kept = fold?.(node)
     if (kept !== undefined) {
@@ -246,7 +335,10 @@ export function foldedVisitor(fold, visit) {
       return kept
     }
     if (branch !== undefined) for (const child of Object.values(node)) mark(child, branch)
-    else for (const key of mayRun(node, fold)) mark(node[key], node)
+    else {
+      for (const key of mayRun(node, fold)) mark(node[key], node)
+      if (node.type in LISTS) cut(node[LISTS[node.type]])
+    }
     visit(node, branch)
   }
 }

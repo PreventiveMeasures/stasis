@@ -316,6 +316,20 @@ stasis bundle --typescript --resources=svg,woff2 apps/web/next.config.ts
   With `--define=process.env.MDX='""'`, that is the default; with
   `--define=process.env.MDX='"1"'`, `page.tsx`, `page.ts`; with neither, it is
   refused.
+- So is a set after an early exit in such a branch (a `return`, a `throw` no
+  `catch` around it takes, or a `break` or `continue` out of the block): it
+  may not run either. After an exit that surely runs, as where the defines
+  decide its test, nothing is read but a function declared there, which may
+  be called before.
+
+  ```js
+  export default (phase) => {
+    if (phase !== 'phase-production-build') return {}
+    return { pageExtensions: ['page.tsx', 'page.ts'] }
+  }
+  ```
+
+  No define decides the `phase` Next calls it with, so that is refused.
 - A link is followed; one leading nowhere is skipped.
 - A file also named directly is one entry. A pattern
   (`apps/*/next.config.ts`, see [Entry patterns](#entry-patterns)) stands for
