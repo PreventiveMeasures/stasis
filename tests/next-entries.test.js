@@ -238,6 +238,11 @@ test('nextAppFiles refuses pageExtensions set only in a branch the build\'s defi
   }
   // At the branch the defines don't decide: the `if`.
   t.assert.throws(() => of(join(tmp, 'at'), forms.if), /\(at offset 18\)/u)
+  // A literal test is decided, with no define or const as with one.
+  for (const [what, define] of Object.entries({ bare: undefined, defined: PRODUCTION })) {
+    t.assert.deepStrictEqual(of(join(tmp, 'literal', what, 'true'), `export default true ? { pageExtensions: ${SET} } : {}\n`, define), ['app/page.page.tsx'], what)
+    t.assert.deepStrictEqual(of(join(tmp, 'literal', what, 'false'), `export default { ...(0 && { pageExtensions: ${SET} }) }\n`, define), DEFAULT, what)
+  }
   const maybe = {
     // Decided within a test that isn't, it may not run either; nor what `??`, which never folds, or a `switch` guards.
     nested: `const config = {}\nif (process.env.NEXT) { if (process.env.MDX) config.pageExtensions = ${SET} }\nexport default config\n`,

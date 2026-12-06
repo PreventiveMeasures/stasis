@@ -131,13 +131,13 @@ function moduleConstants(program, own) {
 }
 
 // Null where no define applies. `constants` is only for a file read, not bundled (a next.config.*): the scan folds only
-// what it is sure Metro folds.
+// what it is sure Metro folds. Such a file's literal tests fold too, whether or not a define or const applies.
 export function branchFolder(defines, program, { constants = false } = {}) {
   if (defines.size === 0 && !constants) return null
   const own = ownPaths(program)
   const values = new Map([...defines].filter(([key]) => !owned(own, key)))
   const declared = constants ? moduleConstants(program, own) : new Map()
-  if (values.size === 0 && declared.size === 0) return null
+  if (values.size === 0 && !constants) return null
 
   const folded = memoized((node) => evaluate(node))
   const fold = (node) => (node ? folded(node) : UNKNOWN)
