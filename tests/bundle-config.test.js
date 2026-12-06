@@ -1,7 +1,7 @@
 import { test } from 'node:test'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliDecompressSync } from 'node:zlib'
@@ -9,6 +9,7 @@ import { brotliDecompressSync } from 'node:zlib'
 import { Bundle } from '@exodus/stasis-core/bundle'
 import { Config } from '@exodus/stasis-core/config'
 import { Lockfile } from '@exodus/stasis-core/lockfile'
+import { buildCommand } from '../stasis/src/cmd/build.js'
 import { bundleCommand } from '../stasis/src/cmd/bundle.js'
 import { bundlePlan, configEntries, readConfigDefine, readConfigEntries } from '../stasis/src/cmd/bundle-options.js'
 import { withTmp } from './tmp.helper.js'
@@ -277,6 +278,50 @@ test('bundleCommand builds each of builds and writes their union: bundle:metro b
   // The lockfile attests both builds' files.
   const lock = Lockfile.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf8'))
   t.assert.deepStrictEqual(Object.keys(lock.modules.get('.').files).toSorted(), ['a.android.js', 'a.ios.js', 'b.js', 'cli.js', 'index.js'])
+}))
+
+test('bundleCommand keeps an edge builds resolve apart: a bundler\'s for lookups naming no conditions, each Node build\'s under its own', withTmp(async (t, tmp) => {
+  const logs = "import { where } from './shared.js'\nconsole.log(where)\n"
+  writeTree(tmp, {
+    'package.json': { name: 'app', version: '1.0.0', type: 'module' },
+    'node_modules/pkg/package.json': { name: 'pkg', version: '1.0.0', exports: { browser: './index.browser.js', default: './index.js' } },
+    'node_modules/pkg/index.browser.js': "export const where = 'browser'\n",
+    'node_modules/pkg/index.js': "export const where = 'node'\n",
+    'shared.js': "export { where } from 'pkg'\n",
+    'app.js': logs,
+    'api.js': logs,
+    'worker.js': logs,
+  })
+  // Vite's production client build.
+  const vite = { conditions: ['browser', 'production'], mainFields: ['browser', 'module', 'jsnext:main', 'jsnext', 'main'] }
+  const edge = (imports) => Object.fromEntries([...imports].map(([key, byParent]) => [key, byParent.get('shared.js')?.get('pkg')]).filter(([, to]) => to))
+  const node = (target, extra = []) => ({ [['node', 'import', 'module-sync', 'node-addons', ...extra].join(', ')]: target, [['require', 'node', 'node-addons', ...extra, 'module-sync'].join(', ')]: target })
+  const both = { '*': 'node_modules/pkg/index.browser.js', ...node('node_modules/pkg/index.js') }
+  for (const builds of [[{ entries: ['app.js'], ...vite }, { entries: ['api.js'] }], [{ entries: ['api.js'] }, { entries: ['app.js'], ...vite }]]) {
+    // eslint-disable-next-line no-await-in-loop -- each order's bundle read before the next overwrites it
+    await bundleCommand({ cwd: tmp, lockfile: 'stasis.lock.json', builds })
+    t.assert.deepStrictEqual(edge(readBundle(join(tmp, 'stasis.code.br')).imports), both)
+    t.assert.deepStrictEqual(edge(Lockfile.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf8')).imports), both)
+  }
+  // Each takes its own: Node by its conditions, stasis build as a bundler, or as Node under --platform=node.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('EXODUS_STASIS_')))
+  const run = spawnSync(process.execPath, [cli, 'run', '--lock=ignore', '--bundle=load', 'api.js'], { cwd: tmp, env, encoding: 'utf8' })
+  t.assert.equal(run.stdout, 'node\n', run.stderr)
+  for (const [entry, platform, where] of [['app.js', 'browser', 'browser'], ['api.js', 'node', 'node']]) {
+    // eslint-disable-next-line no-await-in-loop -- one esbuild at a time
+    await buildCommand({ cwd: tmp, artifact: 'stasis.code.br', entry, platform, output: join(tmp, 'out', entry) })
+    t.assert.match(readFileSync(join(tmp, 'out', entry), 'utf8'), new RegExp(`where = "${where}"`, 'u'), entry)
+  }
+  // Node builds whose conditions differ, each under its own.
+  rmSync(join(tmp, 'stasis.lock.json'))
+  await bundleCommand({ cwd: tmp, builds: [{ entries: ['api.js'] }, { entries: ['worker.js'], conditions: ['browser'] }] })
+  const apart = readBundle(join(tmp, 'stasis.code.br')).imports
+  t.assert.deepStrictEqual(edge(apart), { ...node('node_modules/pkg/index.js'), ...node('node_modules/pkg/index.browser.js', ['browser']) })
+  t.assert.equal(apart.get('*').has('shared.js'), false)
+  // Bundlers' apart are looked up alike.
+  await t.assert.rejects(bundleCommand({ cwd: tmp, builds: [{ entries: ['app.js'], ...vite }, { entries: ['worker.js'], mainFields: ['main'] }] }), {
+    message: "bundleCommand: pkg from shared.js resolves to node_modules/pkg/index.browser.js for app.js and to node_modules/pkg/index.js for worker.js, and a bundle holds one resolution for a bundler's lookups and one for each set of Node's conditions: bundle them apart",
+  })
 }))
 
 test('bundleCommand carries an entry\'s Metro, React Native and Babel configs where it builds with --metro', withTmp(async (t, tmp) => {

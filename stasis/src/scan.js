@@ -108,6 +108,11 @@ const RESOLVE_KIND = 'require-resolve'
 export const URL_KIND = 'url'
 const REQUIRE_KINDS = new Set(['require', RESOLVE_KIND])
 
+// In the runtime resolver's order: the recorded key must equal the runtime hooks' string.
+export const nodeConditions = (kind, extra) => (REQUIRE_KINDS.has(kind)
+  ? new Set(['require', 'node', 'node-addons', ...extra, 'module-sync'])
+  : new Set(['node', 'import', 'module-sync', 'node-addons', ...extra]))
+
 const isNamed = (node, name) => node?.type === 'Identifier' && node.name === name
 export const isImportMeta = (node, name) => node?.type === 'MemberExpression' && !node.computed && isNamed(node.property, name) &&
   node.object.type === 'MetaProperty' && isNamed(node.object.meta, 'import')
@@ -388,11 +393,8 @@ export class Scan {
     return scanned
   }
 
-  // In the runtime resolver's order: the recorded key must equal the runtime hooks' string.
   #nodeConditions(kind) {
-    return REQUIRE_KINDS.has(kind)
-      ? new Set(['require', 'node', 'node-addons', ...this.extraConditions, 'module-sync'])
-      : new Set(['node', 'import', 'module-sync', 'node-addons', ...this.extraConditions])
+    return nodeConditions(kind, this.extraConditions)
   }
 
   // An edge of `kind` in a file of `format`: Node's by the edge's kind; a custom resolver's by the file's format, as

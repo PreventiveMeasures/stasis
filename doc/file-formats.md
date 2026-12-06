@@ -707,7 +707,9 @@ bundle: node_modules/dep/.npmrc is a file no bundle may carry
   Statically built JS bundles use `"*"`, except that a `(parent, specifier)`
   resolving differently under the require() and import() contexts, or that
   only one of them resolves (or keeps within the root), keeps each target under
-  its real condition key. Under `bundle = load`, a lookup missing its exact key
+  its real condition key. Of entries built apart that resolve one differently,
+  a bundler's (`--mainFields`, `--metro`) keeps `"*"` and a Node build's goes
+  under its condition keys. Under `bundle = load`, a lookup missing its exact key
   takes the `"*"` one, else the edge's one target under the keys related to its
   conditions, or, where those diverge, the one the keys of its own context
   (naming `require`, or `import`) agree on. Every key is related, except, for a

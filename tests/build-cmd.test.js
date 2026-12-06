@@ -106,6 +106,25 @@ describe('stasis build (spawned, concurrent)', { concurrency: CONCURRENCY }, () 
     t.assert.equal(runNode(t, join(load, 'out.js')).trim(), 'hello, world')
   }))
 
+  test('build --platform=node takes the edges a file resolves apart under require() and import(), as Node does', withTmp(async (t, tmp) => {
+    const files = {
+      'package.json': '{ "name": "split", "version": "1.0.0", "type": "module" }',
+      'node_modules/dual/package.json': '{ "name": "dual", "version": "1.0.0", "exports": { "require": "./c.cjs", "import": "./m.js" } }',
+      'node_modules/dual/c.cjs': "module.exports = 'cjs'\n",
+      'node_modules/dual/m.js': "export default 'esm'\n",
+      'legacy.cjs': "const cjs = require('dual')\nmodule.exports = import('dual').then((esm) => [esm.default, cjs])\n",
+      'api.js': "import both from './legacy.cjs'\nconsole.log(...await both)\n",
+    }
+    for (const [rel, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(tmp, rel)), { recursive: true })
+      writeFileSync(join(tmp, rel), content)
+    }
+    t.assert.equal((await runCli(['bundle', 'api.js'], { cwd: tmp })).status, 0)
+    const r = await runCli(['build', '--platform=node', '--output=out.mjs', 'stasis.code.br'], { cwd: tmp })
+    t.assert.equal(r.status, 0, r.stderr)
+    t.assert.equal(runNode(t, join(tmp, 'out.mjs')).trim(), 'esm cjs')
+  }))
+
   test('build follows the bundle\'s recorded bytes, not whatever is on disk', withTmp(async (t, tmp) => {
     const cap = join(tmp, 'cap')
     cpSync(fullFixture, cap, { recursive: true })

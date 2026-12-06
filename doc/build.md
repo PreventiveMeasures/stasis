@@ -16,7 +16,7 @@ The first argument (**required**) is the artifact to build from, the second
 | - | - |
 | `--output` / `-o` (**required**) | Where to write. A path ending in `.js`/`.cjs`/`.mjs` names a single file; anything else is a directory. |
 | `--format` | esbuild output format `esm`\|`cjs`\|`iife`. Default `esm` (`iife` under `--platform=hermes`). |
-| `--platform` | Target platform `node`\|`browser`\|`neutral` (esbuild's), or `hermes`. Default `node`. See [Hermes](#hermes---platformhermes). |
+| `--platform` | Target platform `node`\|`browser`\|`neutral` (esbuild's), or `hermes`. Default `node`, under which an import is looked up as `stasis run` looks it up, by Node's conditions, where the artifact records it under them (a `require()` and an `import()` resolving apart, or a Node build's resolution beside a bundler's); else, as under the others, by its `"*"` key. See [Hermes](#hermes---platformhermes). |
 | `--babel` | Transform every code file with the project's own `babel.config.*` before bundling. See [`--babel`](#the-projects-babel-config---babel). |
 | `--flow` | Strip Flow types from `.js`/`.cjs`/`.mjs`/`.jsx` files marked `@flow` or that esbuild can't parse. On under `--metro` (not with `--babel`). See [Flow](#flow). |
 | `--minify`, `--sourcemap` | Forwarded to esbuild. |
