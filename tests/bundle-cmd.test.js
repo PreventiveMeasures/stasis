@@ -5975,16 +5975,15 @@ cliTest('CLI: run refuses a JS module, or a WASM module\'s second instance, at a
 cliTest('CLI: run --dependencies --bundle=load refuses a dependency at a URL with a query, rather than reading it from disk', withTmp(async (t, tmp) => {
   mkdirSync(join(tmp, 'node_modules/pkg'), { recursive: true })
   jsProject(tmp, {
-    'node_modules/pkg/package.json': JSON.stringify({ name: 'pkg', version: '1.0.0', type: 'module', exports: { './a.js': './a.js' } }),
-    'node_modules/pkg/a.js': 'export const a = 1\n',
-    'index.js': "import { a } from 'pkg/a.js'\nconsole.log(a)\nif (process.env.IMPORT) await import(new URL(process.env.IMPORT, import.meta.url))\n",
+    'node_modules/pkg/package.json': '{ "name": "pkg", "version": "1.0.0" }',
+    'node_modules/pkg/a.mjs': 'export const a = 1\n',
+    'index.js': "import 'pkg/a.mjs'\nif (process.env.IMPORT) await import(new URL(process.env.IMPORT, import.meta.url))\n",
   })
   const run = (bundle, env) => runCli(['run', '--dependencies', '--lock=ignore', `--bundle=${bundle}`, 'index.js'], { cwd: tmp, env: { ...cleanEnv, ...env } })
-  const captured = await run('add', {})
-  t.assert.equal(captured.status, 0, captured.stderr)
-  const loaded = await run('load', { IMPORT: './node_modules/pkg/a.js?x' })
+  t.assert.equal((await run('add', {})).status, 0)
+  const loaded = await run('load', { IMPORT: './node_modules/pkg/a.mjs?x' })
   t.assert.notEqual(loaded.status, 0)
-  t.assert.ok(loaded.stderr.includes('/node_modules/pkg/a.js?x: a query or fragment on a JS or JSON module, which Node loads as a module of its own, and a bundle records the file alone'), loaded.stderr)
+  t.assert.ok(loaded.stderr.includes('/node_modules/pkg/a.mjs?x: a query or fragment on a JS or JSON module, which Node loads as a module of its own, and a bundle records the file alone'), loaded.stderr)
 }))
 
 cliTest('CLI: bundle --resources rejects a code extension and non-JS bundles', async (t) => {
