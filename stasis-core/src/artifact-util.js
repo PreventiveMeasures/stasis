@@ -8,6 +8,7 @@ export const NATIVE_BUILD_FORMATS = new Set([
 ])
 export const GENERIC_FORMATS = new Set(['generic-javascript', 'generic-typescript'])
 export const STYLESHEET_FORMATS = new Set(['css'])
+export const MDX_FORMATS = new Set(['mdx'])
 export const RESOURCE_FORMATS = new Set(['resource', 'resource:base64'])
 export const STAT_FORMATS = new Set(['stat:file', 'stat:directory'])
 export const KNOWN_FORMATS = new Set([
@@ -16,6 +17,7 @@ export const KNOWN_FORMATS = new Set([
   ...NATIVE_BUILD_FORMATS,
   ...GENERIC_FORMATS,
   ...STYLESHEET_FORMATS,
+  ...MDX_FORMATS,
   ...RESOURCE_FORMATS,
   'patch',
   'directory',

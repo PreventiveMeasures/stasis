@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { isUtf8 } from 'node:buffer'
 import { packageType, readJson } from '@exodus/stasis-core/bundle-util'
 import { excludedText } from '@exodus/stasis-core/policy'
-import { classifyExtension, classifyFormat, JS_EXTENSIONS, nestedMap, relativeEscapes, stylesheetFormat, upsert } from '@exodus/stasis-core/util'
+import { classifyExtension, classifyFormat, JS_EXTENSIONS, mdxFormat, nestedMap, relativeEscapes, stylesheetFormat, upsert } from '@exodus/stasis-core/util'
 import { CSS_KINDS, createCssResolver, cssRequests, cssSpecifiers } from './css.js'
 import { resolveConditions } from './resolve-fields.js'
 import { inNodeModules, isFile, isPathRequest, locatePackage, outsideNodeModules, ownPackage, realpathOr, resolveTypescriptFallback, typescriptAliasTargets, typescriptSource } from './resolve-typescript.js'
@@ -15,11 +15,15 @@ import { branchFolder, parseDefine } from './define.js'
 import { diskHost } from '@exodus/stasis-core/host'
 import { hostMemo } from './vfs-bundle/lazy.js'
 import { FLOW_EXTS, hasFlowPragma, stripFlow } from './flow.js'
+import { parseMdx } from './mdx.js'
 
 // Static require/import graph walker: parses source, never loads or executes user code.
 
 const RESOLVABLE_EXTS = new Set([...JS_EXTENSIONS, '.json'])
 export const isResolvableExt = (ext) => RESOLVABLE_EXTS.has(ext)
+const MDX = 'mdx'
+// Code the scan reads, whatever `resources` says: a bundler's graph reaches a stylesheet and an MDX document too.
+const isScanned = (path) => RESOLVABLE_EXTS.has(extname(path)) || stylesheetFormat(path) !== undefined || mdxFormat(path) !== undefined
 // Not .ts: TypeScript's `<T>` generics collide with JSX, so tsc and oxc reserve JSX for .tsx.
 const JSX_EXTS = new Set(['.js', '.cjs', '.mjs'])
 
@@ -183,8 +187,10 @@ function collectSpecifiers(program, defines = new Map(), typesOnly = () => false
   return specs
 }
 
-export function impliesTypescript(entries, contexts = [{}]) {
+// An MDX document or a Markdown page (a Next app's) tells nothing either way.
+export function impliesTypescript(given, contexts = [{}]) {
   const host = contexts[0]?.host ?? diskHost
+  const entries = given.filter((entry) => mdxFormat(entry) === undefined && extname(entry) !== '.md')
   if (entries.length === 0 || !entries.every((entry) => TS_EXTS.has(extname(entry)) && !inNodeModules(entry, host))) return false
   // Outside the try, as in the scan: a missing oxc-parser is an env error, not an entry's.
   getParser()
@@ -401,7 +407,8 @@ export class Scan {
   // esbuild, webpack and Metro don't split per edge, or by the kind under `edgeConditions`, as Turbopack does.
   #conditionsOf(kind, format) {
     if (!this.customResolve) return this.#nodeConditions(kind)
-    const by = this.edgeConditions ? (REQUIRE_KINDS.has(kind) ? 'commonjs' : 'module') : format
+    // An MDX document compiles to an ES module.
+    const by = this.edgeConditions ? (REQUIRE_KINDS.has(kind) ? 'commonjs' : 'module') : format === MDX ? 'module' : format
     return upsert(this.#bundlerConditions, by, () => new Set(resolveConditions(by, this.extraConditions)))
   }
 
@@ -595,23 +602,40 @@ export class Scan {
     return { format, errors: [], specs: cssSpecifiers(buf.toString('utf8')) }
   }
 
+  // Its ESM, as its compiler reads it (mdx.js): JSX on, TypeScript off.
+  #parseMdx(file) {
+    const buf = this.host.readFile(file)
+    if (!isUtf8(buf)) return { declared: MDX, crash: 'not UTF-8 text' }
+    const parser = getParser()
+    const parse = (source) => {
+      const parsed = parser.parseSync(file, source, { sourceType: 'module', lang: 'jsx' })
+      return { parsed, errors: syntaxErrors(parsed) }
+    }
+    try {
+      return { format: MDX, ...parseMdx(buf.toString('utf8'), parse), strippedSource: null }
+    } catch (cause) {
+      return { declared: MDX, crash: cause.message }
+    }
+  }
+
   #scanFile(url, reparse) {
     scanCounts[reparse === undefined ? 'parsed' : 'resolved']++
     // Recorded at the path given, an entry loads from its link's target, as `node` realpaths its main: read and resolved from there.
     const file = this.entries.has(url) ? realpathOr(fileURLToPath(url), this.host) : fileURLToPath(url)
     const ext = extname(file)
     const stylesheet = stylesheetFormat(file)
+    const mdx = mdxFormat(file) !== undefined
     const scanned = { imports: new Map(), unresolved: [], parseErrors: [], queued: [], loans: [] }
     const { imports, unresolved, parseErrors, queued, loans } = scanned
     // `resource: true` is what both bundle builders key off; they derive its format from its bytes.
-    const leaf = stylesheet !== undefined ? null
+    const leaf = stylesheet !== undefined || mdx ? null
       : ext === '.json' ? { format: 'json', edges: [] }
       : this.#isResource(file) || this.#leaves.has(url) ? { format: null, edges: [], resource: true }
       : JS_EXTENSIONS.has(ext) ? null
       : { format: null, edges: [] }
     if (leaf !== null) return { ...scanned, file: leaf }
 
-    const result = reparse ?? this.parses?.get(url) ?? (stylesheet === undefined ? this.parseFile(file) : this.#parseStylesheet(file, stylesheet))
+    const result = reparse ?? this.parses?.get(url) ?? (stylesheet !== undefined ? this.#parseStylesheet(file, stylesheet) : mdx ? this.#parseMdx(file) : this.parseFile(file))
     scanned.parse = result
     const failed = (format, message, recovered) => {
       parseErrors.push({ url, format, message, recovered })
@@ -623,8 +647,8 @@ export class Scan {
     let parseError
     if (errors.length > 0) {
       parseError = errors.map((e) => e.message).join('; ')
-      // A partially-parsed module file may be missing link-time edges we can't enumerate.
-      if (format.startsWith('module')) return failed(format, parseError, true)
+      // A partially-parsed module file may be missing link-time edges we can't enumerate; an MDX document doesn't compile.
+      if (format.startsWith('module') || format === MDX) return failed(format, parseError, true)
       // A script walks on through oxc's recovered AST, so a scan reports the rest of the graph's errors too.
       parseErrors.push({ url, format, message: parseError, recovered: true })
     }
@@ -649,7 +673,7 @@ export class Scan {
       }
       edges.push({ ...s, child: childURL })
       nestedMap(imports, [...conditions].join(', ')).set(s.spec, childURL)
-      if (s.native || RESOLVABLE_EXTS.has(extname(childPath)) || stylesheetFormat(childPath) !== undefined || this.#isResource(childPath)) queued.push(childURL)
+      if (s.native || isScanned(childPath) || this.#isResource(childPath)) queued.push(childURL)
     }
     // Not under a custom resolver: a browser or React Native target loads no native addon.
     const addNatives = (s) => {
@@ -708,7 +732,7 @@ export class Scan {
       }
       if (!isFile(path, this.host) || this.excludes?.(path) !== undefined) return
       const real = realpathOr(path, this.host)
-      const code = RESOLVABLE_EXTS.has(extname(real)) || stylesheetFormat(real) !== undefined
+      const code = isScanned(real)
       const child = pathToFileURL(real).toString()
       edges.push({ ...s, child, ...(code ? {} : { asset: true }) })
       queued.push(child)

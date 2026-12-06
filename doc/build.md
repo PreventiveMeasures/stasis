@@ -228,10 +228,11 @@ one.
 Only JavaScript/TypeScript is supported, plus the
 [stylesheets](bundle.md#stylesheets-css) it imports. The entry may be
 `.js`/`.cjs`/`.mjs`/`.ts`/`.cts`/`.mts`/`.jsx`/`.tsx`, its loader chosen by
-extension; Solidity/PHP/Bash/Rust entries are rejected. JSX compiles to
-esbuild's default classic runtime (`React.createElement`), overridable per file
-with a `/** @jsx ... */` pragma; esbuild's `jsx`/`jsxFactory` options are not
-exposed.
+extension; Solidity/PHP/Bash/Rust entries are rejected, as is an entry that
+reaches an [MDX](bundle.md#mdx) document, which esbuild can't compile. JSX
+compiles to esbuild's default classic runtime (`React.createElement`),
+overridable per file with a `/** @jsx ... */` pragma; esbuild's
+`jsx`/`jsxFactory` options are not exposed.
 
 ### JSX in `.js`/`.ts`
 

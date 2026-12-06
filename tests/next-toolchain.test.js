@@ -512,3 +512,24 @@ test('next: true carries the module a config\'s plugin resolves by require.resol
   const bundle = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })
   t.assert.ok(bundle.sources.has('node_modules/@tailwindcss/node/dist/esm-cache.loader.mjs'))
 }))
+
+test('next: true carries nextra whole where the config applies it: its loader and page map are read by path', withTmp(async (t, tmp) => {
+  writeTree(tmp, {
+    ...app,
+    'next.config.mjs': "import nextra from 'nextra'\nexport default nextra({})({ typescript: { ignoreBuildErrors: true } })\n",
+    'content/index.mdx': '# Home\n',
+    'node_modules/nextra/package.json': pkg('nextra', { type: 'module', exports: { '.': './dist/server/index.js' } }),
+    'node_modules/nextra/dist/server/index.js': "import path from 'node:path'\nconst LOADER_PATH = path.join(import.meta.dirname, '..', '..', 'loader.cjs')\nexport default () => (config) => ({ ...config, loader: LOADER_PATH })\n",
+    'node_modules/nextra/loader.cjs': "module.exports = async function loader() { return (await import('./dist/server/loader.js')).loader }\n",
+    'node_modules/nextra/dist/server/loader.js': 'export const loader = () => {}\n',
+    'node_modules/nextra/dist/server/page-map/placeholder.js': '',
+  })
+  const bundle = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })
+  for (const file of ['content/index.mdx', 'node_modules/nextra/loader.cjs', 'node_modules/nextra/dist/server/loader.js', 'node_modules/nextra/dist/server/page-map/placeholder.js']) {
+    t.assert.ok(bundle.sources.has(file), file)
+  }
+  // Not where the config doesn't apply it.
+  writeTree(tmp, { 'next.config.mjs': app['next.config.mjs'] })
+  const plain = await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true })
+  t.assert.equal(plain.sources.has('node_modules/nextra/loader.cjs'), false)
+}))
