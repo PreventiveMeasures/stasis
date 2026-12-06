@@ -199,8 +199,8 @@ importers:
         specifier: 1.0.0-rc.116
         version: 1.0.0-rc.116(patch_hash=91700ea042ce1ab37dd135b5344f098bb4c862d12dd9cd2c053bc006aaa5be94)
       '@preventive/archive':
-        specifier: ^1.5.0
-        version: 1.5.0(@noble/hashes@2.4.0)
+        specifier: ^1.6.0
+        version: 1.6.0(@noble/hashes@2.4.0)
       '@prisma/client-generator-ts':
         specifier: 7.10.0
         version: 7.10.0
@@ -253,11 +253,11 @@ importers:
         specifier: 1.0.0-rc.15
         version: link:../stasis-plugins
       '@preventive/archive':
-        specifier: ^1.5.0
-        version: 1.5.0(@noble/hashes@2.4.0)
-      '@preventive/deptree':
         specifier: ^1.6.0
-        version: 1.6.0(@noble/hashes@2.4.0)(oxc-parser@0.152.0)
+        version: 1.6.0(@noble/hashes@2.4.0)
+      '@preventive/deptree':
+        specifier: ^1.6.1
+        version: 1.6.1(@noble/hashes@2.4.0)(oxc-parser@0.152.0)
       '@preventive/lockfile':
         specifier: ^1.5.0
         version: 1.5.0(@noble/hashes@2.4.0)
@@ -901,8 +901,8 @@ packages:
     resolution: {integrity: sha512-OqiFvSOF0dBSesELYY2CAMa4YINvlLpvKOz/rv6NeZEqiyttlHgv98Juwv4Ch+GrEV7IZ8jfI2VcEoYUjXXCjw==, tarball: https://registry.npmjs.org/@paralleldrive/cuid2/-/cuid2-3.3.0.tgz}
     hasBin: true
 
-  '@preventive/archive@1.5.0':
-    resolution: {integrity: sha512-19Ywg5vx/iUcL/CHt+/xk9WRnVzoIhoS6yK+T+0AyLPK/WmzjYCbF9aQcMCQBYr5ZO/D3+U9wqhvoPJwCmcfoQ==, tarball: https://registry.npmjs.org/@preventive/archive/-/archive-1.5.0.tgz}
+  '@preventive/archive@1.6.0':
+    resolution: {integrity: sha512-zycw/Tr296wUdI/s6ww0Js8GTXP3nkPScyfWo7cMscxTyPhCMN9ljGoNbmXcdfJFjWQyGdhat334dYb5Nds7qg==, tarball: https://registry.npmjs.org/@preventive/archive/-/archive-1.6.0.tgz}
     engines: {node: '>=24.14.0'}
 
   '@preventive/compare@1.5.1':
@@ -923,8 +923,8 @@ packages:
       oxfmt:
         optional: true
 
-  '@preventive/deptree@1.6.0':
-    resolution: {integrity: sha512-4dFnyvQuEq6xEYY4K6+6+iwG6on7csT+VN9BgIC1ljh9UgE44cf7MQMFBn9GEX2qGgrwYs3ShfVSCU+rG1SrNg==, tarball: https://registry.npmjs.org/@preventive/deptree/-/deptree-1.6.0.tgz}
+  '@preventive/deptree@1.6.1':
+    resolution: {integrity: sha512-gM55O5c9Lm7wnOrozrnU/F7JE/cVCLQHqXrhid2WzrscLqOotGoXJij2x7gX7TIedn8oB3rLc3k4AYjdANp4pg==, tarball: https://registry.npmjs.org/@preventive/deptree/-/deptree-1.6.1.tgz}
     engines: {node: '>=24.14.0'}
     hasBin: true
 
@@ -2993,7 +2993,7 @@ snapshots:
       bignumber.js: 9.3.1
       error-causes: 3.0.2
 
-  '@preventive/archive@1.5.0(@noble/hashes@2.4.0)':
+  '@preventive/archive@1.6.0(@noble/hashes@2.4.0)':
     dependencies:
       '@exodus/bytes': 1.16.0(@noble/hashes@2.4.0)
     transitivePeerDependencies:
@@ -3008,11 +3008,11 @@ snapshots:
     transitivePeerDependencies:
       - '@noble/hashes'
 
-  '@preventive/deptree@1.6.0(@noble/hashes@2.4.0)(oxc-parser@0.152.0)':
+  '@preventive/deptree@1.6.1(@noble/hashes@2.4.0)(oxc-parser@0.152.0)':
     dependencies:
       '@chalker/queue': 1.0.1
       '@exodus/bytes': 1.16.0(@noble/hashes@2.4.0)
-      '@preventive/archive': 1.5.0(@noble/hashes@2.4.0)
+      '@preventive/archive': 1.6.0(@noble/hashes@2.4.0)
       '@preventive/compare': 1.5.1(@noble/hashes@2.4.0)(oxc-parser@0.152.0)
       '@preventive/diff': 1.1.1
       '@preventive/lockfile': 1.5.0(@noble/hashes@2.4.0)
@@ -3042,7 +3042,7 @@ snapshots:
 
   '@preventive/upstream@1.13.1(@noble/hashes@2.4.0)':
     dependencies:
-      '@preventive/archive': 1.5.0(@noble/hashes@2.4.0)
+      '@preventive/archive': 1.6.0(@noble/hashes@2.4.0)
       '@preventive/lockfile': 1.5.0(@noble/hashes@2.4.0)
     transitivePeerDependencies:
       - '@noble/hashes'
