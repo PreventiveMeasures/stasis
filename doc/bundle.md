@@ -304,8 +304,9 @@ stasis bundle --typescript --resources=svg,woff2 apps/web/next.config.ts
   that is `tsx`, `ts`; with no define deciding the test, it is refused.
 - A set of `pageExtensions` in a branch the defines don't decide (an `if`, a
   `?:`, the right side of `&&`, `||` or `??`, a `switch`, a loop or a `catch`,
-  and any branch within one) is refused too, unless a set that surely runs
-  gives the same list: else Next may take its default.
+  and any branch within one), or after an early exit from one (a `return`,
+  `throw`, `break` or `continue`), is refused too, unless a set that surely
+  runs gives the same list: else Next may take its default.
 
   ```js
   const config = {}
@@ -316,20 +317,6 @@ stasis bundle --typescript --resources=svg,woff2 apps/web/next.config.ts
   With `--define=process.env.MDX='""'`, that is the default; with
   `--define=process.env.MDX='"1"'`, `page.tsx`, `page.ts`; with neither, it is
   refused.
-- So is a set after an early exit in such a branch (a `return`, a `throw` no
-  `catch` around it takes, or a `break` or `continue` out of the block): it
-  may not run either. After an exit that surely runs, as where the defines
-  decide its test, nothing is read but a function declared there, which may
-  be called before.
-
-  ```js
-  export default (phase) => {
-    if (phase !== 'phase-production-build') return {}
-    return { pageExtensions: ['page.tsx', 'page.ts'] }
-  }
-  ```
-
-  No define decides the `phase` Next calls it with, so that is refused.
 - A link is followed; one leading nowhere is skipped.
 - A file also named directly is one entry. A pattern
   (`apps/*/next.config.ts`, see [Entry patterns](#entry-patterns)) stands for

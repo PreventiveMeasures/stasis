@@ -229,73 +229,41 @@ const mayRun = (node, fold) => {
   return node.operator === '??' || fold?.({ type: 'ConditionalExpression', test: node.left }) === undefined ? ['right'] : []
 }
 
-// How a statement may end, by the fold and no function looked into: each way out (a `return`, a `throw`, a `break` or
-// `continue` by its label) that nothing inside it takes, with the outermost branch the defines don't decide that it lies
-// in; and ON where it may run on to the next.
-const ON = ''
-const LOOPS = new Set(['WhileStatement', 'DoWhileStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement'])
-const merge = (ways, more) => {
-  for (const [way, branch] of more) if (!ways.has(way)) ways.set(way, branch)
-  return ways
+const SURELY = Symbol('surely')
+const EXITS = new Set(['ReturnStatement', 'ThrowStatement', 'BreakStatement', 'ContinueStatement'])
+const LOOP = ['BreakStatement:', 'ContinueStatement:']
+// The jumps each takes. What each encloses may be skipped, so lies in a branch.
+const TAKES = {
+  __proto__: null,
+  IfStatement: [], SwitchStatement: ['BreakStatement:'],
+  WhileStatement: LOOP, DoWhileStatement: LOOP, ForStatement: LOOP, ForInStatement: LOOP, ForOfStatement: LOOP,
 }
-// Ways out taken where they lead: it runs on from there.
-const takes = (ways, taken) => {
-  for (const way of taken) if (ways.delete(way)) ways.set(ON, undefined)
-  return ways
-}
-const sequence = (list, fold, branch) => {
-  const ways = new Map()
-  for (const statement of list) {
-    const each = ends(statement, fold, branch)
-    const on = each.delete(ON)
-    merge(ways, each)
-    if (!on) return ways
-  }
-  return ways.set(ON, undefined)
-}
-function ends(node, fold, branch, labels = []) {
-  switch (node?.type) {
-    case 'ReturnStatement':
-    case 'ThrowStatement':
-      return new Map([[node.type, branch]])
-    case 'BreakStatement':
-    case 'ContinueStatement':
-      return new Map([[`${node.type} ${node.label?.name ?? ''}`, branch]])
-    case 'BlockStatement':
-      return sequence(node.body, fold, branch)
-    case 'WithStatement':
-      return ends(node.body, fold, branch)
-    case 'IfStatement': {
-      const kept = fold?.(node)
-      if (kept !== undefined) return ends(kept[1], fold, branch)
-      return merge(ends(node.consequent, fold, branch ?? node), ends(node.alternate, fold, branch ?? node))
-    }
-    case 'LabeledStatement':
-      return takes(ends(node.body, fold, branch, [...labels, node.label.name]), [`BreakStatement ${node.label.name}`])
-    case 'SwitchStatement': {
-      const ways = new Map([[ON, undefined]])
-      for (const each of node.cases) merge(ways, sequence(each.consequent, fold, branch ?? node))
-      return takes(ways, ['BreakStatement '])
-    }
-    case 'TryStatement': {
-      // Its block may throw before it ends, and the handler run instead.
-      const caught = node.handler ? (branch ?? node) : branch
-      const ways = ends(node.block, fold, caught)
-      if (node.handler) {
-        ways.delete('ThrowStatement')
-        merge(ways, ends(node.handler.body, fold, caught))
+
+// The outermost branch the defines don't decide that `statement`'s first way out lies in, SURELY if none: a `return`,
+// or a `throw`, `break` or `continue` nothing in it takes. A `try` block may throw early, to its `catch`.
+function exitOf(statement, fold) {
+  const walk = (node, branch, taken) => {
+    if (Array.isArray(node)) {
+      for (const each of node) {
+        const exit = walk(each, branch, taken)
+        if (exit !== undefined) return exit
       }
-      if (!node.finalizer) return ways
-      const last = ends(node.finalizer, fold, branch)
-      return last.delete(ON) ? merge(ways, last) : last
+      return undefined
     }
-    default: {
-      if (!LOOPS.has(node?.type)) return new Map([[ON, undefined]])
-      // Any loop may run on, as a `switch` may: a `do` too, though its body surely runs.
-      const ways = ends(node.body, fold, node.type === 'DoWhileStatement' ? branch : (branch ?? node)).set(ON, undefined)
-      return takes(ways, ['BreakStatement ', ...['', ...labels].map((label) => `ContinueStatement ${label}`)])
+    if (typeof node?.type !== 'string' || FUNCTIONS.has(node.type)) return undefined
+    if (EXITS.has(node.type)) return taken.has(`${node.type}:${node.label?.name ?? ''}`) ? undefined : (branch ?? SURELY)
+    const kept = fold?.(node)
+    if (kept !== undefined) return walk(kept, branch, taken)
+    if (node.type === 'TryStatement' && node.handler) {
+      const caught = branch ?? node
+      const block = walk(node.block, caught, new Set([...taken, 'ThrowStatement:']))
+      return block ?? walk(node.handler, caught, taken) ?? walk(node.finalizer, branch, taken)
     }
+    const takes = node.type === 'LabeledStatement' ? LOOP.map((jump) => jump + node.label.name) : TAKES[node.type]
+    if (takes === undefined) return walk(Object.values(node), branch, taken)
+    return walk(Object.values(node), branch ?? node, new Set([...taken, ...takes]))
   }
+  return walk(statement, undefined, new Set())
 }
 
 const LISTS = { __proto__: null, Program: 'body', BlockStatement: 'body', StaticBlock: 'body', SwitchCase: 'consequent' }
@@ -303,9 +271,7 @@ const hoisted = (statement) => (statement.declaration ?? statement).type === 'Fu
 
 // A walkAst visitor by `fold` (branchFolder's, or null): what the defines keep from running goes unwalked, and each node
 // walked is given to `visit` with the branch the defines don't decide that it lies in, the outermost; undefined where it
-// surely runs. A branch they decide within one they don't may not run either; nor what follows, in its list, a statement
-// that may end within one. What follows one that surely ends goes unwalked, but a function declared there: hoisted, it
-// may be called before.
+// surely runs. A branch they decide within one they don't may not run either.
 export function foldedVisitor(fold, visit) {
   const maybe = new WeakMap()
   const unrun = new WeakSet()
@@ -313,17 +279,15 @@ export function foldedVisitor(fold, visit) {
     if (Array.isArray(child)) for (const each of child) mark(each, branch)
     else if (typeof child?.type === 'string') maybe.set(child, branch)
   }
+  // Past a statement that may exit, the rest of its list may not run; past one that surely does, it never does. A
+  // function declaration, hoisted, is before either.
   const cut = (list) => {
     let after
-    let ended = false
     for (const statement of list) {
-      if (ended && !hoisted(statement)) unrun.add(statement)
+      if (hoisted(statement)) continue
+      if (after === SURELY) unrun.add(statement)
       else if (after !== undefined) maybe.set(statement, after)
-      if (ended) continue
-      const ways = ends(statement, fold)
-      if (!ways.delete(ON)) ended = true
-      // A way out in no such branch (a `return` a label's `break` may skip, or one in a `do`): the statement stands for it.
-      else if (ways.size > 0) after ??= ways.values().next().value ?? statement
+      else after = exitOf(statement, fold)
     }
   }
   return (node) => {
