@@ -5910,6 +5910,25 @@ cliTest('CLI: a WASM module an import loads is bundled, captured and served from
   }
 }))
 
+cliTest('CLI: a run records a WASM module an import loads in its lockfile and bundle, and a frozen load serves it', withTmp(async (t, tmp) => {
+  jsProject(tmp, { 'p.js': "import * as m from './m.wasm'\nconsole.log('ok', Object.keys(m))\n" })
+  // An empty module, its bytes valid UTF-8: a `resource` as text, not `resource:base64`, served back as the same bytes.
+  const wasm = Buffer.from('0061736d01000000', 'hex')
+  writeFileSync(join(tmp, 'm.wasm'), wasm)
+  const captured = await runCli(['run', '--lock=add', '--bundle=add', '--bundle-file=p.br', 'p.js'], { cwd: tmp })
+  t.assert.equal(captured.status, 0, `stderr: ${captured.stderr}`)
+  t.assert.equal(captured.stdout.trim(), 'ok []')
+  const bundle = Bundle.parse(brotliDecompressSync(readFileSync(join(tmp, 'p.br'))).toString('utf8'))
+  t.assert.equal(bundle.formats.get('m.wasm'), 'resource')
+  t.assert.deepStrictEqual(Buffer.from(bundle.sources.get('m.wasm')), wasm)
+  t.assert.equal(Lockfile.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf8')).formats.get('m.wasm'), 'resource')
+  // The lockfile attests the bytes the bundle serves, with none on disk.
+  rmSync(join(tmp, 'm.wasm'))
+  const loaded = await runCli(['run', '--lock=frozen', '--bundle=load', '--bundle-file=p.br', 'p.js'], { cwd: tmp })
+  t.assert.equal(loaded.status, 0, `stderr: ${loaded.stderr}`)
+  t.assert.equal(loaded.stdout.trim(), 'ok []')
+}))
+
 cliTest('CLI: a WASM module\'s own imports are bundled, and a load links them from the bundle', withTmp(async (t, tmp) => {
   jsProject(tmp, { 'index.js': "import { run } from './m.wasm'\nconsole.log(run())\n", 'dep.js': 'export const answer = () => 42\n' })
   // `run() -> answer()`, `answer` imported from `./dep.js`.
