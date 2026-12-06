@@ -466,10 +466,9 @@ of Prisma's schema engine refuses the schema being read.
 bundle carries against what its schemas generate at the commit.
 
 An edge runtime's client (`runtime = "workerd"`, `"vercel-edge"`, ...) imports
-its query compiler as `./query_compiler_fast_bg.wasm?module`, which a bundle
-carries only with `wasm` among its
-[resources](bundle.md#resources-and-manifests) (`"resources": ["wasm"]` in
-`stasis.config.json`); without it, the build fails.
+its query compiler as `./query_compiler_fast_bg.wasm?module`, a WASM module a
+bundle carries as a resource with no `resources` entry (see
+[native addons](bundle.md#native-addons)).
 
 Which projects, and what is reported:
 
