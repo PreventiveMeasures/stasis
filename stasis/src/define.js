@@ -231,16 +231,18 @@ const mayRun = (node, fold) => {
 
 const SURELY = Symbol('surely')
 const EXITS = new Set(['ReturnStatement', 'ThrowStatement', 'BreakStatement', 'ContinueStatement'])
+const CLASSES = new Set(['ClassDeclaration', 'ClassExpression'])
 const LOOP = ['BreakStatement:', 'ContinueStatement:']
-// The jumps each takes. What each encloses may be skipped, so lies in a branch, as what mayRun gives does.
+// The jumps each takes. What each encloses may be skipped, so lies in a branch.
 const TAKES = {
   __proto__: null,
-  SwitchStatement: ['BreakStatement:'],
+  IfStatement: [], SwitchStatement: ['BreakStatement:'],
   WhileStatement: LOOP, DoWhileStatement: LOOP, ForStatement: LOOP, ForInStatement: LOOP, ForOfStatement: LOOP,
 }
 
 // The outermost branch the defines don't decide that `statement`'s first way out lies in, SURELY if none: a `return`,
-// or a `throw`, `break` or `continue` nothing in it takes. A `try` block may throw early, to its `catch`.
+// or a `throw`, `break` or `continue` nothing in it takes. A `try` block may throw early, to its `catch`. Not into a
+// class: its only way out, a static block's `throw`, fails the config's load.
 function exitOf(statement, fold) {
   const walk = (node, branch, taken) => {
     if (Array.isArray(node)) {
@@ -250,18 +252,18 @@ function exitOf(statement, fold) {
       }
       return undefined
     }
-    if (typeof node?.type !== 'string' || FUNCTIONS.has(node.type)) return undefined
+    if (typeof node?.type !== 'string' || FUNCTIONS.has(node.type) || CLASSES.has(node.type)) return undefined
     if (EXITS.has(node.type)) return taken.has(`${node.type}:${node.label?.name ?? ''}`) ? undefined : (branch ?? SURELY)
     const kept = fold?.(node)
     if (kept !== undefined) return walk(kept, branch, taken)
-    if (node.type === 'TryStatement') {
-      const caught = node.handler ? (branch ?? node) : branch
-      const block = walk(node.block, caught, node.handler ? new Set([...taken, 'ThrowStatement:']) : taken)
+    if (node.type === 'TryStatement' && node.handler) {
+      const caught = branch ?? node
+      const block = walk(node.block, caught, new Set([...taken, 'ThrowStatement:']))
       return block ?? walk(node.handler, caught, taken) ?? walk(node.finalizer, branch, taken)
     }
-    const takes = node.type === 'LabeledStatement' ? LOOP.map((jump) => jump + node.label.name) : (TAKES[node.type] ?? [])
-    const inner = takes.length > 0 || mayRun(node, fold).length > 0 ? (branch ?? node) : branch
-    return walk(Object.values(node), inner, takes.length > 0 ? new Set([...taken, ...takes]) : taken)
+    const takes = node.type === 'LabeledStatement' ? LOOP.map((jump) => jump + node.label.name) : TAKES[node.type]
+    if (takes === undefined) return walk(Object.values(node), branch, taken)
+    return walk(Object.values(node), branch ?? node, new Set([...taken, ...takes]))
   }
   return walk(statement, undefined, new Set())
 }
