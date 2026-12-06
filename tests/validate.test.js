@@ -1736,13 +1736,12 @@ test('validate: a github-bundle\'s Prisma Client, which its repository doesn\'t 
   t.assert.deepStrictEqual(tampered.problems, [{ path: 'src/generated/prisma/internal/class.ts', kind: 'differs', of: 'own', reason: 'generated' }])
 
   // An edge runtime's client, which carries the query compiler of the prisma its lockfile installs (its bindings, and
-  // the `.wasm` it imports as `./query_compiler_fast_bg.wasm?module`, a resource): generated as copied from there.
+  // the `.wasm` it imports as `./query_compiler_fast_bg.wasm?module`, a WASM module, with no `resources`): generated as
+  // copied from there.
   const compiler = 'vendor/prisma/build/query_compiler_fast_bg.postgresql'
   const edge = { ...PRISMA_REPO, 'prisma/schema.prisma': PRISMA_REPO['prisma/schema.prisma'].replace('  output', '  runtime  = "workerd"\n  output'), [`${compiler}.wasm`]: '\0asm stand-in', [`${compiler}.mjs`]: 'export default {}\n',
     'vendor/client/package.json': json({ name: '@prisma/client', version: '7.9.0', exports: { './runtime/client': './runtime/client.js', './runtime/wasm-compiler-edge': './runtime/client.js' } }) }
-  const edgeBundle = (more) => githubBundleCommand({ cwd: tmp, github: 'org/repo', sha: commit, packageManager: 'pnpm', client: fakeClient(edge), entries: ['index.ts'], output: 'edge.stasis.code.br', ...more })
-  await t.assert.rejects(edgeBundle(), /\.\/query_compiler_fast_bg\.wasm\?module from src\/generated\/prisma\/internal\/class\.ts resolves to src\/generated\/prisma\/internal\/query_compiler_fast_bg\.wasm, which a source bundle can't carry/)
-  await edgeBundle({ resources: ['wasm'] })
+  await githubBundleCommand({ cwd: tmp, github: 'org/repo', sha: commit, packageManager: 'pnpm', client: fakeClient(edge), entries: ['index.ts'], output: 'edge.stasis.code.br' })
   const edgeReport = await validate(join(tmp, 'edge.stasis.code.br'), { client: repoClient(edge) })
   t.assert.deepStrictEqual([edgeReport.status, edgeReport.generated[0].files.filter((path) => path.includes('query_compiler'))],
     ['valid', ['src/generated/prisma/internal/query_compiler_fast_bg.js', 'src/generated/prisma/internal/query_compiler_fast_bg.wasm']])

@@ -104,6 +104,13 @@ stasis: refusing to load the native addon native/lib_linux-x64_nodejs.node: it i
 An addon no artifact attests loads unchecked. One swapped on disk between the
 check and Node opening it is not caught.
 
+## WebAssembly modules
+
+A `.wasm` file an `import` loads, which Node runs as a WASM module, is recorded
+as a resource, its bytes, and `--bundle=load` serves it from the bundle as one,
+with nothing on disk, the modules it imports resolved from the bundle as a JS
+module's are. A `require()` of one fails, as it does without stasis.
+
 ## Preloads (`--import`)
 
 A preload's own module graph is not captured. Modules the app also reaches, or

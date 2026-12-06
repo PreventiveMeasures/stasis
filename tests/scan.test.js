@@ -592,13 +592,16 @@ test('scan follows a native addon spelled in part only as Node resolves, in the 
   t.assert.deepStrictEqual(excluded.toRelative(tmp).unresolved, [{ parent: 'index.cjs', kind: 'require', spec: './native/lib_darwin.node', reason: 'excluded by excludeModules' }])
 }))
 
-test('scan carries the WASM a require() or require.resolve() names, as a native addon', withTmp((t, tmp) => {
+test('scan carries the WASM a require.resolve() names or an import loads, as a native addon', withTmp((t, tmp) => {
   // @workflow/next's loader require.resolve()s its SWC plugin, WASM that @swc/core loads by that path.
   writeTree(tmp, {
     'node_modules/@workflow/swc-plugin/package.json': JSON.stringify({ name: '@workflow/swc-plugin', version: '1.0.0', type: 'module', exports: { '.': './swc_plugin_workflow.wasm' } }),
     'node_modules/@workflow/swc-plugin/swc_plugin_workflow.wasm': '\0asm',
     'wasm/lib_linux.wasm': '\0asm',
     'index.cjs': "require.resolve('@workflow/swc-plugin')\nrequire(`./wasm/lib_${process.platform}.wasm`)\n",
+    // Node's own WASM modules, by each kind of import.
+    'a.wasm': '\0asm', 'b.wasm': '\0asm', 'c.wasm': '\0asm',
+    'index.mjs': "import './a.wasm'\nimport source b from './b.wasm'\nexport * from './c.wasm'\nawait import('./a.wasm')\n",
   })
   const result = scan([join(tmp, 'index.cjs')])
   t.assert.deepStrictEqual(result.unresolved, [])
@@ -606,6 +609,71 @@ test('scan carries the WASM a require() or require.resolve() names, as a native 
   t.assert.deepStrictEqual(nativesOf(t, result, tmp, 'index.cjs'), { files: names, edges: { '@workflow/swc-plugin': names[0], './wasm/lib_linux.wasm': names[1] } })
   t.assert.deepStrictEqual(result.toRelative(tmp).files.get('index.cjs').edges.map(({ kind, native }) => ({ kind, native })),
     [{ kind: 'require-resolve', native: true }, { kind: 'require', native: true }])
+
+  const modules = scan([join(tmp, 'index.mjs')])
+  t.assert.deepStrictEqual(nativesOf(t, modules, tmp, 'index.mjs'), { files: ['a.wasm', 'b.wasm', 'c.wasm'], edges: { './a.wasm': 'a.wasm', './b.wasm': 'b.wasm', './c.wasm': 'c.wasm' } })
+  // Instantiated, but by `import source`.
+  t.assert.deepStrictEqual(modules.toRelative(tmp).files.get('index.mjs').edges.map(({ kind, native, instance, phase }) => ({ kind, native, instance, phase })), [
+    { kind: 'import', native: true, instance: true, phase: undefined },
+    { kind: 'import', native: true, instance: undefined, phase: 'source' },
+    { kind: 'export-from', native: true, instance: true, phase: undefined },
+    { kind: 'dynamic-import', native: true, instance: true, phase: undefined },
+  ])
+  // A bundler's target, by `resources` alone.
+  const resolve = (file, spec) => ({ url: pathToFileURL(join(dirname(file), spec)).toString() })
+  t.assert.deepStrictEqual([...scan([join(tmp, 'index.mjs')], { resolve }).toRelative(tmp).files.keys()], ['index.mjs'])
+}))
+
+// A WASM module importing a function of each module name, as wasm-bindgen's `--target bundler` imports its glue.
+const wasmImporting = (...names) => {
+  const name = (text) => [Buffer.byteLength(text), ...Buffer.from(text)]
+  const section = (id, body) => [id, body.length, ...body]
+  const imports = names.flatMap((module) => [...name(module), ...name('f'), 0, 0])
+  return Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...section(1, [1, 0x60, 0, 0]), ...section(2, [names.length, ...imports])])
+}
+
+test('scan follows what a WASM module an import instantiates imports, as Node links it', withTmp((t, tmp) => {
+  writeTree(tmp, {
+    // `wasm:` names V8's builtins, `wasm-js:` none Node links.
+    'm.wasm': wasmImporting('./dep.js', 'wasm:js-string', 'wasm-js:x', 'node:process', './dep.js'),
+    'dep.js': 'export const f = () => {}\n',
+    'source.mjs': "import source m from './m.wasm'\n",
+    // Carried whole by the require.resolve() first, scanned again once the import instantiates it.
+    'index.cjs': "require.resolve('./m.wasm')\nrequire('./late.mjs')\n",
+    'late.mjs': "import './m.wasm'\n",
+  })
+  const traced = { format: null, edges: [{ kind: 'import', spec: './dep.js', child: 'dep.js' }, { kind: 'import', spec: 'node:process', builtin: true }], resource: true }
+  // A tree all unpacked: every file's scan is kept whole.
+  const host = { ...diskHost, touches: () => 0 }
+  const memo = new Map()
+  for (const entry of ['index.cjs', 'late.mjs']) {
+    const result = scan([join(tmp, entry)], { host, memo }).toRelative(tmp)
+    t.assert.deepStrictEqual(result.unresolved, [], entry)
+    t.assert.deepStrictEqual(result.files.get('m.wasm'), traced, entry)
+    t.assert.deepStrictEqual([...result.imports.values()].flatMap((byParent) => [...byParent.get('m.wasm') ?? []]), [['./dep.js', 'dep.js']], entry)
+  }
+  // Compiled alone, whatever another scan of the memo's took it for; carried as an addon is.
+  const compiled = scan([join(tmp, 'source.mjs')], { host, memo }).toRelative(tmp)
+  t.assert.deepStrictEqual([[...compiled.files.keys()], compiled.files.get('m.wasm')], [['source.mjs', 'm.wasm'], { format: null, edges: [], resource: true }])
+}))
+
+test('scan refuses a WASM module an import instantiates under a second URL, which Node keeps apart', withTmp((t, tmp) => {
+  writeTree(tmp, {
+    'm.wasm': wasmImporting(),
+    // An empty fragment is no other URL; `import source` of the second is refused with it, as the import maps one file.
+    'index.mjs': "import './m.wasm?a'\nimport './m.wasm?a#'\nimport source s from './m.wasm?b'\nawait import('./m.wasm?b')\n",
+    'other.mjs': "import './m.wasm#c'\nimport source s from './m.wasm'\n",
+  })
+  const reason = 'a WASM module an import instantiates under another URL too, which Node loads as a module of its own'
+  const result = scan([join(tmp, 'index.mjs'), join(tmp, 'other.mjs')]).toRelative(tmp)
+  t.assert.deepStrictEqual(result.unresolved, [
+    { parent: 'index.mjs', kind: 'import', spec: './m.wasm?b', reason },
+    { parent: 'index.mjs', kind: 'dynamic-import', spec: './m.wasm?b', reason },
+    { parent: 'other.mjs', kind: 'import', spec: './m.wasm#c', reason },
+  ])
+  t.assert.deepStrictEqual(result.files.get('index.mjs').edges.map((e) => [e.spec, e.child ?? e.error]), [['./m.wasm?a', 'm.wasm'], ['./m.wasm?a#', 'm.wasm'], ['./m.wasm?b', reason], ['./m.wasm?b', reason]])
+  const specs = [...result.imports.values()].flatMap((byParent) => [...byParent].flatMap(([parent, specMap]) => [...specMap.keys()].map((spec) => `${parent} ${spec}`)))
+  t.assert.deepStrictEqual(specs, ['index.mjs ./m.wasm?a', 'index.mjs ./m.wasm?a#', 'other.mjs ./m.wasm'])
 }))
 
 test('scan carries the native addon a require() resolves to, spelled whole or as a package whose main is one', withTmp((t, tmp) => {
@@ -1138,7 +1206,7 @@ test('scan --flow leaves .ts sources to oxc (does not run flow-remove-types on T
 const writeTree = (tmp, files) => {
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(dirname(join(tmp, name)), { recursive: true })
-    writeFileSync(join(tmp, name), typeof content === 'string' ? content : JSON.stringify(content))
+    writeFileSync(join(tmp, name), typeof content === 'string' || Buffer.isBuffer(content) ? content : JSON.stringify(content))
   }
 }
 
