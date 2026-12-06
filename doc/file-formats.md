@@ -172,10 +172,10 @@ and read as one, checked by `stasis github-bundle` and `stasis bundle
 --deptree` as they lay it out (see
 [Several lockfiles](github-bundle.md#several-lockfiles-lockfiles)). Each is a
 path from the config's directory, which may climb, to a `pnpm-lock.yaml`,
-`yarn.lock`, `package-lock.json` or `soldeer.lock`:
+`yarn.lock`, `package-lock.json`, `soldeer.lock` or `Cargo.lock`:
 
 ```json
-{ "lockfiles": ["pnpm-lock.yaml", "tools/package-lock.json", "contracts/soldeer.lock"] }
+{ "lockfiles": ["pnpm-lock.yaml", "tools/package-lock.json", "contracts/soldeer.lock", "programs/vault/Cargo.lock"] }
 ```
 
 `stasis run` ignores it, but refuses one that isn't a non-empty array of paths.
@@ -1066,7 +1066,10 @@ crates.
 A `path` or `[patch]` dependency outside the bundle root is not in-tree, nor
 ever bound to a vendored crate of its name; the loader says so, as of a `path`
 naming a directory with no `Cargo.toml` holding a `[package]`.
-`~/.cargo/registry` is never read: vendor dependencies first (`cargo vendor`).
+`~/.cargo/registry` is never read: vendor dependencies first (`cargo vendor`),
+or lay them out from `Cargo.lock` with
+[`--deptree`](bundle.md#dependencies-from-the-lockfile---deptree) or
+[`stasis github-bundle`](github-bundle.md#cargo).
 `stasis bundle` lists the declared dependencies a `use` or an expression names
 that the bundle lacks (none in-tree, or one whose root the walk refused), and,
 as `md-5 (a dependency of app 0.1.0)`, every dependency a bundled package's

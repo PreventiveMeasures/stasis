@@ -202,7 +202,7 @@ test('suggestedEntries suggests the entries buildGitHubBundle takes without any,
   t.assert.deepStrictEqual(await suggestedEntries({ vfs: vfsOf(bare) }), [])
   // Of the package manager given, whatever the lockfiles; else of the one detected, as the build detects it.
   t.assert.deepStrictEqual(await suggestedEntries({ vfs: vfsOf({ ...namingEntries, 'pnpm-lock.yaml': undefined }), packageManager: 'yarn1' }), named)
-  await t.assert.rejects(suggestedEntries({ vfs: vfsOf({ 'a.js': '' }) }), /^Error: suggestedEntries: no packageManager given, and none of pnpm-lock\.yaml, yarn\.lock, package-lock\.json, soldeer\.lock installs \/$/u)
+  await t.assert.rejects(suggestedEntries({ vfs: vfsOf({ 'a.js': '' }) }), /^Error: suggestedEntries: no packageManager given, and none of pnpm-lock\.yaml, yarn\.lock, package-lock\.json, soldeer\.lock, Cargo\.lock installs \/$/u)
 })
 
 // A React Native package: its own entry by each main field, with a platform's file, and `exports`
@@ -896,7 +896,7 @@ test('suggestedEntries detects the package manager for the os given, as the buil
     'packages/b/package-lock.json': npmLock('b'),
     'packages/b/index.js': '',
   }
-  const none = /no packageManager given, and none of pnpm-lock\.yaml, yarn\.lock, package-lock\.json, soldeer\.lock installs \/packages\/b$/u
+  const none = /no packageManager given, and none of pnpm-lock\.yaml, yarn\.lock, package-lock\.json, soldeer\.lock, Cargo\.lock installs \/packages\/b$/u
   t.assert.deepStrictEqual(await suggestedEntries({ vfs: vfsOf(files), cwd: '/packages/b', os: 'linux' }), ['index.js'])
   await t.assert.rejects(suggestedEntries({ vfs: vfsOf(files), cwd: '/packages/b', os: 'darwin' }), none)
   const repo = { github: GITHUB, sha: SHA, directory: 'packages/b' }
@@ -1123,7 +1123,7 @@ test('buildGitHubBundle takes the one package manager whose lockfile installs th
 test('buildGitHubBundle refuses to choose where no lockfile, or more than one, installs the directory', async (t) => {
   // None listed: refused from the listings alone.
   const none = fakeClient({ 'package.json': json({ name: 'p', version: '1.0.0' }), 'apps/p/a.js': '' })
-  await t.assert.rejects(detect({ client: none, directory: 'apps/p', entries: ['a.js'] }), new RegExp(`^Error: buildGitHubBundle: ${GITHUB}@${SHA}: no packageManager given, and none of pnpm-lock\\.yaml, yarn\\.lock, package-lock\\.json, soldeer\\.lock installs /apps/p$`, 'u'))
+  await t.assert.rejects(detect({ client: none, directory: 'apps/p', entries: ['a.js'] }), new RegExp(`^Error: buildGitHubBundle: ${GITHUB}@${SHA}: no packageManager given, and none of pnpm-lock\\.yaml, yarn\\.lock, package-lock\\.json, soldeer\\.lock, Cargo\\.lock installs /apps/p$`, 'u'))
   t.assert.deepStrictEqual(methods(none), ['getRepoHead', 'compareCommits', 'listRepoDir', 'listRepoDir', 'listRepoDir'])
   // More than one listed: the whole repo tells, here that both install it.
   const both = fakeClient({ 'package.json': json({ name: 'p', version: '1.0.0' }), 'pnpm-lock.yaml': lockfile('.'), 'yarn.lock': YARN_LOCK, 'a.js': '' })
@@ -1140,7 +1140,7 @@ test('buildGitHubBundle refuses to choose where no lockfile, or more than one, i
   t.assert.deepStrictEqual(methods(linked), ['getRepoHead', 'compareCommits', 'listRepoDir', 'listRepoDir', 'getRepoTarball'])
   // Entries of a kind no package manager builds, before anything is fetched.
   const client = fakeClient({})
-  await t.assert.rejects(detect({ client, entries: ['a.rs'] }), /^Error: buildGitHubBundle: only JS bundles \(pnpm, yarn1, npm\) and Solidity bundles \(soldeer\) are built$/u)
+  await t.assert.rejects(detect({ client, entries: ['a.php'] }), /^Error: buildGitHubBundle: only JS bundles \(pnpm, yarn1, npm\), Solidity bundles \(soldeer\), and Rust bundles \(cargo\) are built$/u)
   t.assert.deepStrictEqual(client.calls, [])
 })
 

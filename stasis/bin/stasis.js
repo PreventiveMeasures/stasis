@@ -20,10 +20,10 @@ const HELP = `Usage:
  stasis run --lock=(add|replace|frozen|ignore) [--bundle=(add|replace|load|frozen|ignore)] [--bundle-file=path/to/(bundle.br|name.stasis.tgz)] [--resources-bundle-file=path/to/resources.br] [--dependencies] [--child-process] [--package-json] [--mock] [--import=module ...] [--fs=(sync|async)] [--resources=ext,ext] [--brotli-quality=0..11] path/to/file.js ...
  stasis bundle [--deptree] [--scope=(node_modules|full)] [--conditions=cond1,cond2] [--mainFields=field1,field2|--vite] [--metro [--metro-resolver] [--babel|--babel-aliases=path/to/aliases.json] --platforms=ios,android] [--jsx] [--flow] [--typescript [--tsconfig=path/to/tsconfig.json]] [--resources=ext,ext] [--define=K=V ...] [--package-json] [--next] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--brotli-quality=0..11] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.(js|ts|jsx|tsx) ...
  stasis bundle [--deptree] [--mapping=path/to/remappings(.txt|.toml)] [--manifests] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/(file.sol|dir) ...
- stasis bundle [--cargo] [--cargo-features=a,b,pkg/c] [--cargo-no-default-features] [--cargo-all-features] [--cargo-target=(triple|host)] [--cargo-manifests] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.rs ...
+ stasis bundle [--deptree] [--cargo] [--cargo-features=a,b,pkg/c] [--cargo-no-default-features] [--cargo-all-features] [--cargo-target=(triple|host)] [--cargo-manifests] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.rs ...
  stasis bundle [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.(php|sh|bash) ...
  stasis bundle [--deptree] [--babel] [--metro-resolver] [--cargo] [--cargo-target=(triple|host)] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--brotli-quality=0..11] [--add] [--format=(br|tgz)] [--output=(path|-)] [entry ...]  (the entries' options from stasis.config.json's entries)
- stasis github-bundle (owner/name[/path]|--github=owner/name [--directory=path]) [--sha=commit [--branch=name]|--tag=name|--branch=name] [--package-manager=(pnpm|yarn1|npm|soldeer) [--package-manager-version=version]] [--no-lazy] [--generate=prisma|--no-generate] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--format=(br|tgz)] [--output=(path|-)] [stasis bundle's options for the entries] [path/in/repo/to/(file.(js|ts|jsx|tsx)|file.sol|dir) ...]
+ stasis github-bundle (owner/name[/path]|--github=owner/name [--directory=path]) [--sha=commit [--branch=name]|--tag=name|--branch=name] [--package-manager=(pnpm|yarn1|npm|soldeer|cargo) [--package-manager-version=version]] [--no-lazy] [--generate=prisma|--no-generate] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--format=(br|tgz)] [--output=(path|-)] [stasis bundle's options for the entries] [path/in/repo/to/(file.(js|ts|jsx|tsx)|file.sol|file.rs|dir) ...]
  stasis add [--lockfile-only] path/to/(file|dir) ...
  stasis build --output=(dir|file.js) [--format=(esm|cjs|iife)] [--platform=(node|browser|neutral|hermes)] [--babel|--flow] [--minify] [--sourcemap] [--define=K=V ...] [--external=pkg ...] [--loader=.ext:name ...] [--metro=(ios|android|...) [--assets-dest=dir]] [--conditions=a,b] [--mainFields=a,b] path/to/(stasis.code.br|stasis.lock.json|name.stasis.tgz) [entry]
  stasis extract [--output=path/to/dir] [--lock=(frozen|add|replace|ignore|none)] path/to/(bundle.stasis.code.br|name.stasis.tgz)
@@ -173,6 +173,10 @@ if (command === '-v' || command === '--version') {
     'brotli-quality': { type: 'string' },
     generate: { type: 'string', multiple: true },
     'no-generate': { type: 'boolean' },
+    'cargo-features': { type: 'string', multiple: true },
+    'cargo-no-default-features': { type: 'boolean' },
+    'cargo-all-features': { type: 'boolean' },
+    'cargo-manifests': { type: 'boolean' },
   }
   const parse = (args) => parseLeadingOptions(args, options, { valueFlags: valueFlagsOf(options), onError: fail })
   // `owner/name[/path]` is the first non-option argument where no --github precedes it, with options on either side.
@@ -211,6 +215,12 @@ if (command === '-v' || command === '--version') {
       fail(`Error: ${cause.message}`)
     }
   }
+  let cargoFeatures
+  if (values['cargo-features'] !== undefined) {
+    const { parseFeatureList } = await import('../src/loaders/cargo.js')
+    cargoFeatures = parseFeatureList(values['cargo-features'])
+    if (cargoFeatures.length === 0) fail('Error: --cargo-features must list at least one feature')
+  }
   const { setCacheDir } = await import('../src/vfs-bundle.js')
   setCacheDir(await cacheDir())
   const { githubBundleCommand } = await import('../src/cmd/github-bundle.js')
@@ -248,6 +258,10 @@ if (command === '-v' || command === '--version') {
     next: Boolean(values.next),
     // Detected without either, unless stasis.config.json's generatePrisma says not.
     generate: values['no-generate'] ? [] : values.generate === undefined ? undefined : list(values.generate),
+    cargoFeatures,
+    cargoNoDefaultFeatures: Boolean(values['cargo-no-default-features']),
+    cargoAllFeatures: Boolean(values['cargo-all-features']),
+    cargoManifests: Boolean(values['cargo-manifests']),
     brotliQuality,
   })
 } else if (command === 'add') {

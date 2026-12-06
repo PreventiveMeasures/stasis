@@ -25,7 +25,7 @@ export function* ancestors(dir) {
   yield dir
 }
 
-export const isFileIn = (rel, known, baseDir) => (known ? known.has(rel) : Boolean(baseDir) && isFile(join(baseDir, rel)))
+export const isFileIn = (rel, known, baseDir, host = diskHost) => (known ? known.has(rel) : Boolean(baseDir) && isFile(join(baseDir, rel), host))
 
 // Refused rather than carried with U+FFFD in it.
 export const utf8Of = (what) => (bytes, relPath) => {

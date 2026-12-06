@@ -1,16 +1,18 @@
 import { join, normalize, posix, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { readJson } from '@exodus/stasis-core/bundle-util'
-import { isAutoExcludedDir, isPlainObject, posixPathEscapes, relativeEscapes } from '@exodus/stasis-core/util'
+import { readJson, readText } from '@exodus/stasis-core/bundle-util'
+import { isAutoExcludedDir, isPlainObject, memoized, posixPathEscapes, relativeEscapes } from '@exodus/stasis-core/util'
 import { Vfs } from '@preventive/vfs'
 import { checkVfsOptions, fieldResolverFor, viteResolved } from '../cmd/bundle.js'
 import { configuredBuilds } from '../cmd/bundle-options.js'
+import { normalizeRel, parseCargoManifest, workspaceMembers } from '../loaders/cargo.js'
 import { foundrySourceDir } from '../loaders/foundry.js'
+import { isTomlTable, readToml } from '../loaders/toml.js'
 import { nextConfigIn } from '../next-entries.js'
 import { resolveConditions } from '../resolve-fields.js'
 import { resolveTypescriptFallback, typescriptExportsTarget } from '../resolve-typescript.js'
-import { checkKind, checkLazy, checkVersion, entryTrees, packageManagerOf, vfsHost } from './tree.js'
+import { KIND_LABELS, andList, checkKind, checkLazy, checkVersion, entryTrees, packageManagerOf, vfsHost } from './tree.js'
 
 const JS = /\.(?:[cm]?[jt]s|[jt]sx)$/u
 const NODE_CONDITIONS = [['require', 'node', 'node-addons', 'module-sync'], ['import', 'node', 'node-addons', 'module-sync']]
@@ -69,9 +71,11 @@ function packageEntries(host, dir, { conditions = [], mainFields, metro = false,
 const SKIPPED_DIRS = new Set(['test', 'tests', 'script', 'scripts', 'mock', 'mocks', 'lib', 'node_modules', 'dependencies', 'out', 'cache', 'artifacts', 'build'])
 const isEntrySol = (entry) => entry.isFile() && entry.name.endsWith('.sol') && !/\.(?:t|s|test|spec)\.sol$/u.test(entry.name)
 
+const isRealDirectory = (host, real, rel) => !posixPathEscapes(rel) && host.stat(join(real, rel))?.isDirectory() && host.readlink(join(real, rel)) === null
+
 function solidityEntries(host, dir) {
   const real = host.realpath(dir)
-  const isDirectory = (rel) => !posixPathEscapes(rel) && host.stat(join(real, rel))?.isDirectory() && host.readlink(join(real, rel)) === null
+  const isDirectory = (rel) => isRealDirectory(host, real, rel)
   const walk = (sub) => host.readdir(join(real, sub)).flatMap((entry) => {
     const path = sub === '.' ? entry.name : `${sub}/${entry.name}`
     if (entry.isDirectory()) return SKIPPED_DIRS.has(entry.name.toLowerCase()) || isAutoExcludedDir(entry.name) ? [] : walk(path)
@@ -81,6 +85,51 @@ function solidityEntries(host, dir) {
   const src = normalize(foundrySourceDir(real, { host })).replace(/\/+$/u, '')
   const own = host.readdir(real).filter(isEntrySol).map((entry) => entry.name).toSorted()
   return [...new Set([...own, ...under('contracts'), ...(src === 'contracts' ? [] : under(src))])]
+}
+
+// What `cargo build --workspace` builds of each package: its library and binaries, not its tests, examples, benches or
+// build script; each workspace member's, or the package's.
+function rustEntries(host, dir) {
+  const real = host.realpath(dir)
+  const isDirectory = (rel) => isRealDirectory(host, real, rel)
+  const isRustFile = (rel) => !posixPathEscapes(rel) && host.stat(join(real, rel))?.isFile() === true
+  const subdirs = (at) => (isDirectory(at) ? host.readdir(join(real, at)).filter((entry) => entry.isDirectory()).map((entry) => posix.join(at, entry.name)) : [])
+  const textOf = (at) => readText(host, join(real, at, 'Cargo.toml'))
+  const top = textOf('.')
+  if (top === null) return []
+  const root = { dir: '.', ...parseCargoManifest(top, 'Cargo.toml') }
+  const manifestAt = memoized((at) => {
+    const text = textOf(at)
+    if (text === null) return null
+    const file = posix.join(at, 'Cargo.toml')
+    const m = { ...parseCargoManifest(text, file, root), doc: readToml(text, file) }
+    for (const r of m.deps.values().flatMap((d) => d.kinds.values())) r.dir = r.path === null ? null : normalizeRel(r.inherited ? '.' : at, r.path)
+    return m
+  })
+  const targetsOf = (at) => {
+    const { doc, package: { edition } } = manifestAt(at)
+    const pkg = doc.package
+    const own = (rel) => posix.join(at, rel)
+    const found = []
+    // A [lib] is built whatever autolib says.
+    if (typeof doc.lib?.path === 'string') found.push(own(doc.lib.path))
+    else if (isTomlTable(doc.lib) || pkg.autolib !== false) found.push(own('src/lib.rs'))
+    const bins = Array.isArray(doc.bin) ? doc.bin.filter(isTomlTable) : []
+    for (const bin of bins) {
+      if (typeof bin.path === 'string') found.push(own(bin.path))
+      else if (typeof bin.name === 'string') found.push(...[bin.name === pkg.name ? 'src/main.rs' : null, `src/bin/${bin.name}.rs`, `src/bin/${bin.name}/main.rs`].filter(Boolean).map(own))
+    }
+    // A [[bin]] takes the place of the one found by its name; in edition 2015, declaring any stops the search unless autobins.
+    const declared = new Set(bins.map((bin) => bin.name))
+    if (pkg.autobins ?? (!Array.isArray(doc.bin) || edition !== '2015')) {
+      const binDir = own('src/bin')
+      const inBin = (isDirectory(binDir) ? host.readdir(join(real, binDir)) : []).map((entry) => (entry.isDirectory() ? [entry.name, `src/bin/${entry.name}/main.rs`] : [entry.name.replace(/\.rs$/u, ''), `src/bin/${entry.name}`]))
+      for (const [name, rel] of [[pkg.name, 'src/main.rs'], ...inBin]) if (!declared.has(name)) found.push(own(rel))
+    }
+    return found.filter((rel) => rel.endsWith('.rs') && isRustFile(rel))
+  }
+  const packages = (workspaceMembers(root, manifestAt, subdirs) ?? []).filter((at) => isTomlTable(manifestAt(at)?.doc.package))
+  return [...new Set(packages.flatMap(targetsOf))].toSorted()
 }
 
 // Its `*` takes no leading `.`, as a shell's.
@@ -115,6 +164,7 @@ function jsEntries(host, dir, options) {
 const KINDS = {
   js: { standIn: 'index.js', entries: jsEntries, none: 'has no package.json naming a JS entry point there, nor a next.config.*' },
   sol: { standIn: 'index.sol', entries: solidityEntries, none: 'has no .sol entry point directly in it, under contracts/, or under its source directory' },
+  rust: { standIn: 'index.rs', entries: rustEntries, none: 'has no Cargo.toml whose package, or a workspace member, has a library or a binary' },
 }
 
 const EMPTY = vfsHost(new Vfs())
@@ -123,7 +173,10 @@ export function defaultEntries(name, host, dir, packageManagers, options) {
   const configured = configuredBuilds(name, { cwd: dir, host, options })
   if (configured !== null) return { entries: configured.entries, none: 'has a stasis.config.json whose entries name none' }
   const kinds = new Set(packageManagers.map((pm) => packageManagerOf(name, pm).kind))
-  if (kinds.size > 1) return { entries: [], none: 'has a stasis.config.json whose lockfiles lay out JS and Solidity trees, and no entries naming which to bundle' }
+  if (kinds.size > 1) {
+    const labels = Object.keys(KINDS).filter((kind) => kinds.has(kind)).map((kind) => KIND_LABELS[kind])
+    return { entries: [], none: `has a stasis.config.json whose lockfiles lay out ${andList(labels)} trees, and no entries naming which to bundle` }
+  }
   const kind = KINDS[[...kinds][0]]
   checkVfsOptions(name, { ...options, entries: [kind.standIn], cwd: '/', host: EMPTY, fetched: false })
   return { entries: kind.entries(host, dir, viteResolved(options)), none: kind.none }

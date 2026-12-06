@@ -14,7 +14,7 @@ package's own, by its name, included) resolves to its source by the package's
 with it.
 
 ```sh
-stasis github-bundle (owner/name[/path]|--github=owner/name [--directory=path]) [--sha=commit [--branch=name]|--tag=name|--branch=name] [--package-manager=(pnpm|yarn1|npm|soldeer) [--package-manager-version=version]] [--no-lazy] [--generate=prisma|--no-generate] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--format=(br|tgz)] [--output=(path|-)] [stasis bundle's options for the entries] [path/in/repo/to/(file.(js|ts|jsx|tsx)|file.sol|dir) ...]
+stasis github-bundle (owner/name[/path]|--github=owner/name [--directory=path]) [--sha=commit [--branch=name]|--tag=name|--branch=name] [--package-manager=(pnpm|yarn1|npm|soldeer|cargo) [--package-manager-version=version]] [--no-lazy] [--generate=prisma|--no-generate] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--format=(br|tgz)] [--output=(path|-)] [stasis bundle's options for the entries] [path/in/repo/to/(file.(js|ts|jsx|tsx)|file.sol|file.rs|dir) ...]
 ```
 
 | Flag | Meaning |
@@ -24,15 +24,15 @@ stasis github-bundle (owner/name[/path]|--github=owner/name [--directory=path]) 
 | `--sha=commit` / `--tag=name` | The commit to bundle, or the tag naming it; not both. Default: the default branch's head. A `--sha` commit must be in the history of one of the repo's own branches or tags, as in [`stasis validate`](validate.md#the-commit), else it is refused before anything is fetched. |
 | `--branch=name` | The branch whose head to bundle. With `--sha`, the commit's branch, see [A commit's branch](#a-commits-branch---branch). Not with `--tag`. |
 | `--directory=path` | With `--github` only: a directory in the repo to bundle. The entries, the lockfile and the bundle's paths are its. |
-| `--package-manager` | `pnpm`, `yarn1`, `npm`, or `soldeer` (for `.sol` entries). Default: the one whose lockfile installs the directory, if only one does; or one tree for each of its `stasis.config.json` [`lockfiles`](#several-lockfiles-lockfiles), with which the flag is refused; or, if none installs it, one tree for each lockfile [installing an entry](#the-entries-lockfiles). |
-| `--package-manager-version` | With `--package-manager` only: the version whose layout to reproduce. Otherwise the root `package.json`'s `packageManager` pin, else pnpm 10.33.4, yarn 1.22.22, npm 11.21.0 (never pinned by `packageManager`) or Soldeer 0.12.0. |
+| `--package-manager` | `pnpm`, `yarn1`, `npm`, `soldeer` (for `.sol` entries), or `cargo` (for `.rs` entries). Default: the one whose lockfile installs the directory, if only one does; or one tree for each of its `stasis.config.json` [`lockfiles`](#several-lockfiles-lockfiles), with which the flag is refused; or, if none installs it, one tree for each lockfile [installing an entry](#the-entries-lockfiles). |
+| `--package-manager-version` | With `--package-manager` only: the version whose layout to reproduce. Otherwise the root `package.json`'s `packageManager` pin, else pnpm 10.33.4, yarn 1.22.22, npm 11.21.0 (never pinned by `packageManager`), Soldeer 0.12.0 or cargo 1.99.0 (never pinned: a `rust-toolchain` pins the compiler, and cargo 1.94 to 1.99 vendor alike). |
 | `--no-lazy` | Fetch and unpack every package the tree installs before the build. Without it, a pnpm or npm tree is lazy, see [Lazy](#lazy---no-lazy). |
 | `--generate=prisma` / `--no-generate` | Generate every project's Prisma Client first, warning of what can't be generated; or none. Without either, those of the projects the entries reach are generated, silently. See [Prisma](#prisma). |
 | `--lockfile=path` | The [local lockfile](#local-lockfile) of a JS bundle, instead of the default name. Written if missing, as by [`stasis bundle --lockfile`](bundle.md#companion-lockfile---lockfile). |
 | `--lockfile-only` | Write only the [local lockfile](#local-lockfile), as [`stasis bundle --lockfile-only`](bundle.md#companion-lockfile---lockfile) does. Not with `--output` or `--brotli-quality`; refused before anything is fetched. |
 | `--output` / `-o` | Where to write. Default: a name after the repo and commit, see [Output](#output). `-` streams to stdout. |
 | `--format=(br\|tgz)` | Write a `stasis.code.br` (`br`) or a [`.stasis.tgz`](file-formats.md#stasistgz) (`tgz`). Default: the repo's `stasis.config.json` `format`, else from `--output`'s name (`tgz` for `stasis.tgz` or `<name>.stasis.tgz`), else that of the repo's `bundleFile`, else `br`. Refused if it disagrees with the repo's `format` or `--output`'s name, with `--brotli-quality` for a tgz, or with `--lockfile-only`. |
-| [`stasis bundle`'s options](bundle.md) | For the entries: `--conditions`, `--mainFields`, `--vite`, `--metro --platforms`, `--jsx`, `--flow`, `--typescript`, `--tsconfig`, `--resources`, `--define`, `--package-json`, `--next`, `--scope`, `--brotli-quality`, and `--mapping`/`--manifests` for Solidity. Not `--metro-resolver`, `--cargo*` or `--add`. |
+| [`stasis bundle`'s options](bundle.md) | For the entries: `--conditions`, `--mainFields`, `--vite`, `--metro --platforms`, `--jsx`, `--flow`, `--typescript`, `--tsconfig`, `--resources`, `--define`, `--package-json`, `--next`, `--scope`, `--brotli-quality`, `--mapping`/`--manifests` for Solidity, and `--cargo-features`, `--cargo-no-default-features`, `--cargo-all-features` and `--cargo-manifests` for Rust. Not `--metro-resolver`, `--cargo`, `--cargo-target` or `--add`. |
 
 ```sh
 stasis github-bundle --github=owner/name --sha=0123abc src/index.js
@@ -41,6 +41,7 @@ stasis github-bundle owner/name/packages/api --tag=v1.2.0 --typescript src/index
 stasis github-bundle owner/name/packages/api/src/index.ts --tag=v1.2.0 --typescript
 stasis github-bundle 'owner/name/packages/api/src/*.entry.ts' --tag=v1.2.0 --typescript
 stasis github-bundle --github=owner/name --package-manager=soldeer src/Token.sol
+stasis github-bundle owner/name/programs/vault/src/lib.rs --package-manager=cargo
 stasis github-bundle --github=owner/name --sha=0123abc --branch=release/1.2 src/index.js
 ```
 
@@ -64,6 +65,7 @@ out as the package manager would install them with scripts off:
 | `yarn1` | `yarn install --frozen-lockfile --ignore-scripts` | yarn 1.22 |
 | `npm` | `npm ci --ignore-scripts` | npm 10.9.3 to 10.9.9, or 11.11.1 to 11.21.0 |
 | `soldeer` | `soldeer install` | Soldeer 0.12 |
+| `cargo` | `cargo vendor`, into `vendor/` beside `Cargo.lock`, see [Cargo](#cargo) | cargo 1.94 to 1.99 |
 
 devDependencies are included unless
 [`installDevDependencies`](#devdependencies-installdevdependencies) is `false`.
@@ -75,12 +77,13 @@ the tree out for a `nodeVersion` in the repo's pnpm settings. It is for this
 machine's os, cpu and libc: an optional package of another platform is left
 out.
 
-Every tarball and zip is checked against the lockfile, and so is each npm
+Every tarball, zip and crate is checked against the lockfile, and so is each npm
 package's registry version document, fetched for the commit it was published
 from (`gitHead`), which its `repo` records: like everything in `repo` (see
 [file formats](file-formats.md)), the publisher's word, checked against no
-repository. A Soldeer git dependency on GitHub is fetched as the repo is. All
-of it is cached in the user cache directory, as for
+repository. A Soldeer git dependency on GitHub is fetched as the repo is. A
+crate already in cargo's own download cache (`$CARGO_HOME/registry/cache`) is
+read from there, never written there. All of it is cached in the user cache directory, as for
 [audit](audit.md#repository-advisories).
 
 A private (scoped) npm package is fetched with the first set of
@@ -94,11 +97,11 @@ written any other way (`${NPM_TOKEN}`, quoted, with spaces), is not read; a
 
 Where the bundled directory's `stasis.config.json` names `lockfiles`, none is
 detected: a tree is laid out from each, and the build reads the project through
-all of them at once, each entry built from the tree that installs it, so JS and
-Solidity entries are bundled together:
+all of them at once, each entry built from the tree that installs it, so JS,
+Solidity and Rust entries are bundled together:
 
 ```json
-{ "lockfiles": ["pnpm-lock.yaml", "tools/package-lock.json", "contracts/soldeer.lock"] }
+{ "lockfiles": ["pnpm-lock.yaml", "tools/package-lock.json", "contracts/soldeer.lock", "programs/vault/Cargo.lock"] }
 ```
 
 - Each path, from the config's directory, may climb (`../../pnpm-lock.yaml`),
@@ -122,10 +125,14 @@ Solidity entries are bundled together:
   `contracts/soldeer.lock`), reading the `foundry.toml` and remappings there,
   its paths put under that root; one in none of them, from the config's
   directory.
+- A `.rs` entry is built likewise from the root of the innermost Cargo
+  workspace a `Cargo.lock` lays out holding it (`programs/vault/` for
+  `programs/vault/Cargo.lock`), where its `vendor/` is laid out; one in none of
+  them is refused.
 
 Without [entries](#entries) given or in the config, they are those of the kind
-its lockfiles' package managers build, or none if they build both JS and
-Solidity.
+its lockfiles' package managers build, or none if they build more than one
+kind.
 
 ### The entries' lockfiles
 
@@ -172,6 +179,7 @@ install:
 | `yarn1` | `yarn install --frozen-lockfile --ignore-scripts --production` |
 | `npm` | `npm ci --ignore-scripts --omit=dev` |
 | `soldeer` | `soldeer install` (Soldeer has no devDependencies) |
+| `cargo` | `cargo vendor` (which vendors dev-dependencies all the same) |
 
 A package only devDependencies reach is left out, so a build that reaches one
 fails to resolve it. Every workspace's devDependencies are left out, not only
@@ -209,6 +217,41 @@ cleaned file is missing to the build.
 
 Matching needs the optional `minimatch`: without it, a `.yarnclean` holding a
 pattern is refused before any package is fetched.
+
+### Cargo
+
+A `Cargo.lock` is laid out as `cargo vendor` writes it, in `vendor/` beside it:
+each crates.io package it locks, under its name (or `<name>-<version>` for a
+second version of the same name), with the `.cargo-checksum.json` cargo checks
+vendored sources by. The [Rust build](file-formats.md#source-language-bundles-solidity--php--bash--rust--teal)
+reads it as it reads a checkout `cargo vendor` was run in, so the bundle is
+byte for byte that checkout's:
+
+```sh
+stasis github-bundle owner/name/programs/vault --package-manager=cargo   # each member's library and binaries
+stasis github-bundle owner/name/programs/vault/src/lib.rs --package-manager=cargo
+```
+
+- The lockfile is the one beside the root manifest of the Cargo workspace (as
+  cargo finds it) holding the directory. Its entries are built from that root,
+  where `vendor/` is: a `--directory` below it, in a member, is refused.
+- A `vendor/` the repo holds, and any `node_modules`, are ignored.
+- The `.cargo/config.toml` (or `.cargo/config`) at or above the root is read
+  for its `[patch]`, as cargo resolves with it. One there or in an entry's
+  package that has crates.io's packages read from a directory other than
+  `vendor/` is refused, as are `paths` and `include`, before anything is
+  fetched.
+- A git dependency, or one from a registry other than crates.io, is refused, as
+  is a Windows tree (cargo unpacks and names files otherwise there).
+- Nothing runs: no cargo, no rustc. A crate's features are those a replay of
+  the manifests resolves, as `stasis bundle` without `--cargo-target` has them,
+  and `--cargo` and `--cargo-target` are refused. `RUSTFLAGS` and the
+  environment's other cargo settings are not read: the repo is built as it is.
+
+Detection, as for a Foundry project, does not look at the entries' language: a
+Cargo workspace below a JS project's root, whose lockfile installs that
+directory too, needs `--package-manager=cargo` or the config's
+[`lockfiles`](#several-lockfiles-lockfiles) to name `Cargo.lock`.
 
 ### Electron
 
@@ -268,8 +311,8 @@ Each unpacked package is checked against the lockfile, so a broken tarball the
 build reaches is refused; one it never reaches is not, fetched or not, unless
 with `--no-lazy`.
 
-These are always fetched and unpacked first, as with `--no-lazy`: yarn 1 and
-Soldeer trees, a pnpm or npm tree under a [`.yarnclean`](#yarnclean) that keeps
+These are always fetched and unpacked first, as with `--no-lazy`: yarn 1,
+Soldeer and Cargo trees, a pnpm or npm tree under a [`.yarnclean`](#yarnclean) that keeps
 paths with `!`, and the tree of a directory whose `stasis.config.json` sets
 `lazyDependencies` to `false`:
 
@@ -294,7 +337,12 @@ other directory entry is a Solidity one. Else:
   [Next.js app's files](bundle.md#nextjs-apps-nextconfig);
 - a Soldeer bundle takes its `.sol` files directly in it, under `contracts/`,
   and under its source directory (`foundry.toml`'s `src`, else `src/`), but not
-  its tests, scripts, mocks, or dependency and build directories.
+  its tests, scripts, mocks, or dependency and build directories;
+- a Cargo bundle takes what `cargo build --workspace` builds of its package and
+  each workspace member, the path dependencies of members among them: the
+  library (`src/lib.rs`, or `[lib]`'s `path`) and the binaries (`src/main.rs`,
+  `src/bin/`, and each `[[bin]]`, in place of the one of its name found there),
+  not tests, examples, benches or build scripts.
 
 Entries named in `stasis.config.json`'s `entries`, given or taken by default,
 are built with their options there, as in
@@ -321,7 +369,8 @@ config:
 
 A file given as `owner/name/path/to/file` is bundled from the nearest directory
 at or above it holding a `package.json` (for a `.sol` file, a `foundry.toml` or
-`soldeer.toml`), else from the repo root. That directory is the `--directory`
+`soldeer.toml`; for a `.rs` file, a `Cargo.lock`, its Cargo workspace's root),
+else from the repo root. That directory is the `--directory`
 and the file its first entry; any other entries given are relative to it too:
 
 ```sh

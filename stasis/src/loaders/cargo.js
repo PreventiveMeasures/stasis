@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from 'node:path'
 
@@ -239,13 +238,13 @@ export function resolutionFromMetadata(metadata, baseDir, { locate = null } = {}
 }
 
 // Nearest first, $CARGO_HOME's aside; `dir` is null above the bundle root.
-function cargoConfigs(baseDir, from) {
+function cargoConfigs(baseDir, from, files) {
   const baseAbs = resolve(baseDir)
   const out = []
   for (const abs of ancestors(join(baseAbs, from))) {
     // Cargo prefers `.cargo/config`.
-    const found = ['.cargo/config', '.cargo/config.toml'].map((f) => join(abs, f)).find((file) => isFile(file))
-    const text = found === undefined ? null : readText(diskHost, found)
+    const found = ['.cargo/config', '.cargo/config.toml'].map((f) => join(abs, f)).find((file) => isFile(file, files))
+    const text = found === undefined ? null : readText(files, found)
     if (text === null) continue
     const file = toPosix(relative(baseAbs, found))
     out.push({ dir: projectRel(baseAbs, abs), abs, file, text, doc: readToml(text, file) })
@@ -254,7 +253,8 @@ function cargoConfigs(baseDir, from) {
 }
 const projectRel = (baseAbs, absDir, path = '.') => normalizeRel('.', toPosix(relative(baseAbs, resolve(absDir, path))))
 
-function vendorDirOf(baseDir, configs, { quiet = false } = {}) {
+// The directory crates.io's packages are read from, with the config naming it; null where none does.
+function vendorSource(configs) {
   // Each key from the nearest config.
   const sources = new Map()
   for (const config of configs) {
@@ -274,18 +274,29 @@ function vendorDirOf(baseDir, configs, { quiet = false } = {}) {
     return null
   }
   const replaced = new Set(sources.values().map((s) => (s.replaceWith === null ? null : follow(s.replaceWith))).filter((d) => d !== null))
-  const found = follow('crates-io') ?? (replaced.size === 1 ? [...replaced][0] : null)
+  return follow('crates-io') ?? (replaced.size === 1 ? [...replaced][0] : null)
+}
+const vendorRel = (baseDir, found) => projectRel(resolve(baseDir), found.config.abs, found.path)?.replace(/\/+$/u, '') || null
+
+// A tree laid out from a lockfile holds crates.io's packages in vendor/ alone, as `cargo vendor` writes them.
+export function checkVendorDir(baseDir, from, files, configs = cargoConfigs(baseDir, from, files)) {
+  const found = vendorSource(configs)
+  if (found !== null && vendorRel(baseDir, found) !== VENDOR_DIR) throw new Error(`${toPosix(resolve(baseDir, found.config.file))}: crates.io's packages are read from ${found.path}, and the tree is laid out in ${VENDOR_DIR}/, where \`cargo vendor\` writes them`)
+}
+
+function vendorDirOf(baseDir, configs, files, { quiet = false } = {}) {
+  const found = vendorSource(configs)
   if (found === null) return VENDOR_DIR
-  const norm = projectRel(resolve(baseDir), found.config.abs, found.path)?.replace(/\/+$/u, '') || null
+  const norm = vendorRel(baseDir, found)
   if (norm === null) {
     if (!quiet) console.warn(`[loader.cargo] ${found.config.file} names a vendored source directory outside the bundle root: ${found.path}`)
     return VENDOR_DIR
   }
-  if (!quiet && !existsSync(join(baseDir, norm))) console.warn(`[loader.cargo] ${found.config.file} names a vendored source directory that doesn't exist: ${norm}`)
+  if (!quiet && files.stat(join(baseDir, norm)) === null) console.warn(`[loader.cargo] ${found.config.file} names a vendored source directory that doesn't exist: ${norm}`)
   return norm
 }
 
-function rustflagsCfgsOf(configs) {
+function rustflagsCfgsOf(configs, env) {
   const names = new Set()
   const add = (value) => {
     const flags = Array.isArray(value) ? value.filter((f) => typeof f === 'string') : (typeof value === 'string' ? value.split(/\s+/u).filter(Boolean) : [])
@@ -300,7 +311,6 @@ function rustflagsCfgsOf(configs) {
     add(table(doc.build)?.rustflags)
     for (const target of Object.values(table(doc.target) ?? {})) add(table(target)?.rustflags)
   }
-  const { env } = process
   if (env.CARGO_ENCODED_RUSTFLAGS) add(env.CARGO_ENCODED_RUSTFLAGS.split('\u001F'))
   for (const v of [env.RUSTFLAGS, env.CARGO_BUILD_RUSTFLAGS]) if (v) add(v)
   return names
@@ -328,6 +338,53 @@ const CRATES_IO_INDEXES = new Set(['https://github.com/rust-lang/crates.io-index
 
 const globSegment = (seg) => new RegExp(`^${seg.replaceAll(/[.+^${}()|\\]/gu, '\\$&').replaceAll('[!', '[^').replaceAll('*', '[^/]*').replaceAll('?', '[^/]')}$`, 'u')
 
+// A member pattern's `*`, `?` and `[...]` match within one directory name, and `**` any depth of them, as cargo's glob.
+function globDirs(rootDir, pattern, subdirs) {
+  let dirs = [rootDir]
+  for (const seg of pattern.split('/').filter((x) => x !== '' && x !== '.')) {
+    const next = []
+    for (const dir of dirs) {
+      if (seg === '**') {
+        const all = [dir]
+        for (let i = 0; i < all.length; i++) all.push(...subdirs(all[i]).filter((d) => !posix.basename(d).startsWith('.')))
+        next.push(...all)
+      } else if (/[*?[]/u.test(seg)) {
+        const re = globSegment(seg)
+        next.push(...subdirs(dir).filter((d) => re.test(posix.basename(d))))
+      } else {
+        const rel = normalizeRel(dir, seg)
+        if (rel === null) return null
+        next.push(rel)
+      }
+    }
+    dirs = next
+  }
+  return dirs
+}
+
+// The packages a workspace builds: those its members list, and the path dependencies they reach below its root. Null
+// where a members pattern leaves the bundle root.
+export function workspaceMembers(root, readManifest, subdirs) {
+  const ws = root.cargo.workspace
+  if (ws === undefined) return [root.dir]
+  const excluded = ws.exclude.map((e) => normalizeRel(root.dir, e)).filter((e) => e !== null)
+  const isExcluded = (dir) => excluded.some((e) => dir === e || dir.startsWith(`${e}/`))
+  const inRoot = (dir) => root.dir === '.' || dir === root.dir || dir.startsWith(`${root.dir}/`)
+  const out = new Set(root.package ? [root.dir] : [])
+  for (const pattern of ws.members) {
+    const dirs = globDirs(root.dir, pattern, subdirs)
+    if (dirs === null) return null
+    for (const dir of dirs) if (!isExcluded(dir) && readManifest(dir)?.package) out.add(dir)
+  }
+  // Set iteration is live: a path dependency added is walked in turn.
+  for (const dir of out) {
+    for (const { dir: sub } of readManifest(dir).deps.values().flatMap((d) => d.kinds.values())) {
+      if (sub !== null && inRoot(sub) && !isExcluded(sub) && readManifest(sub)?.package) out.add(sub)
+    }
+  }
+  return [...out]
+}
+
 const MARK_TARGET = '__stasis_target'
 const MARK_HOST = '__stasis_host'
 const MARK_NAME = '__stasis_target_name'
@@ -345,7 +402,8 @@ export const HOST_UNIT = unitKey('host', 'host')
 const unitFeatureCtx = (unit) => unit.slice(0, unit.indexOf('|'))
 const unitPlatform = (unit) => unit.slice(unit.indexOf('|') + 1)
 
-export function createCargoContext(baseDir, { entries = [], features = [], noDefaultFeatures = false, allFeatures = false, cargo = false, target = null, host = null } = {}) {
+// `files` is what the project is read through; `host` the platform cfgs of the machine cargo builds on.
+export function createCargoContext(baseDir, { entries = [], features = [], noDefaultFeatures = false, allFeatures = false, cargo = false, target = null, host = null, files = diskHost, env = process.env, fromLockfile = false } = {}) {
   const targetInfo = target === null ? null : (typeof target === 'string' ? rustcTargetCfgs(target, baseDir) : target)
   const hostInfo = target === 'host' ? targetInfo : host
   const baseAbs = resolve(baseDir)
@@ -353,7 +411,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     const file = posix.join(dir, 'Cargo.toml')
     let buf
     try {
-      buf = readFileSync(join(baseDir, file))
+      buf = files.readFile(join(baseDir, file))
     } catch {
       return null
     }
@@ -384,7 +442,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   // Never bundled: read for what members inherit, its resolver and `[patch]`.
   const outerWorkspace = memoized((abs) => {
     const file = join(abs, 'Cargo.toml')
-    const text = readText(diskHost, file)
+    const text = readText(files, file)
     const label = toPosix(relative(baseAbs, file))
     const doc = text === null ? null : readToml(text, label)
     return isTomlTable(doc?.workspace) ? { dir: null, outside: abs, file: label, doc, ...manifestOf(text, doc, label, null) } : undefined
@@ -416,7 +474,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   const targetFile = (m, written, fallback, what) => {
     const rel = written === false ? null : normalizeRel(m.dir, written ?? fallback)
     if (rel === null) return null
-    const exists = () => isFile(join(baseDir, rel))
+    const exists = () => isFile(join(baseDir, rel), files)
     if (!isVendoredDir(m.dir) || rel.startsWith(`${m.dir}/`)) return exists() ? rel : null
     if (what !== 'build script' || exists()) console.warn(`[loader.cargo] Refusing ${what} outside its package: ${written} in ${m.dir}`)
     return null
@@ -430,19 +488,20 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   const devRootDirs = memoized(() => new Set(entries.filter(linksDevDeps).map((e) => packageFor(e)?.dir)))
 
   // Cargo is taken to run in the first non-vendored entry's package: it never reads a vendored crate's config.
-  const rootConfigs = cargoConfigs(baseDir, '.')
-  const rootVendorDir = vendorDirOf(baseDir, rootConfigs, { quiet: true })
+  const rootConfigs = cargoConfigs(baseDir, '.', files)
+  const rootVendorDir = vendorDirOf(baseDir, rootConfigs, files, { quiet: true })
   const ownEntry = entries.find((e) => !e.startsWith(`${rootVendorDir}/`))
   const runDir = ownEntry === undefined ? '.' : ancestors(posix.dirname(ownEntry)).find((d) => {
     const doc = tableOf(d)?.doc
     return isTomlTable(doc?.package ?? doc?.project)
   }) ?? '.'
-  const configs = runDir === '.' ? rootConfigs : cargoConfigs(baseDir, runDir)
-  const vendorDir = vendorDirOf(baseDir, configs)
+  const configs = runDir === '.' ? rootConfigs : cargoConfigs(baseDir, runDir, files)
+  if (fromLockfile) checkVendorDir(baseDir, runDir, files, configs)
+  const vendorDir = vendorDirOf(baseDir, configs, files)
   const isVendoredDir = (dir) => dir !== vendorDir && dir.startsWith(`${vendorDir}/`)
   const direntsOf = (dir) => {
     try {
-      return readdirSync(join(baseDir, dir), { withFileTypes: true })
+      return files.readdir(join(baseDir, dir))
     } catch {
       return []
     }
@@ -464,7 +523,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   // A git checkout's copy has no `package` checksum.
   const checksumOf = memoized((dir) => {
     const file = posix.join(dir, '.cargo-checksum.json')
-    const text = readText(diskHost, join(baseDir, file))
+    const text = readText(files, join(baseDir, file))
     if (text === null) return null
     let value
     try {
@@ -512,7 +571,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   }
   const lockfile = memoized(() => {
     const file = buildLockPath()
-    const text = file === null ? null : readText(diskHost, join(baseDir, file))
+    const text = file === null ? null : readText(files, join(baseDir, file))
     if (text === null) return null
     const lock = readNamed(file, () => parseCargoLock(text))
     const byId = Map.groupBy(Object.keys(lock.packages), (key) => `${normName(lock.packages[key].name)} ${lock.packages[key].version}`)
@@ -723,58 +782,16 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     return { resolved, lacking: [...lacking.values()] }
   }
 
-  const globDirs = (rootDir, pattern) => {
-    let dirs = [rootDir]
-    for (const seg of pattern.split('/').filter((x) => x !== '' && x !== '.')) {
-      const next = []
-      for (const dir of dirs) {
-        if (seg === '**') {
-          const all = [dir]
-          for (let i = 0; i < all.length; i++) all.push(...subdirs(all[i]).filter((d) => !posix.basename(d).startsWith('.')))
-          next.push(...all)
-        } else if (/[*?[]/u.test(seg)) {
-          const re = globSegment(seg)
-          next.push(...subdirs(dir).filter((d) => re.test(posix.basename(d))))
-        } else {
-          const rel = normalizeRel(dir, seg)
-          if (rel === null) return null
-          next.push(rel)
-        }
-      }
-      dirs = next
-    }
-    return dirs
-  }
-  const membersOf = (root) => {
-    const ws = root.cargo.workspace
-    if (ws === undefined) return [root.dir]
-    const excluded = ws.exclude.map((e) => normalizeRel(root.dir, e)).filter((e) => e !== null)
-    const isExcluded = (dir) => excluded.some((e) => dir === e || dir.startsWith(`${e}/`))
-    const inRoot = (dir) => root.dir === '.' || dir === root.dir || dir.startsWith(`${root.dir}/`)
-    const out = new Set(root.package ? [root.dir] : [])
-    for (const pattern of ws.members) {
-      const dirs = globDirs(root.dir, pattern)
-      if (dirs === null) return null
-      for (const dir of dirs) if (!isExcluded(dir) && readManifest(dir)?.package) out.add(dir)
-    }
-    // Set iteration is live: a path dependency added is walked in turn.
-    for (const dir of out) {
-      for (const { dir: sub } of readManifest(dir).deps.values().flatMap((d) => d.kinds.values())) {
-        if (sub !== null && inRoot(sub) && !isExcluded(sub) && readManifest(sub)?.package) out.add(sub)
-      }
-    }
-    return [...out]
-  }
   const exact = memoized(() => {
     if (metadata) return { why: null }
-    if (targetInfo === null) return { why: 'no --cargo-target' }
+    if (targetInfo === null) return { why: fromLockfile ? 'a build from a lockfile runs no rustc' : 'no --cargo-target' }
     const lockPath = buildLockPath()
     if (lockPath === null) return { why: 'the workspace root lies above the bundle root' }
     const lk = lockfile()
     if (lk === null) return { why: `no ${lockPath}` }
     const root = buildWorkspaceRoot()
     if (root === null) return { why: 'no package owns the entries' }
-    const memberDirs = membersOf(root)
+    const memberDirs = workspaceMembers(root, readManifest, subdirs)
     if (memberDirs === null) return { why: `a members pattern of ${root.file} leaves the bundle root` }
     const keyOf = new Map()
     const dirOf = new Map()
@@ -859,14 +876,14 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
       const [rel, depth] = queue[qi]
       if (seen.has(rel)) continue
       seen.add(rel)
-      const text = readText(diskHost, join(baseDir, rel))
+      const text = readText(files, join(baseDir, rel))
       if (text === null) continue
       texts.push(text)
       if (depth >= 3) continue
       const dir = posix.dirname(rel)
       const sub = qi === 0 || posix.basename(rel) === 'mod.rs' ? dir : posix.join(dir, posix.basename(rel, '.rs'))
       for (const m of text.matchAll(/\bmod\s+([A-Za-z_]\w*)\s*;/gu)) {
-        for (const f of [posix.join(sub, `${m[1]}.rs`), posix.join(sub, m[1], 'mod.rs')]) if (isFile(join(baseDir, f))) queue.push([f, depth + 1])
+        for (const f of [posix.join(sub, `${m[1]}.rs`), posix.join(sub, m[1], 'mod.rs')]) if (isFile(join(baseDir, f), files)) queue.push([f, depth + 1])
       }
     }
     return texts
@@ -982,14 +999,14 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     const out = [{ path: posix.join(m.dir, 'Cargo.toml'), kind: 'manifest' }]
     if (isVendoredDir(m.dir)) {
       const checksum = posix.join(m.dir, '.cargo-checksum.json')
-      if (isFile(join(baseDir, checksum))) out.push({ path: checksum, kind: 'checksum' })
+      if (isFile(join(baseDir, checksum), files)) out.push({ path: checksum, kind: 'checksum' })
       return out
     }
     const ws = rootManifestOf(m)
     if (ws.isWorkspace && ws.outside === undefined && ws.dir !== m.dir) out.push({ path: posix.join(ws.dir, 'Cargo.toml'), kind: 'manifest' })
     // The build's lockfile and cargo configs, not the package's own: cargo reads only those.
     const lockPath = buildLockPath()
-    if (lockPath !== null && isFile(join(baseDir, lockPath))) out.push({ path: lockPath, kind: 'lock' })
+    if (lockPath !== null && isFile(join(baseDir, lockPath), files)) out.push({ path: lockPath, kind: 'lock' })
     for (const c of configs) if (c.dir !== null) out.push({ path: c.file, kind: 'config' })
     return out
   })
@@ -998,7 +1015,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     return m ? fn(m, fileRel, arg) : none
   }
   const ofVendored = (fn, none) => ofPackage((m, fileRel, arg) => (isVendoredDir(m.dir) ? fn(m, fileRel, arg) : none), none)
-  const rustflagCfgs = memoized(() => rustflagsCfgsOf(configs))
+  const rustflagCfgs = memoized(() => rustflagsCfgsOf(configs, env))
   const cfgsSetOf = memoized((m) => {
     const script = m ? buildScript(m) : null
     const printed = script === null ? NO_CFGS_SET : cfgsPrinted(crateTexts(script))

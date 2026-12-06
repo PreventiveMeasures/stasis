@@ -72,6 +72,10 @@ async function listingsOf(list, dirs) {
   }
 }
 
+// What marks an entry's project, else a package.json: a Rust entry's is its Cargo workspace's root, where Cargo.lock and
+// vendor/ are.
+const PROJECT_FILES = [['.sol', ['foundry.toml', 'soldeer.toml']], ['.rs', ['Cargo.lock']]]
+
 async function splitPath(list, path, where) {
   const pattern = entryPattern(where, path)
   const matches = pattern?.matches ?? ((file) => file === posix.basename(path))
@@ -80,7 +84,7 @@ async function splitPath(list, path, where) {
   const names = (listings?.[0] ?? []).filter((entry) => entry.type === 'blob' && entry.mode !== SYMLINK && matches(entry.path)).map((entry) => entry.path).toSorted()
   if (names.length === 0 && pattern) throw new Error(`${where}: ${JSON.stringify(path)} matches no file`)
   if (names.length === 0) return { directory: path }
-  const files = names.every((file) => file.endsWith('.sol')) ? ['foundry.toml', 'soldeer.toml'] : ['package.json']
+  const files = PROJECT_FILES.find(([ext]) => names.every((file) => file.endsWith(ext)))?.[1] ?? ['package.json']
   const at = listings.findIndex((listing) => listing.some((entry) => files.includes(entry.path) && entry.type === 'blob'))
   const directory = at === -1 ? undefined : above[at]
   const paths = names.map((file) => posix.join(posix.dirname(path), file))
