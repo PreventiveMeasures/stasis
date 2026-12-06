@@ -582,7 +582,10 @@ its target is bundled: `@tailwindcss/node` registers the loader it names that
 way. `new URL('./x.wasm', import.meta.url)` bundles the file it names, code
 scanned as a module and anything else as a
 [resource](#resources-and-manifests). A miss of either is no failure. Neither
-is followed under `--metro`.
+is followed under `--metro`, in the app or in what the build runs in Node (see
+[Metro](#metro---metro)): React Native's toolchain names by
+`require.resolve()` the files Metro bundles (`InitializeCore`, the polyfills),
+Flow that Node can't parse.
 
 ### Conditions
 

@@ -1289,7 +1289,9 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
       if (relWithin(real) !== null) configs.push(real)
     }
     const traceNode = (roots) => {
-      const { scanner } = scanWithin(roots, { resources: resourceSet, host }, 'configs and toolchain')
+      // Nor `require.resolve()` here: the toolchain names files Metro bundles by it (InitializeCore, the polyfills), Flow
+      // Node can't load. What it names Node loads, the toolchain lists and the Babel walk below take.
+      const { scanner } = scanWithin(roots, { resources: resourceSet, host, references: false }, 'configs and toolchain')
       redirectsOf(scanner.files, redirects)
       for (const [url, info] of scanner.files) {
         const abs = pathOf(url)
