@@ -592,6 +592,22 @@ test('scan follows a native addon spelled in part only as Node resolves, in the 
   t.assert.deepStrictEqual(excluded.toRelative(tmp).unresolved, [{ parent: 'index.cjs', kind: 'require', spec: './native/lib_darwin.node', reason: 'excluded by excludeModules' }])
 }))
 
+test('scan carries the WASM a require() or require.resolve() names, as a native addon', withTmp((t, tmp) => {
+  // @workflow/next's loader require.resolve()s its SWC plugin, WASM that @swc/core loads by that path.
+  writeTree(tmp, {
+    'node_modules/@workflow/swc-plugin/package.json': JSON.stringify({ name: '@workflow/swc-plugin', version: '1.0.0', type: 'module', exports: { '.': './swc_plugin_workflow.wasm' } }),
+    'node_modules/@workflow/swc-plugin/swc_plugin_workflow.wasm': '\0asm',
+    'wasm/lib_linux.wasm': '\0asm',
+    'index.cjs': "require.resolve('@workflow/swc-plugin')\nrequire(`./wasm/lib_${process.platform}.wasm`)\n",
+  })
+  const result = scan([join(tmp, 'index.cjs')])
+  t.assert.deepStrictEqual(result.unresolved, [])
+  const names = ['node_modules/@workflow/swc-plugin/swc_plugin_workflow.wasm', 'wasm/lib_linux.wasm']
+  t.assert.deepStrictEqual(nativesOf(t, result, tmp, 'index.cjs'), { files: names, edges: { '@workflow/swc-plugin': names[0], './wasm/lib_linux.wasm': names[1] } })
+  t.assert.deepStrictEqual(result.toRelative(tmp).files.get('index.cjs').edges.map(({ kind, native }) => ({ kind, native })),
+    [{ kind: 'require-resolve', native: true }, { kind: 'require', native: true }])
+}))
+
 test('scan carries the native addon a require() resolves to, spelled whole or as a package whose main is one', withTmp((t, tmp) => {
   // As napi-rs lays out a platform's binary: a package of its own, whose main is the addon.
   writeNatives(tmp, ['native/addon.node', 'node_modules/@swc/core-linux-x64-gnu/swc.linux-x64-gnu.node'])

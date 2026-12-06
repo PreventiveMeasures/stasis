@@ -17,6 +17,9 @@ const { mkdtempSync, opendirSync, readFileSync, renameSync, rmSync, statSync, wr
 
 const CJS_FORMATS = new Set(['commonjs', 'commonjs-typescript'])
 
+// Resolved to as files Node loads by their path past the load hook (a `.node` by process.dlopen), or code reads.
+const UNSERVED_EXTS = new Set(['.node', '.wasm'])
+
 function assertNodeFormat(format, url) {
   if (NODE_FORMATS.has(format)) return
   if (SOURCE_LANGUAGE_FORMATS.has(format)) {
@@ -393,8 +396,9 @@ function resolve(specifier, context, nextResolve) {
       format = state.getFormat(url)
     }
     assertImportAttributes(importAttributes, url)
-    // Friendlier error here; the load gate is the load-bearing one. Metro's code and native addons are never served.
-    const unserved = GENERIC_FORMATS.has(format) || (RESOURCE_FORMATS.has(format) && extname(url) === '.node')
+    // Friendlier error here; the load gate is the load-bearing one. Metro's code, native addons and WASM, loaded by
+    // their path, are never served.
+    const unserved = GENERIC_FORMATS.has(format) || (RESOURCE_FORMATS.has(format) && UNSERVED_EXTS.has(extname(url)))
     if (format != null && !unserved) assertNodeFormat(format, url)
     assertInfraMatchesBundle(url)
     return { url, format: unserved ? undefined : format, importAttributes: undefined, shortCircuit: true }
