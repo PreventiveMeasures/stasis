@@ -345,7 +345,6 @@ const unitPlatform = (unit) => unit.slice(unit.indexOf('|') + 1)
 
 // `files` is what the project is read through; `host` the platform cfgs of the machine cargo builds on.
 export function createCargoContext(baseDir, { entries = [], features = [], noDefaultFeatures = false, allFeatures = false, cargo = false, target = null, host = null, files = diskHost, env = process.env } = {}) {
-  // Each runs a program on the disk, which another host's project isn't on.
   if (files !== diskHost && (cargo || typeof target === 'string')) throw new Error(`createCargoContext: ${cargo ? 'cargo' : 'a target'} runs ${cargo ? 'cargo' : 'rustc'} on the disk, not on files read through another host`)
   const targetInfo = target === null ? null : (typeof target === 'string' ? rustcTargetCfgs(target, baseDir) : target)
   const hostInfo = target === 'host' ? targetInfo : host
@@ -768,7 +767,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   }
   const exact = memoized(() => {
     if (metadata) return { why: null }
-    // A build from a lockfile takes no --cargo-target: that runs rustc on the disk.
     if (targetInfo === null) return { why: files === diskHost ? 'no --cargo-target' : 'a build from a lockfile runs no rustc' }
     const lockPath = buildLockPath()
     if (lockPath === null) return { why: 'the workspace root lies above the bundle root' }

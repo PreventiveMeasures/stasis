@@ -183,8 +183,7 @@ function outputOptions(values, { js, sol, rust, jsAndSol }) {
   if ((values.lockfile || values['lockfile-only']) && !js) throw new Error(`--${values.lockfile ? 'lockfile' : 'lockfile-only'} is only valid for JS bundles`)
   const deptree = Boolean(values.deptree)
   if (deptree && !js && !sol && !rust && !jsAndSol) throw new Error('--deptree is only valid for JS, .sol and .rs bundles')
-  // The CONSENT_FLAGS, each of which runs a program of the project's, or one reading it, from disk, where --deptree
-  // installs nothing.
+  // Each runs a program on the disk, where --deptree installs nothing.
   for (const flag of deptree ? CONSENT_FLAGS.keys() : []) {
     if (values[flag]) throw new Error(`--${flag} can't be combined with --deptree`)
   }

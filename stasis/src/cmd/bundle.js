@@ -1882,8 +1882,9 @@ async function rustFrom(build, from, { cwd, ...args }) {
 export function checkVfsOptions(name, options) {
   const kind = classifyEntries(name, options)
   if (options.metroResolver) throw new Error(`${name}: metroResolver is not supported`)
-  // The project's Babel config is code, run from the disk; so are cargo and rustc.
+  // The project's Babel config is code, run from the disk.
   if (options.babel) throw new Error(`${name}: babel is not supported`)
+  // cargo and rustc run on the disk too.
   if (options.cargo) throw new Error(`${name}: cargo is not supported`)
   if (options.cargoTarget !== undefined && options.cargoTarget !== null) throw new Error(`${name}: cargoTarget is not supported`)
   const { generate } = options
@@ -2002,8 +2003,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
     }
     return out
   }
-  // Each .rs file is built from the root of the innermost Cargo workspace the trees lay out holding it, beside its
-  // vendor/, which a build from below that root wouldn't reach: refused before anything is fetched.
+  // A .rs file builds from its innermost Cargo workspace's root, where vendor/ is; from below it, refused before any fetch.
   const rustRoots = specs.filter((_, i) => pms[i].kind === 'rust').map((spec) => lockfileRoot(project, spec.packageManager, spec.cwd, os))
   const workspaceOf = (entry) => {
     const abs = posix.resolve(cwd, entry)
@@ -2013,7 +2013,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
     if (root !== cwd && !isPathWithin(cwd, root)) throw new Error(`${name}: ${entry} is built from its Cargo workspace's root, ${root}, which holds its vendor/: bundle from there, not ${cwd}`)
     return root
   }
-  // A tree with no Cargo.lock to lay out is its own to refuse, naming where the lockfile was looked for.
+  // A missing Cargo.lock is left to the tree, which refuses it by name.
   if (!rustRoots.includes(null)) for (const [i, build] of builds.entries()) if (kinds[i] === 'rust') for (const entry of build.entries) workspaceOf(entry)
   const rustBuilt = async (build, args) => {
     const out = []
