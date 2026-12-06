@@ -72,6 +72,9 @@ export function withoutSuffix(spec) {
 // No path spells it.
 const HOLE = '\0'
 const NATIVE_EXT = '.node'
+// What a require() or require.resolve() names that Node's resolution carries whole, without `resources`: a native
+// addon, or WASM, loaded by its path (`@workflow/swc-plugin`'s main, the SWC plugin @swc/core reads).
+const NATIVE_EXTS = new Set([NATIVE_EXT, '.wasm'])
 
 function spelledParts(node, parts = []) {
   if (node.type === 'ParenthesizedExpression') return spelledParts(node.expression, parts)
@@ -95,7 +98,7 @@ function nativePattern(node) {
   const parts = spelledParts(node)
   if (!parts.includes(null) || parts.some((part) => part?.includes(HOLE))) return null
   const path = parts.map((part) => part ?? HOLE).join('')
-  return RELATIVE_REQUEST.test(path) && path.endsWith(NATIVE_EXT) ? path : null
+  return RELATIVE_REQUEST.test(path) && NATIVE_EXTS.values().some((ext) => path.endsWith(ext)) ? path : null
 }
 
 const NODE_GYP_BUILD = 'node-gyp-build'
@@ -687,7 +690,7 @@ export class Scan {
         } catch {
           continue // a directory, which names no file
         }
-        if (extname(childPath) !== NATIVE_EXT) continue
+        if (!NATIVE_EXTS.has(extname(childPath))) continue
         addChild({ kind: s.kind, spec, native: true }, conditions, pathToFileURL(childPath).toString(), childPath)
         named = true
       }
@@ -779,7 +782,7 @@ export class Scan {
       // A require() Node resolves to an addon loads it, a package's whose main is one (napi-rs's `@swc/core-linux-x64-gnu`)
       // as its own path; ESM imports none. Not under a custom resolver, as addNatives.
       else if (resolved.url !== undefined) {
-        const native = REQUIRE_KINDS.has(s.kind) && !this.customResolve && extname(resolved.path) === NATIVE_EXT
+        const native = REQUIRE_KINDS.has(s.kind) && !this.customResolve && NATIVE_EXTS.has(extname(resolved.path))
         const manifest = this.#directoryManifest(file, spec, resolved.path)
         addChild({ ...s, ...(native && { native }), ...(manifest !== null && { manifest }) }, conditions, resolved.url, resolved.path)
       }

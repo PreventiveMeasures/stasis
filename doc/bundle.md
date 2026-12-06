@@ -635,6 +635,14 @@ whole (`require('./addon.node')`), and the
 `swc.linux-x64-gnu.node`). The other platforms' packages aren't installed, so
 their `require()`s stay a warning.
 
+WebAssembly (a `.wasm` file), which code loads by its path, is carried as an
+addon is, here and below: `@workflow/next`'s loader
+`require.resolve('@workflow/swc-plugin')`s the SWC plugin `@swc/core` loads,
+that package's `main`, `swc_plugin_workflow.wasm`. Under
+`stasis run --bundle=load` the resolution is the bundle's, and the file is
+read from disk, or from the bundle with
+[`--fs`](file-formats.md#filesystem-captures-stasis-run---fssync----fsasync).
+
 A `require()` whose argument isn't a string literal is a warning and falls
 through at load, unless it names a native addon by a partly spelled path:
 
@@ -650,7 +658,7 @@ that spells it, as a [resource](#resources-and-manifests) needing no
 `--resources` entry.
 
 - The path is a template literal, or strings joined by `+`, starting with `./`
-  or `../`, ending in `.node`, with at least one expression.
+  or `../`, ending in `.node` (or `.wasm`), with at least one expression.
 - An expression stands for any run of characters within one name, never a
   `/`: `` `./prebuilds/${platform}-${arch}/addon.node` `` names each
   `prebuilds/*/addon.node`, none deeper.
@@ -684,8 +692,8 @@ it also reads. Each edge is node-gyp-build's, keyed from the file making the
 - Under `--mainFields` and `--metro`, as above.
 
 An `import` of a `.node` file, which Node's ESM loader doesn't load, needs
-`node` in [`--resources`](#resources-and-manifests), as does any `.node` file
-under `--mainFields` and `--metro`, except in the configs and toolchain a
+`node` in [`--resources`](#resources-and-manifests) (one of a `.wasm` file
+`wasm`), as does any such file under `--mainFields` and `--metro`, except in the configs and toolchain a
 `--metro` bundle traces as Node code. Under `stasis run --bundle=load`, Node
 loads an addon from disk, so it must be there, checked before it runs against
 the bundle's bytes or the lockfile's hash (see [run](run.md#native-addons)).

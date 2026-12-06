@@ -5835,6 +5835,26 @@ cliTest('CLI: bundle carries the native addons a require() names by a path spell
   t.assert.deepStrictEqual([...Bundle.parse(brotliDecompressSync(readFileSync(outPath)).toString('utf8')).sources.keys()].toSorted(), ['literal.js', 'native/lib_linux-x64_nodejs.node'])
 }))
 
+cliTest('CLI: bundle carries the WASM a require.resolve() names, as a native addon, with no --resources, and a load resolves it', withTmp(async (t, tmp) => {
+  // @workflow/next's loader, which resolves the SWC plugin @swc/core loads by that path.
+  jsProject(tmp, { 'loader.cjs': "const plugin = require.resolve('@workflow/swc-plugin')\nconsole.log(require('node:path').basename(plugin), require('node:fs').readFileSync(plugin, 'hex'))\n" })
+  writeTree(tmp, {
+    'node_modules/@workflow/swc-plugin/package.json': JSON.stringify({ name: '@workflow/swc-plugin', version: '1.0.0', type: 'module', main: 'swc_plugin_workflow.wasm', exports: { '.': './swc_plugin_workflow.wasm' } }),
+    'node_modules/@workflow/swc-plugin/swc_plugin_workflow.wasm': '\0asm',
+  })
+  const outPath = join(tmp, 'out.br')
+  const bundled = await runCli(['bundle', `--output=${outPath}`, 'loader.cjs'], { cwd: tmp })
+  t.assert.equal(bundled.status, 0, `stderr: ${bundled.stderr}`)
+  const bundle = Bundle.parse(brotliDecompressSync(readFileSync(outPath)).toString('utf8'))
+  const wasm = 'node_modules/@workflow/swc-plugin/swc_plugin_workflow.wasm'
+  t.assert.equal(bundle.formats.get(wasm), 'resource')
+  t.assert.deepStrictEqual(Object.fromEntries(bundle.imports.get('*').get('loader.cjs')), { '@workflow/swc-plugin': wasm })
+  // Resolved from the bundle, as a native addon is, though it's no module the hooks serve.
+  const loaded = await runCli(['run', '--lock=ignore', '--bundle=load', `--bundle-file=${outPath}`, 'loader.cjs'], { cwd: tmp })
+  t.assert.equal(loaded.status, 0, `stderr: ${loaded.stderr}`)
+  t.assert.match(loaded.stdout, /^swc_plugin_workflow\.wasm 0061736d$/m)
+}))
+
 cliTest('CLI: bundle --resources rejects a code extension and non-JS bundles', async (t) => {
   const code = await runCli(['bundle', '--resources=js', 'index.js'])
   t.assert.notEqual(code.status, 0)
