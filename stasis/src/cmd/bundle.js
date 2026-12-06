@@ -532,7 +532,7 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   // Its toolchain's graph beside the app's, which takes a file of both, and its edges. Once it's traced, what the app
   // reaches of a package it carries whole is carried, though no resource of the app's (WASM or data a package of it reads).
   // Its misses there are the toolchain's to quiet.
-  const traced = next ? nextToolchainOf(state, { scanner, reached, baseDir, root, within, host, excludes, typescriptOptions, memo }) : { scanned: [], files: [], carried: () => false, quiet: () => false }
+  const traced = next ? nextToolchainOf(state, { scanner, reached, baseDir, root, within, host, define, excludes, typescriptOptions, memo }) : { scanned: [], files: [], carried: () => false, quiet: () => false }
   const carried = (url) => reached.has(url) || traced.carried(url)
   reportScanIssues(...heardOf(scanner, leftOut, traced.quiet), { baseDir, generated, root, carried })
   // A context's misses and parse errors are Node's scan's to report; a resolution the bundle can't carry breaks `next build`.
@@ -582,10 +582,10 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
 // runs is the app's as its imports are (`bundle`); what only the build reads, NEXT_BUILD's.
 const NEXT_BUILD = 'bundle:next:build'
 
-function nextToolchainOf(state, { scanner, reached, baseDir, root, within, host, excludes, typescriptOptions, memo }) {
+function nextToolchainOf(state, { scanner, reached, baseDir, root, within, host, define, excludes, typescriptOptions, memo }) {
   const label = "Next's toolchain"
   const traced = traceNextToolchain('buildJsBundle', [...scanner.entries].map((url) => fileURLToPath(url)), {
-    host, root: state.root, reached: [...reached], excludes, ...typescriptOptions, memo: memo ? nestedMap(memo, label) : null, shown: (path) => toPosix(relative(baseDir, path)),
+    host, root: state.root, define, reached: [...reached], excludes, ...typescriptOptions, memo: memo ? nestedMap(memo, label) : null, shown: (path) => toPosix(relative(baseDir, path)),
   })
   assertUnpacked(memo, host)
   const outside = outsideRoot(baseDir, root, label)

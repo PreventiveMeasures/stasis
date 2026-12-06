@@ -2,9 +2,9 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 
 import { diskHost } from '@exodus/stasis-core/host'
 import { JS_EXTENSIONS, toPosix } from '@exodus/stasis-core/util'
-import { WRAPPERS, branchFolder, foldedVisitor, parseDefine } from './define.js'
+import { WRAPPERS, branchFolder, parseDefine, walkFolded } from './define.js'
 import { isDir, isFile } from './resolve-typescript.js'
-import { getParser, literalSpec, syntaxErrors, walkAst } from './scan.js'
+import { getParser, literalSpec, syntaxErrors } from './scan.js'
 
 // `next build` takes an app's files by name: a `next.config.*` entry stands for them, found as Next 16 finds them
 // (find-pages-dir.js, route-discovery.js, next-app-loader, is-metadata-route.js, create-compiler-aliases.js), none run.
@@ -26,6 +26,13 @@ const BESIDE_FILES = ['proxy', 'middleware', 'instrumentation']
 
 const keyName = (key, computed) => (key.type === 'Identifier' && !computed ? key.name : literalSpec(key))
 
+// The values `node` sets `name` to: an object literal's property, or an assignment to a member.
+export function setsOf(node, name) {
+  if (node.type === 'ObjectExpression') return node.properties.filter((property) => property.type === 'Property' && keyName(property.key, property.computed) === name).map((property) => property.value)
+  if (node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression' && keyName(node.left.property, node.left.computed) === name) return [node.right]
+  return []
+}
+
 // A literal list alone: any other can't be read without running it. Read by `defines` and one-binding consts: a branch
 // they keep from running sets nothing; of a `?:` they decide, the side taken is the value. A set in a branch they don't
 // decide is refused, unless one surely runs: where none does, Next may take its default.
@@ -42,7 +49,6 @@ function pageExtensionsOf(configFile, label, host, defines) {
   }
   const undecided = (node) => new Error(`${label} sets pageExtensions by a test the build's defines don't decide (at offset ${node.start}): define what it tests, or name the app's entries instead`)
   const lists = []
-  let surely = false
   let branch
   const take = (set, within) => {
     const value = decided(set)
@@ -52,15 +58,13 @@ function pageExtensionsOf(configFile, label, host, defines) {
       throw new Error(`${label} sets pageExtensions other than as a list of extensions (at offset ${value.start}): name the app's entries instead`)
     }
     lists.push(list)
-    surely ||= within === undefined
     branch ??= within
   }
-  walkAst(parsed.program, foldedVisitor(fold, (node, within) => {
-    if (node.type === 'ObjectExpression') {
-      for (const property of node.properties) if (property.type === 'Property' && keyName(property.key, property.computed) === 'pageExtensions') take(property.value, within)
-    }
-    if (node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression' && keyName(node.left.property, node.left.computed) === 'pageExtensions') take(node.right, within)
-  }))
+  const surely = walkFolded(fold, parsed.program, (node, within) => {
+    const values = setsOf(node, 'pageExtensions')
+    for (const value of values) take(value, within)
+    return values.length > 0
+  })
   if (!surely && branch !== undefined) throw undecided(branch)
   const [first, ...rest] = lists
   if (rest.some((list) => list.join('\0') !== first.join('\0'))) throw new Error(`${label} sets pageExtensions to different lists: name the app's entries instead`)

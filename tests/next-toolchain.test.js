@@ -312,6 +312,59 @@ test('next: true takes an app\'s tsconfigPath, and the PostCSS plugins its packa
   for (const file of ['tsconfig.build.json', 'tsconfig.json', 'tsconfig.base.json', 'node_modules/css-plugin/index.js']) t.assert.ok(files.has(file), file)
 }))
 
+test('next: true takes the tsconfigPath the build\'s defines decide, else each one alike', withTmp(async (t, tmp) => {
+  const vercel = "export default { typescript: { tsconfigPath: process.env.VERCEL === '1' ? 'tsconfig.build.json' : 'tsconfig.json' } }\n"
+  const aliased = (paths) => json({ compilerOptions: { paths: Object.fromEntries(paths) } })
+  // Aliasing alike without extending tsconfig.json, which is then carried only as a variant.
+  writeTree(tmp, { ...app, 'next.config.mjs': vercel, 'tsconfig.build.json': json({ extends: './tsconfig.base.json', compilerOptions: { paths: { '@/*': ['./*'] } } }) })
+  const carried = async (define, file = 'tsconfig.build.json') => {
+    const files = new Set((await buildBundle({ cwd: tmp, entries: ['next.config.mjs'], typescript: true, next: true, define })).sources.keys())
+    return [files.has(file), files.has('tsconfig.json')]
+  }
+  const VERCEL = { 'process.env.VERCEL': '1' }
+  t.assert.deepStrictEqual(await carried(VERCEL), [true, false])
+  t.assert.deepStrictEqual(await carried({ 'process.env.VERCEL': '0' }), [false, true])
+  t.assert.deepStrictEqual(await carried(undefined), [true, true])
+  // Set only where an undecided test holds, Next's default too.
+  writeTree(tmp, { 'next.config.mjs': "const vercel = process.env.VERCEL === '1'\nconst config = { typescript: {} }\nif (vercel) config.typescript.tsconfigPath = 'tsconfig.build.json'\nexport default config\n" })
+  t.assert.deepStrictEqual(await carried(undefined), [true, true])
+  t.assert.deepStrictEqual(await carried(VERCEL), [true, false])
+  // Past an early exit, too; past one the defines take, nothing is read.
+  const early = (guard, exit = '{}') => `export default (phase) => {\n  if (${guard}) return ${exit}\n  return { typescript: { tsconfigPath: 'tsconfig.build.json' } }\n}\n`
+  writeTree(tmp, { 'next.config.mjs': early("phase !== 'phase-production-build'") })
+  t.assert.deepStrictEqual(await carried(undefined), [true, true])
+  writeTree(tmp, { 'next.config.mjs': early('process.env.SKIP') })
+  t.assert.deepStrictEqual(await carried({ 'process.env.SKIP': '' }), [true, false])
+  t.assert.deepStrictEqual(await carried({ 'process.env.SKIP': '1' }), [false, true])
+  // One set where it surely runs leaves Next's default out.
+  writeTree(tmp, { 'next.config.mjs': `const config = { typescript: { tsconfigPath: 'tsconfig.build.json' } }\n${early("phase !== 'phase-production-build'", 'config')}` })
+  t.assert.deepStrictEqual(await carried(undefined), [true, false])
+  writeTree(tmp, { 'next.config.mjs': vercel })
+  for (const [tsconfig, build] of [
+    [[['@/*', ['./*']]], [['@/*', ['./src/*']]]],
+    [[['@/*', ['./lib']]], [['@/*', ['./*/../lib']]]],
+    // Of one prefix, the first listed takes a spec both match.
+    [[['@/*', ['./*']], ['@/*.css', ['./styles/*.css']]], [['@/*.css', ['./styles/*.css']], ['@/*', ['./*']]]],
+  ]) {
+    writeTree(tmp, { 'tsconfig.json': aliased(tsconfig), 'tsconfig.build.json': aliased(build) })
+    // eslint-disable-next-line no-await-in-loop -- each build reads the tsconfigs just written
+    await t.assert.rejects(carried(undefined), /next\.config\.mjs may set typescript\.tsconfigPath to tsconfig\.build\.json or tsconfig\.json, whose baseUrl or paths alias imports differently: define what decides which, or set it once/u)
+  }
+  t.assert.deepStrictEqual(await carried(VERCEL), [true, false])
+  const one = ['@one', ['./one.ts']]
+  const all = ['@/*', ['./*']]
+  const hash = ['#/*', ['./src/*']]
+  writeTree(tmp, { 'tsconfig.json': aliased([one, all, hash]), 'tsconfig.build.json': aliased([hash, all, one]) })
+  t.assert.deepStrictEqual(await carried(undefined), [true, true])
+  writeTree(tmp, { 'tsconfig.build.json': json({ extends: './tsconfig.json', compilerOptions: { baseUrl: '.' } }) })
+  await t.assert.rejects(carried(undefined), /alias imports differently/u)
+  writeTree(tmp, { 'next.config.mjs': vercel.replace('tsconfig.build.json', 'tsconfig.vercel.json') })
+  t.assert.deepStrictEqual(await carried(undefined, 'tsconfig.vercel.json'), [false, true])
+  writeTree(tmp, { 'next.config.mjs': "export default { typescript: { tsconfigPath: process.env.VERCEL ? process.env.TSCONFIG : 'tsconfig.json' } }\n" })
+  await t.assert.rejects(carried(undefined), /sets typescript\.tsconfigPath other than as a string/u)
+  t.assert.deepStrictEqual(await carried({ 'process.env.VERCEL': '' }), [false, true])
+}))
+
 test('next: true warns of a plugin a config names that isn\'t installed, and refuses what it can\'t read', withTmp(async (t, tmp) => {
   writeTree(tmp, app)
   const warnings = []
