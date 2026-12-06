@@ -164,7 +164,7 @@ test("suggestedEntries suggests each workspace member's library and binaries, wh
 test("suggestedEntries takes a member's path dependencies as members too, and a [[bin]] in place of the binary of its name", async (t) => {
   const workspace = (exclude) => ({
     'Cargo.toml': `[workspace]\nmembers = ["app"]\nexclude = ${JSON.stringify(exclude)}\n`,
-    'app/Cargo.toml': '[package]\nname = "app"\nversion = "0.1.0"\n\n[[bin]]\nname = "app"\npath = "cli.rs"\n\n[dependencies]\nutil = { path = "../util" }\n',
+    'app/Cargo.toml': '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n\n[[bin]]\nname = "app"\npath = "cli.rs"\n\n[dependencies]\nutil = { path = "../util" }\n',
     'app/cli.rs': '',
     'app/src/main.rs': '',
     'util/Cargo.toml': '[package]\nname = "util"\nversion = "0.1.0"\n',
@@ -172,6 +172,22 @@ test("suggestedEntries takes a member's path dependencies as members too, and a 
   })
   t.assert.deepStrictEqual(await suggestedEntries({ vfs: projectVfs(workspace([])) }), ['app/cli.rs', 'util/src/bin/tool.rs'])
   t.assert.deepStrictEqual(await suggestedEntries({ vfs: projectVfs(workspace(['util'])) }), ['app/cli.rs'])
+})
+
+test('suggestedEntries takes the targets `cargo metadata` lists: a [lib] whatever autolib says, and no binary found where a 2015 package declares one', async (t) => {
+  const pkg = (fields, targets) => ({
+    'Cargo.toml': `[package]\nname = "a"\nversion = "0.1.0"\n${fields}\n${targets}`,
+    'src/lib.rs': '',
+    'src/main.rs': '',
+    'src/bin/unused.rs': '',
+    'cli.rs': '',
+    'crates/util/Cargo.toml': undefined,
+  })
+  const suggested = (fields, targets) => suggestedEntries({ vfs: projectVfs(pkg(fields, targets)) })
+  t.assert.deepStrictEqual(await suggested('autolib = false\nautobins = false', '[lib]\nname = "custom_name"\n'), ['src/lib.rs'])
+  t.assert.deepStrictEqual(await suggested('', '[[bin]]\nname = "cli"\npath = "cli.rs"\n'), ['cli.rs', 'src/lib.rs'])
+  t.assert.deepStrictEqual(await suggested('autobins = true', '[[bin]]\nname = "cli"\npath = "cli.rs"\n'), ['cli.rs', 'src/bin/unused.rs', 'src/lib.rs', 'src/main.rs'])
+  t.assert.deepStrictEqual(await suggested('edition = "2021"', '[[bin]]\nname = "cli"\npath = "cli.rs"\n'), ['cli.rs', 'src/bin/unused.rs', 'src/lib.rs', 'src/main.rs'])
 })
 
 test("cargoRoot finds a package's workspace as cargo does: the one it names, else one above it that lists or doesn't exclude it", (t) => {

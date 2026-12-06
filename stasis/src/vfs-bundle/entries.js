@@ -107,21 +107,21 @@ function rustEntries(host, dir) {
     return m
   })
   const targetsOf = (at) => {
-    const { doc } = manifestAt(at)
+    const { doc, package: { edition } } = manifestAt(at)
     const pkg = doc.package
     const own = (rel) => posix.join(at, rel)
     const found = []
-    const lib = isTomlTable(doc.lib) ? doc.lib : {}
-    if (typeof lib.path === 'string') found.push(own(lib.path))
-    else if (pkg.autolib !== false) found.push(own('src/lib.rs'))
+    // A [lib] is built whatever autolib says.
+    if (typeof doc.lib?.path === 'string') found.push(own(doc.lib.path))
+    else if (isTomlTable(doc.lib) || pkg.autolib !== false) found.push(own('src/lib.rs'))
     const bins = Array.isArray(doc.bin) ? doc.bin.filter(isTomlTable) : []
     for (const bin of bins) {
       if (typeof bin.path === 'string') found.push(own(bin.path))
       else if (typeof bin.name === 'string') found.push(...[bin.name === pkg.name ? 'src/main.rs' : null, `src/bin/${bin.name}.rs`, `src/bin/${bin.name}/main.rs`].filter(Boolean).map(own))
     }
-    // A [[bin]] takes the place of the one found by its name.
+    // A [[bin]] takes the place of the one found by its name; in edition 2015, declaring any stops the search unless autobins.
     const declared = new Set(bins.map((bin) => bin.name))
-    if (pkg.autobins !== false) {
+    if (pkg.autobins ?? (!Array.isArray(doc.bin) || edition !== '2015')) {
       const binDir = own('src/bin')
       const inBin = (isDirectory(binDir) ? host.readdir(join(real, binDir)) : []).map((entry) => (entry.isDirectory() ? [entry.name, `src/bin/${entry.name}/main.rs`] : [entry.name.replace(/\.rs$/u, ''), `src/bin/${entry.name}`]))
       for (const [name, rel] of [[pkg.name, 'src/main.rs'], ...inBin]) if (!declared.has(name)) found.push(own(rel))
