@@ -988,7 +988,8 @@ export class State {
   }
 
   getFile(url) {
-    this.#assertServable(url)
+    const suffixed = suffixedURLReason(url)
+    if (suffixed !== undefined) throw new Error(`stasis: ${url}: ${suffixed}, and a bundle records the file alone`)
     let file
     try { file = this.#canonicalFile(url) }
     catch (cause) { throw new Error(`stasis: file is outside the project root: ${url}`, { cause }) }
@@ -1014,13 +1015,7 @@ export class State {
   }
 
   getFormat(url) {
-    this.#assertServable(url)
     return this.#loaderFormat(this.#canonicalFile(url))
-  }
-
-  #assertServable(url) {
-    const reason = suffixedURLReason(url)
-    if (reason !== undefined) throw new Error(`stasis: ${url}: ${reason}, and a bundle records the file alone`)
   }
 
   #conditionsKey(conditions, importAttributes, mainFields) {
@@ -1054,14 +1049,12 @@ export class State {
     }
   }
 
-  // As the scan does, a WASM file keeps the first URL an import instantiates it at, and a bundle records no other URL
-  // with a query or fragment: Node loads each as a module of its own.
+  // A bundle records a file as one module, where Node loads each URL as its own. As the scan does, a WASM file keeps the
+  // first URL an import instantiates it at; any other URL with a query or fragment is refused.
   #assertOneInstance(parentURL, specifier, url, { conditions, mainFields, format }) {
-    const [bare, suffix] = splitSuffix(url)
-    const wasm = extname(bare) === WASM_EXT
-    if (suffix === '' && !wasm) return
+    const [bare] = splitSuffix(url)
     let reason = suffixedURLReason(url, format)
-    if (wasm && mainFields === undefined && resolutionContext(conditions) === 'import') {
+    if (extname(bare) === WASM_EXT && mainFields === undefined && resolutionContext(conditions) === 'import') {
       const file = this.#canonicalFileMaybe(bare)
       const first = file === undefined ? url : upsert(this.#wasmInstances, file, () => url)
       if (first !== url) reason = `${SPLIT_WASM} (first as ${this.#shown(first)})`

@@ -5946,12 +5946,11 @@ cliTest('CLI: run refuses a JS module, or a WASM module\'s second instance, at a
   writeFileSync(join(tmp, 'm.wasm'), ANSWER_WASM)
   const capture = (entry) => runCli(['run', '--lock=ignore', '--bundle=add', `--bundle-file=${entry}.br`, entry], { cwd: tmp })
   const JS = 'a query or fragment on a JS or JSON module, which Node loads as a module of its own'
-  const refusals = [
+  const [captured] = await Promise.all([capture('index.js'), ...[
     ['query.js', `'./a.js?x' from query.js: ${JS}, and a bundle records a.js alone`],
     ['fragment.js', `'./a.js#x' from fragment.js: ${JS}, and a bundle records a.js alone`],
     ['split.js', "'./m.wasm' from split.js: a WASM module an import instantiates under another URL too, which Node loads as a module of its own (first as m.wasm?module), and a bundle records m.wasm alone"],
-  ]
-  const [captured] = await Promise.all([capture('index.js'), ...refusals.map(async ([entry, refused]) => {
+  ].map(async ([entry, refused]) => {
     const r = await capture(entry)
     t.assert.notEqual(r.status, 0, entry)
     t.assert.ok(r.stderr.includes(`stasis: can't record ${refused}`), r.stderr)
@@ -5977,11 +5976,12 @@ cliTest('CLI: run --dependencies --bundle=load refuses a dependency at a URL wit
   jsProject(tmp, {
     'node_modules/pkg/package.json': '{ "name": "pkg", "version": "1.0.0" }',
     'node_modules/pkg/a.mjs': 'export const a = 1\n',
-    'index.js': "import 'pkg/a.mjs'\nif (process.env.IMPORT) await import(new URL(process.env.IMPORT, import.meta.url))\n",
+    'add.js': "import 'pkg/a.mjs'\n",
+    'load.js': "import './node_modules/pkg/a.mjs?x'\n",
   })
-  const run = (bundle, env) => runCli(['run', '--dependencies', '--lock=ignore', `--bundle=${bundle}`, 'index.js'], { cwd: tmp, env: { ...cleanEnv, ...env } })
-  t.assert.equal((await run('add', {})).status, 0)
-  const loaded = await run('load', { IMPORT: './node_modules/pkg/a.mjs?x' })
+  const run = (bundle, entry) => runCli(['run', '--dependencies', '--lock=ignore', `--bundle=${bundle}`, entry], { cwd: tmp })
+  t.assert.equal((await run('add', 'add.js')).status, 0)
+  const loaded = await run('load', 'load.js')
   t.assert.notEqual(loaded.status, 0)
   t.assert.ok(loaded.stderr.includes('/node_modules/pkg/a.mjs?x: a query or fragment on a JS or JSON module, which Node loads as a module of its own, and a bundle records the file alone'), loaded.stderr)
 }))
