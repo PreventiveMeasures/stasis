@@ -53,17 +53,19 @@ export class StasisEsbuild {
   #resource
   #platform
   #conditions
+  #mainFields
   #emptyModule
 
-  // The second argument is for load mode only. `conditions(kind)`, those an edge of esbuild's `kind` is looked up by;
-  // else none, the `*` key's.
-  constructor(options = {}, { loaders, transform, resource, platform, conditions } = {}) {
+  // The second argument is for load mode only. `conditions(kind)`, those an edge of esbuild's `kind` is looked up by,
+  // beside the `mainFields` of a bundler's; else none, the `*` key's.
+  constructor(options = {}, { loaders, transform, resource, platform, conditions, mainFields } = {}) {
     this.#stasis = new PluginState('StasisEsbuild', 'esbuild', ownOrResolvedState('StasisEsbuild', options))
     this.#loaders = loaders ?? new Map()
     this.#transform = transform
     this.#resource = resource
     this.#platform = platform
     this.#conditions = conditions
+    this.#mainFields = mainFields
   }
 
   #loaderFor(path) {
@@ -152,7 +154,7 @@ export class StasisEsbuild {
         } else {
           // Even for a built-in's name: a browser build records `fs` where a `browser` field disables it or a package
           // serves it. KNOWN GAP: a Node-loader capture keys an attributed edge under conditions a `*` lookup misses.
-          url = stasis.attestedImport(importer, specifier, { importAttributes: attrs, platform: this.#platform, ...(this.#conditions && { conditions: this.#conditions(resolveKind) }) })?.url
+          url = stasis.attestedImport(importer, specifier, { importAttributes: attrs, platform: this.#platform, mainFields: this.#mainFields, ...(this.#conditions && { conditions: this.#conditions(resolveKind) }) })?.url
           if (url === undefined) return undefined
         }
         const format = state.getFormat(url)

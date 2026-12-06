@@ -25,7 +25,7 @@ const HELP = `Usage:
  stasis bundle [--deptree] [--babel] [--metro-resolver] [--cargo] [--cargo-target=(triple|host)] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--brotli-quality=0..11] [--add] [--format=(br|tgz)] [--output=(path|-)] [entry ...]  (the entries' options from stasis.config.json's entries)
  stasis github-bundle (owner/name[/path]|--github=owner/name [--directory=path]) [--sha=commit [--branch=name]|--tag=name|--branch=name] [--package-manager=(pnpm|yarn1|npm|soldeer) [--package-manager-version=version]] [--no-lazy] [--generate=prisma|--no-generate] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--format=(br|tgz)] [--output=(path|-)] [stasis bundle's options for the entries] [path/in/repo/to/(file.(js|ts|jsx|tsx)|file.sol|dir) ...]
  stasis add [--lockfile-only] path/to/(file|dir) ...
- stasis build --output=(dir|file.js) [--format=(esm|cjs|iife)] [--platform=(node|browser|neutral|hermes)] [--babel|--flow] [--minify] [--sourcemap] [--define=K=V ...] [--external=pkg ...] [--loader=.ext:name ...] [--metro=(ios|android|...) [--assets-dest=dir]] path/to/(stasis.code.br|stasis.lock.json|name.stasis.tgz) [entry]
+ stasis build --output=(dir|file.js) [--format=(esm|cjs|iife)] [--platform=(node|browser|neutral|hermes)] [--babel|--flow] [--minify] [--sourcemap] [--define=K=V ...] [--external=pkg ...] [--loader=.ext:name ...] [--metro=(ios|android|...) [--assets-dest=dir]] [--conditions=a,b] [--mainFields=a,b] path/to/(stasis.code.br|stasis.lock.json|name.stasis.tgz) [entry]
  stasis extract [--output=path/to/dir] [--lock=(frozen|add|replace|ignore|none)] path/to/(bundle.stasis.code.br|name.stasis.tgz)
  stasis diff --stat [--imports] path/to/(lockfile|bundle|name.stasis.tgz) path/to/(lockfile|bundle|name.stasis.tgz)
  stasis prune [path/to/project]
@@ -266,9 +266,17 @@ if (command === '-v' || command === '--version') {
     loader: { type: 'string', multiple: true },
     metro: { type: 'string' },
     'assets-dest': { type: 'string' },
+    conditions: { type: 'string' },
+    mainFields: { type: 'string' },
   }
   const values = parseLeadingOptions(argv, options, { valueFlags: valueFlagsOf(options), onError: fail })
   if (argv.length === 0) fail('Nothing to build: no bundle or lockfile given')
+  const listOf = (flag) => {
+    if (values[flag] === undefined) return undefined
+    const list = values[flag].split(',').map((name) => name.trim()).filter(Boolean)
+    if (list.length === 0) fail(`Error: --${flag} must list at least one name`)
+    return list
+  }
   if (values.metro !== undefined && !/^[^/,]+$/u.test(values.metro)) fail(`Error: --metro takes one platform to build for, e.g. --metro=ios (got '${values.metro}')`)
   if (values.flow && values.babel) fail('Error: --flow and --babel don\'t combine: the project\'s Babel config compiles Flow itself')
   if (argv.length > 2) fail('Error: build takes a bundle or lockfile and an optional entry point')
@@ -314,6 +322,8 @@ if (command === '-v' || command === '--version') {
     loader,
     metro: values.metro,
     assetsDest: values['assets-dest'],
+    conditions: listOf('conditions'),
+    mainFields: listOf('mainFields'),
   })
 } else if (command === 'extract') {
   await import('../src/run-archived.js')

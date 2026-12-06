@@ -458,7 +458,9 @@ export function parseFormats(json) {
 }
 
 function assertImports(imports) {
-  for (const [, byParent] of imports) {
+  for (const [key, byParent] of imports) {
+    // An unreleased build's one key for every bundler's resolution: no lookup can tell whose it is, and Node's would take it.
+    assert(keyParts(key)[0] !== 'bundler', "imports: the 'bundler' key names no build's conditions and mainFields: bundle the entries anew")
     assert(byParent instanceof Map)
     for (const [parent, specifiers] of byParent) {
       assertArtifactPath(parent, 'imports')
@@ -567,10 +569,39 @@ export function serializedParts({ config: { scope }, entries, modules, formats, 
   }
 }
 
-// Where builds resolve an edge apart, a bundler's resolution, none under `*`, every lookup's last resort: a lookup naming
-// no conditions (a bundler's) takes it first, one naming Node's never.
-export const BUNDLER_KEY = 'bundler'
-export const isBundlerKey = (key) => key.split(' (with: ')[0] === BUNDLER_KEY
+const WITH = ' (with: '
+const MAIN_FIELDS = ' (mainFields: '
+// A key's conditions, and its import attributes' suffix ('' where none).
+export function keyParts(key) {
+  const at = key.indexOf(WITH)
+  return at === -1 ? [key, ''] : [key.slice(0, at), key.slice(at)]
+}
+
+// Where builds resolve an edge apart, none under `*`: a bundler's resolution goes under its conditions (beside `import`,
+// `require` and `default`) and the fields it reads a package's entry and `browser` map by, which no Node key spells.
+export function bundlerKey(conditions, mainFields) {
+  const names = [...conditions, ...mainFields]
+  assert(names.every((name) => name !== '' && !/[(),]/u.test(name)), `a key's condition or field name can't be empty or hold '(', ')' or ',': ${names.join(', ')}`)
+  return `${conditions.join(', ')}${MAIN_FIELDS}${mainFields.join(', ')})`
+}
+export const isBundlerKey = (key) => keyParts(key)[0].includes(MAIN_FIELDS)
+
+export const METRO_MAIN_FIELDS = ['react-native', 'browser', 'main']
+// What a --mainFields or --metro build's lookups name: its conditions beside `module`, which esbuild and webpack 5
+// assert and Node and Metro never do.
+export const bundlerLookupOf = ({ conditions = [], mainFields, metro = false }) => (metro
+  ? { conditions: ['react-native'], mainFields: METRO_MAIN_FIELDS }
+  : { conditions: [...new Set(['module', ...conditions.map((name) => name.trim()).filter(Boolean)])], mainFields })
+
+// A key as a lookup names it: `conditions` '*' or a list, `mainFields` a bundler's.
+export function parseKey(key) {
+  const [base, suffix] = keyParts(key)
+  const importAttributes = suffix === '' ? undefined : JSON.parse(suffix.slice(WITH.length, -1))
+  const at = base.indexOf(MAIN_FIELDS)
+  const listed = (text) => (text === '' ? [] : text.split(', '))
+  if (at !== -1) return { conditions: listed(base.slice(0, at)), mainFields: listed(base.slice(at + MAIN_FIELDS.length, -1)), importAttributes }
+  return { conditions: base === '*' ? '*' : listed(base), importAttributes }
+}
 
 export function importTargetsEqual(a, b) {
   if (!(a instanceof Map) || !(b instanceof Map)) return a === b

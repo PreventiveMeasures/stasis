@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { Bundle } from '@exodus/stasis-core/bundle'
 import { State } from '@exodus/stasis-core/state'
 import { sha512integrity } from '@exodus/stasis-core/state-util'
-import { CONFIG_FILE, entryGlob, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, toPosix } from '@exodus/stasis-core/util'
+import { bundlerLookupOf, CONFIG_FILE, entryGlob, parseKey, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, toPosix } from '@exodus/stasis-core/util'
 import { StasisEsbuild } from '@exodus/stasis-plugins/esbuild'
 import { bundleDirHost } from '@exodus/stasis-plugins/metro-native'
 import { assetsDestFiles } from '@preventive/rn/assets-dest.js'
@@ -124,7 +124,21 @@ function loadStateForBundle(root, bundle) {
   return state
 }
 
-const asNode = (kind) => [...nodeConditions(kind.startsWith('require') ? 'require' : 'import', [])]
+const asNode = (extra) => (kind) => [...nodeConditions(kind.startsWith('require') ? 'require' : 'import', extra)]
+// As the entry's build looks an edge up where builds resolve it apart: --metro's and a --mainFields build's by their
+// conditions and mainFields, whatever esbuild's platform; else Node's (with its --conditions) under --platform=node, a
+// bundler's otherwise.
+function lookupOf({ metro, conditions, mainFields, platform }) {
+  if (metro === undefined && mainFields === undefined) return { conditions: platform === 'node' ? asNode(conditions ?? []) : undefined }
+  const bundled = bundlerLookupOf({ metro: metro !== undefined, conditions, mainFields })
+  return { conditions: () => bundled.conditions, mainFields: bundled.mainFields }
+}
+// The flags naming each build a bundle keeps an edge apart for.
+const lookupFlags = (keys) => keys.map((key) => {
+  const { conditions, mainFields } = parseKey(key)
+  const own = conditions.filter((condition) => condition !== 'module')
+  return [...own.length > 0 ? [`--conditions=${own.join(',')}`] : [], `--mainFields=${mainFields.join(',')}`].join(' ')
+})
 
 const asBytes = (source) => (Buffer.isBuffer(source) ? source : Buffer.from(source))
 
@@ -242,19 +256,28 @@ function withConfigOptions(state, entry, flags) {
       taken.push(`--metro=${metro}`)
     }
   }
+  // Its build's conditions and mainFields, which its resolution of an edge builds resolve apart is looked up by.
+  const listOf = (value, whose) => (value === undefined ? undefined : stringsOf(value, whose).flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean))
+  let { conditions, mainFields } = flags
+  if (conditions === undefined && mainFields === undefined && options.metro !== true) {
+    conditions = listOf(options.conditions, `${named}: conditions`)
+    mainFields = listOf(options.mainFields, `${named}: mainFields`)
+    const shown = [...conditions ? [`--conditions=${conditions.join(',')}`] : [], ...mainFields ? [`--mainFields=${mainFields.join(',')}`] : []]
+    taken.push(...shown)
+  }
   if (taken.length > 0) console.warn(`[stasis] ${entry}: ${taken.join(' ')}, as ${CONFIG_FILE}'s entries ${JSON.stringify(name)} sets`)
   if (shared && defined.length > 0) console.warn(`[stasis] ${entry}: ${defined.join(' ')}, as ${CONFIG_FILE}'s define sets`)
   if (produced.length > 0) {
     define = { ...Object.fromEntries(produced.map(([key, value]) => [key, JSON.stringify(value)])), ...define }
     console.warn(`[stasis] ${entry}: ${produced.map(([key, value]) => `--define=${key}=${JSON.stringify(value)}`).join(' ')}, as ${CONFIG_FILE}'s production sets`)
   }
-  return { loader, flow, define, metro }
+  return { loader, flow, define, metro, conditions, mainFields }
 }
 
 // Run `stasis build` (doc/build.md). `external` only steers the specifiers the artifact doesn't record.
 export async function buildCommand({
   cwd = process.cwd(), artifact, entry, output, format, platform = 'node', babel = false, flow = false, minify = false,
-  sourcemap = false, define = {}, external = [], loader = {}, metro, assetsDest,
+  sourcemap = false, define = {}, external = [], loader = {}, metro, assetsDest, conditions, mainFields,
 } = {}) {
   if (!artifact) throw new Error('stasis build: an artifact (bundle or lockfile) is required')
   if (!output) throw new Error('stasis build: --output is required (a .js/.cjs/.mjs file, or a directory)')
@@ -264,6 +287,14 @@ export async function buildCommand({
   }
   if (flow && babel) {
     throw new Error("stasis build: --flow and --babel don't combine: pass one")
+  }
+  for (const [flag, list] of [['--conditions', conditions], ['--mainFields', mainFields]]) {
+    if (list === undefined) continue
+    if (!Array.isArray(list) || list.length === 0 || !list.every((name) => typeof name === 'string' && name !== '')) throw new Error(`stasis build: ${flag} must list at least one name`)
+    if (metro !== undefined) throw new Error(`stasis build: ${flag} can't be combined with --metro, whose own it looks edges up by`)
+  }
+  if (conditions !== undefined && mainFields === undefined && platform !== 'node') {
+    throw new Error('stasis build: --conditions alone names a Node build\'s, looked up under --platform=node: give a bundler\'s --mainFields too')
   }
   // --platform=hermes is stasis's target, esbuild's 'neutral': code downleveled to Hermes' dialect.
   const hermes = platform === 'hermes'
@@ -280,7 +311,7 @@ export async function buildCommand({
   const state = loadStateForBundle(root, bundle)
   const entryPoint = resolve(state.root, selectedEntry)
 
-  ;({ loader, flow, define, metro } = withConfigOptions(state, selectedEntry, { loader, flow, babel, define, metro }))
+  ;({ loader, flow, define, metro, conditions, mainFields } = withConfigOptions(state, selectedEntry, { loader, flow, babel, define, metro, conditions, mainFields }))
   // As `stasis bundle --metro` reads the files; outside Metro's prelude `__DEV__` is no global at all.
   if (metro !== undefined) {
     if (loader['.js'] === undefined) loader = { ...loader, '.js': 'jsx' }
@@ -319,9 +350,7 @@ export async function buildCommand({
     define,
     ...(asFile ? { outfile: outAbs } : { outdir: outAbs }),
     // Loaders go through the plugin: it serves every file, so esbuild's own `loader` option never sees them.
-    // Under --platform=node, as Node looks an edge up: where a bundler's resolution, `*`, differs, a merge keeps Node's.
-    // A --metro build is Metro's, whose edges are `*`'s, whatever esbuild's platform.
-    plugins: [new StasisEsbuild(state, { loaders: new Map(Object.entries(loader)), transform, resource, platform: metro, conditions: platform === 'node' && metro === undefined ? asNode : undefined })],
+    plugins: [new StasisEsbuild(state, { loaders: new Map(Object.entries(loader)), transform, resource, platform: metro, ...lookupOf({ metro, conditions, mainFields, platform }) })],
   }).catch(async (err) => {
     // Under logLevel:'silent' esbuild puts the real errors on err.errors.
     if (!Array.isArray(err?.errors) || err.errors.length === 0) throw err
@@ -331,6 +360,10 @@ export async function buildCommand({
       process.stderr.write(
         `[stasis] Build a "${unloaded}" resource with --loader=${unloaded}:NAME, or with --metro=PLATFORM\n`
       )
+    }
+    const ambiguous = err.errors.find((e) => e.detail?.code === 'ERR_STASIS_AMBIGUOUS_RESOLUTION')
+    if (ambiguous !== undefined) {
+      process.stderr.write(`[stasis] Builds of the bundle resolve an import apart: name the entry's, as it was bundled, with ${lookupFlags(ambiguous.detail.keys).join(' or ')}\n`)
     }
     if (metro === undefined && err.errors.some((e) => e.detail?.code === 'ERR_STASIS_PLATFORM_SPECIFIC')) {
       process.stderr.write('[stasis] A --metro multi-platform bundle builds for one platform at a time: pass --metro=PLATFORM\n')

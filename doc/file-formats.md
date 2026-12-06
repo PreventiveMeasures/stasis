@@ -703,30 +703,41 @@ bundle: node_modules/dep/.npmrc is a file no bundle may carry
 - `formats`: as the lockfile's, but may be missing for code whose format Node
   infers. TypeScript sources are stored verbatim; Node strips types at load.
 - `imports`: as the lockfile's. The conditions key is `"*"`, a comma-joined
-  list (`"node, import"`), or a source-language bundle's language tag.
-  Statically built JS bundles use `"*"`, except that a `(parent, specifier)`
-  resolving differently under the require() and import() contexts, or that
-  only one of them resolves (or keeps within the root), keeps each target under
-  its real condition key. Of entries built apart, one they resolve differently,
-  or that a Node build resolves under one context alone or misses where a
-  bundler (`--mainFields`, `--metro`) resolves it, has no `"*"` key: a Node
-  build's goes under its condition keys and a bundler's under `"bundler"`, a key
-  no lookup naming Node's conditions takes. Lookups naming no conditions (the
-  bundler plugins', `stasis build`'s, Metro's) take the `"bundler"` one, else
-  the `"*"` one. Under `bundle = load`, a lookup missing its exact key takes the
-  `"*"` one, else the edge's one target under the keys related to its
-  conditions, or, where those diverge, the one the keys of its own context
-  (naming `require`, or `import`) agree on. Every key but `"bundler"` is
-  related, except, for a bare or `#` specifier, one naming the other context.
-  Lookups naming no conditions take any key.
+  list (`"node, import"`), a bundler's conditions and the fields it reads a
+  package's entry and `browser` map by
+  (`"module, browser (mainFields: browser, module, main)"`), or a
+  source-language bundle's language tag. Statically built JS bundles use
+  `"*"`, except that a `(parent, specifier)` resolving differently under the
+  require() and import() contexts, or that only one of them resolves (or keeps
+  within the root), keeps each target under its real condition key. Of entries
+  built apart, one they resolve differently, or that a Node build resolves
+  under one context alone or misses where a bundler (`--mainFields`, `--metro`)
+  resolves it, has no `"*"` key: a Node build's goes under its condition keys,
+  and a bundler's under its own, its conditions beside `import`, `require` and
+  `default` (`module` and its `--conditions`; `react-native` for `--metro`)
+  and its `mainFields` (`react-native, browser, main` for `--metro`). So does
+  a `--metro` build's own where Node, for the project's configs, resolves an
+  import of a file both reach apart, or misses it. A lookup missing its exact
+  key takes the `"*"` one; one naming no conditions (a bundler plugin's) takes
+  the bundler keys' target where they agree, and fails
+  (`ERR_STASIS_AMBIGUOUS_RESOLUTION`) where they don't; one naming Node's
+  never takes a bundler's. Under `bundle = load`, a Node lookup missing both
+  takes the edge's one target under the Node keys related to its conditions,
+  or, where those diverge, the one the keys of its own context (naming
+  `require`, or `import`) agree on. Every Node key is related, except, for a
+  bare or `#` specifier, one naming the other context. A capture naming no
+  conditions (a bundler plugin's) of an edge a lockfile or bundle there keeps
+  apart goes under the bundler keys resolving it so, and is refused where none
+  does.
 - With a `stasis.lock.json` loaded alongside, the bundle's `entries`,
   module/source dirs, `name`/`version` and per-module file lists must match it,
   and each loaded source is hash-verified against it. Where it records
   `imports`, every bundle edge must land on the file it attests for that
-  `(parent, specifier)`, under the same conditions key (for one naming none,
-  else `"bundler"`), else only if every condition set it records agrees on that
-  target, `"bundler"` aside for one naming Node's; an unknown or inconsistently
-  attested edge is fatal.
+  `(parent, specifier)`, under the same conditions key, else its `"*"` key,
+  else, for a key naming Node's conditions, only if the Node keys related to
+  them agree on that target (as `bundle = load` serves it), and for `"*"`, only
+  if every key it records agrees and none is a bundler's; an unknown or
+  inconsistently attested edge is fatal.
 - In `bundle = load` with `scope = full`, entry-point resolutions are checked
   against `entries`.
 - `executable` mirrors the lockfile's, restricted to the files that bundle

@@ -12,7 +12,7 @@ import { diskHost } from '@exodus/stasis-core/host'
 import { State } from '@exodus/stasis-core/state'
 // realReadFileSync: the plugin's own reads, which --fs must not record as the program's.
 import { inScope, realReadFileSync } from '@exodus/stasis-core/state-util'
-import { classifyExtension, classifyFormat, isPathWithin, metroFormat, splitNodeModulesPath } from '@exodus/stasis-core/util'
+import { bundlerLookupOf, classifyExtension, classifyFormat, isPathWithin, metroFormat, splitNodeModulesPath } from '@exodus/stasis-core/util'
 
 const require = createRequire(import.meta.url)
 
@@ -254,14 +254,15 @@ export class StasisMetro {
     }
   }
 
-  // Metro resolved every import itself, so each edge must be the one the bundle attests.
+  // Metro resolved every import itself, so each edge must be the one the bundle attests: Metro's, where it keeps one apart.
   #assertEdges(graph, preModules) {
     const platform = graph.transformOptions?.platform ?? undefined
+    const metro = bundlerLookupOf({ metro: true })
     for (const module of [...(preModules ?? []), ...graph.dependencies.values()]) {
       const modPath = diskPath(module?.path)
       if (modPath === undefined) continue
       const url = fileURL(modPath)
-      for (const [specifier, target] of this.#edges(module)) this.#stasis.state.assertImport(url, specifier, fileURL(target), { platform })
+      for (const [specifier, target] of this.#edges(module)) this.#stasis.state.assertImport(url, specifier, fileURL(target), { platform, ...metro })
       for (const files of this.#consumedResources(module, modPath)) {
         this.#assertOnDisk(files, { what: `which a Babel plugin inlines into '${modPath}'`, servedBy: ['sync', 'async'] })
       }

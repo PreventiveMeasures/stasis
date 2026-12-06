@@ -178,6 +178,20 @@ test('no artifact path holds a \\: refused when written, read or streamed, never
   t.assert.equal(toPosix('src/a/b.js'), 'src/a/b.js')
 })
 
+test('an artifact keying an import under \'bundler\', which names no build\'s conditions and mainFields, is refused, never read as Node\'s', (t) => {
+  const refused = { message: "imports: the 'bundler' key names no build's conditions and mainFields: bundle the entries anew" }
+  const files = { 'main.cjs': 'x\n', 'esm.js': 'x\n', 'cjs.cjs': 'x\n' }
+  const node = { 'require, node, node-addons, module-sync': { 'main.cjs': { dual: 'cjs.cjs' } } }
+  for (const key of ['bundler', 'bundler (with: {"type":"json"})']) {
+    const imports = { [key]: { 'main.cjs': { dual: 'esm.js' } }, ...node }
+    t.assert.throws(() => Bundle.parse(JSON.stringify({ version: 1, config: { scope: 'full' }, entries: [], sources: { '.': { name: 'app', version: '1.0.0', files } }, modules: {}, formats: {}, imports })), refused, key)
+    const hashes = Object.fromEntries(Object.keys(files).map((file) => [file, 'sha512-x']))
+    t.assert.throws(() => Lockfile.parse(JSON.stringify({ version: 0, config: { scope: 'full' }, entries: [], sources: { '.': { name: 'app', version: '1.0.0', files: hashes } }, modules: {}, formats: {}, imports })), refused, key)
+  }
+  // A key holding the word among its conditions is another's.
+  t.assert.ok(Bundle.parse(JSON.stringify({ version: 1, config: { scope: 'full' }, entries: [], sources: { '.': { name: 'app', version: '1.0.0', files } }, modules: {}, formats: {}, imports: { 'module, bundler (mainFields: main)': { 'main.cjs': { dual: 'esm.js' } } } })))
+})
+
 test('Bundle.parse and Lockfile.parse refuse sources, modules or files that are no object', (t) => {
   const base = { version: 1, config: { scope: 'full' }, entries: [], sources: {}, modules: {}, formats: {}, imports: {} }
   const app = { name: 'app', files: { 'a.js': 'sha512-x' } }
