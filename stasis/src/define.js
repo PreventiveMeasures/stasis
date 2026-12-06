@@ -229,16 +229,71 @@ const mayRun = (node, fold) => {
   return node.operator === '??' || fold?.({ type: 'ConditionalExpression', test: node.left }) === undefined ? ['right'] : []
 }
 
+const SURELY = Symbol('surely')
+const EXITS = new Set(['ReturnStatement', 'ThrowStatement', 'BreakStatement', 'ContinueStatement'])
+const CLASSES = new Set(['ClassDeclaration', 'ClassExpression'])
+const LOOP = ['BreakStatement:', 'ContinueStatement:']
+// The jumps each takes. What each encloses may be skipped, so lies in a branch.
+const TAKES = {
+  __proto__: null,
+  IfStatement: [], SwitchStatement: ['BreakStatement:'],
+  WhileStatement: LOOP, DoWhileStatement: LOOP, ForStatement: LOOP, ForInStatement: LOOP, ForOfStatement: LOOP,
+}
+
+// The outermost branch the defines don't decide that `statement`'s first way out lies in, SURELY if none: a `return`,
+// or a `throw`, `break` or `continue` nothing in it takes. A `try` block may throw early, to its `catch`. Not into a
+// class: its only way out, a static block's `throw`, fails the config's load.
+function exitOf(statement, fold) {
+  const walk = (node, branch, taken) => {
+    if (Array.isArray(node)) {
+      for (const each of node) {
+        const exit = walk(each, branch, taken)
+        if (exit !== undefined) return exit
+      }
+      return undefined
+    }
+    if (typeof node?.type !== 'string' || FUNCTIONS.has(node.type) || CLASSES.has(node.type)) return undefined
+    if (EXITS.has(node.type)) return taken.has(`${node.type}:${node.label?.name ?? ''}`) ? undefined : (branch ?? SURELY)
+    const kept = fold?.(node)
+    if (kept !== undefined) return walk(kept, branch, taken)
+    if (node.type === 'TryStatement' && node.handler) {
+      const caught = branch ?? node
+      const block = walk(node.block, caught, new Set([...taken, 'ThrowStatement:']))
+      return block ?? walk(node.handler, caught, taken) ?? walk(node.finalizer, branch, taken)
+    }
+    const takes = node.type === 'LabeledStatement' ? LOOP.map((jump) => jump + node.label.name) : TAKES[node.type]
+    if (takes === undefined) return walk(Object.values(node), branch, taken)
+    return walk(Object.values(node), branch ?? node, new Set([...taken, ...takes]))
+  }
+  return walk(statement, undefined, new Set())
+}
+
+const LISTS = { __proto__: null, Program: 'body', BlockStatement: 'body', StaticBlock: 'body', SwitchCase: 'consequent' }
+const hoisted = (statement) => (statement.declaration ?? statement).type === 'FunctionDeclaration'
+
 // A walkAst visitor by `fold` (branchFolder's, or null): what the defines keep from running goes unwalked, and each node
 // walked is given to `visit` with the branch the defines don't decide that it lies in, the outermost; undefined where it
 // surely runs. A branch they decide within one they don't may not run either.
 export function foldedVisitor(fold, visit) {
   const maybe = new WeakMap()
+  const unrun = new WeakSet()
   const mark = (child, branch) => {
     if (Array.isArray(child)) for (const each of child) mark(each, branch)
     else if (typeof child?.type === 'string') maybe.set(child, branch)
   }
+  // Past a statement that may exit, the rest of its list may not run; past one that surely does, it never does. A
+  // function declaration, hoisted, is before either.
+  const cut = (list) => {
+    let after
+    for (const statement of list) {
+      if (hoisted(statement)) continue
+      if (after === SURELY) unrun.add(statement)
+      else if (after !== undefined) maybe.set(statement, after)
+      else after = exitOf(statement, fold)
+    }
+  }
   return (node) => {
+    if (unrun.has(node)) return []
     const branch = maybe.get(node)
     const kept = fold?.(node)
     if (kept !== undefined) {
@@ -246,7 +301,10 @@ export function foldedVisitor(fold, visit) {
       return kept
     }
     if (branch !== undefined) for (const child of Object.values(node)) mark(child, branch)
-    else for (const key of mayRun(node, fold)) mark(node[key], node)
+    else {
+      for (const key of mayRun(node, fold)) mark(node[key], node)
+      if (node.type in LISTS) cut(node[LISTS[node.type]])
+    }
     visit(node, branch)
   }
 }

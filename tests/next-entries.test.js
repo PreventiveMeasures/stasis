@@ -256,6 +256,30 @@ test('nextAppFiles refuses pageExtensions set only in a branch the build\'s defi
   t.assert.throws(() => of(join(tmp, 'different'), `${surely}['tsx']\nexport default config\n`), /sets pageExtensions to different lists/u)
 }))
 
+test('nextAppFiles refuses pageExtensions set past an early exit in a branch the build\'s defines don\'t decide', withTmp((t, tmp) => {
+  const of = (dir, source, define) => {
+    writeTree(dir, { 'app/page.tsx': '', 'app/layout.tsx': '', 'app/page.page.tsx': '', 'next.config.mjs': source })
+    return nextAppFiles('t', join(dir, 'next.config.mjs'), { define })
+  }
+  const SET = "['page.tsx']"
+  const PAGE = ['app/page.page.tsx']
+  const early = (exit, rest = `return { pageExtensions: ${SET} }`) => `export default (phase) => {\n  if (phase !== 'phase-production-build') ${exit}\n  ${rest}\n}\n`
+  // At the `if`: no define decides the phase.
+  t.assert.throws(() => of(join(tmp, 'phase'), early('return {}')), /sets pageExtensions by a test the build's defines don't decide \(at offset 30\)/u)
+  const decided = `export default () => {\n  if (process.env.MDX) return {}\n  return { pageExtensions: ${SET} }\n}\n`
+  t.assert.deepStrictEqual(of(join(tmp, 'unset'), decided, { 'process.env.MDX': '' }), PAGE)
+  t.assert.deepStrictEqual(of(join(tmp, 'sets'), decided, { 'process.env.MDX': '1' }), ['app/layout.tsx', 'app/page.tsx'])
+  const read = {
+    surely: `const config = { pageExtensions: ${SET} }\n${early('return config')}`,
+    caught: early("try { throw new Error('dev') } catch {}"),
+    hoisted: early('return config()', `return config()\n  function config() { return { pageExtensions: ${SET} } }`),
+    // A static block's `throw` fails the config's load: no build takes another list.
+    static: `process.env.CHECK && class { static { throw new Error('check') } }\nexport default { pageExtensions: ${SET} }\n`,
+    field: `class Unused { field = class { static { throw new Error('check') } } }\nexport default { pageExtensions: ${SET} }\n`,
+  }
+  for (const [what, source] of Object.entries(read)) t.assert.deepStrictEqual(of(join(tmp, what), source), PAGE, what)
+}))
+
 test('nextAppFiles follows links as Next lists the app directory', withTmp((t, tmp) => {
   writeTree(tmp, { 'shared/routes/page.tsx': '', 'shared/layout.tsx': '' })
   const app = join(tmp, 'web')
