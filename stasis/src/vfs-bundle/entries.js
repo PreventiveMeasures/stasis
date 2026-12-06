@@ -107,7 +107,9 @@ function featureOff(host, real, { cargoFeatures, cargoNoDefaultFeatures, cargoAl
   console.warn = () => {}
   try {
     const cargo = createCargoContext(real, {
-      entries: ['Cargo.toml'], workspace: true, features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, files: withoutVendor(host, real),
+      // The root's package, where cargo runs: its configs and workspace are the build's.
+      entries: ['Cargo.toml'], workspace: true,
+      features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, files: withoutVendor(host, real),
     })
     const reached = cargo.patchReach()
     const maybeOn = new Map([...cargo.featureResolution('target')].filter(([at]) => !reached.has(at)).map(([at, { on, maybe }]) => [at, new Set([...on, ...maybe])]))
@@ -141,7 +143,7 @@ function rustEntries(host, dir, options = {}) {
     const pkg = doc.package
     const own = (rel) => posix.join(at, rel)
     const found = []
-    const add = (rels, requires = []) => found.push(...rels.map((rel) => ({ rel: own(rel), requires })))
+    const add = (rels, requires = []) => found.push(...rels.map((rel) => ({ at, rel: own(rel), requires })))
     // A [lib] is built whatever autolib or its required-features say.
     if (typeof doc.lib?.path === 'string') add([doc.lib.path])
     else if (isTomlTable(doc.lib) || pkg.autolib !== false) add(['src/lib.rs'])
@@ -163,9 +165,9 @@ function rustEntries(host, dir, options = {}) {
     return found.filter(({ rel }) => rel.endsWith('.rs') && isRustFile(rel))
   }
   const packages = (workspaceMembers(root, manifestAt, subdirs) ?? []).filter((at) => isTomlTable(manifestAt(at)?.doc.package))
-  const targets = packages.map((at) => [at, targetsOf(at)])
-  const off = targets.some(([, found]) => found.some(({ requires }) => requires.length > 0)) ? featureOff(host, real, options) : () => false
-  const built = targets.flatMap(([at, found]) => found.filter(({ requires }) => !requires.some((feature) => off(at, feature))).map(({ rel }) => rel))
+  const targets = packages.flatMap(targetsOf)
+  const off = targets.some(({ requires }) => requires.length > 0) ? featureOff(host, real, options) : () => false
+  const built = targets.filter(({ at, requires }) => !requires.some((feature) => off(at, feature))).map(({ rel }) => rel)
   return [...new Set(built)].toSorted()
 }
 

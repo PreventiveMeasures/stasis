@@ -231,8 +231,9 @@ export async function buildGitHubBundle({ github, sha, tag, branch, directory, p
   fetched?.({ commit: tree.sha, directory: tree.directory })
   const suggested = tree.entries === undefined ? defaultEntries('buildGitHubBundle', tree.host, tree.cwd, tree.packageManagers, options) : null
   if (suggested?.entries.length === 0) throw new Error(`${tree.where}: no entries given, and ${tree.directory || 'the repo root'} ${suggested.none}`)
+  const entries = tree.entries ?? suggested.entries
   const repo = { github, commit: tree.sha }
-  const built = await buildVfsBundle({ ...options, ...suggested?.options, entries: tree.entries ?? suggested.entries, packageManager: tree.packageManager, vfs: tree.vfs, cwd: tree.cwd, innermostRoot: true, repo, client: tree.client })
+  const built = await buildVfsBundle({ ...options, ...suggested?.options, entries, packageManager: tree.packageManager, vfs: tree.vfs, cwd: tree.cwd, innermostRoot: true, repo, client: tree.client })
   const at = posix.join(tree.subtree ? tree.directory : '.', posix.relative('/', built.root)).replace(/^\.$/u, '')
   built.bundle.repo = { ...repo, ...(isValidRepoField('directory', at) && { directory: at }) }
   // Onto buildVfsBundle's own, not a copy, which would read its lockfile, built only when read.

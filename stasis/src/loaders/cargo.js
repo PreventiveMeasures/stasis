@@ -403,7 +403,7 @@ const unitFeatureCtx = (unit) => unit.slice(0, unit.indexOf('|'))
 const unitPlatform = (unit) => unit.slice(unit.indexOf('|') + 1)
 
 // `files` is what the project is read through; `host` the platform cfgs of the machine cargo builds on. `workspace`
-// resolves features as `cargo build --workspace` does: for every member, whichever own the entries.
+// resolves features for every member, as `cargo build --workspace` does, not only for the entries' packages.
 export function createCargoContext(baseDir, { entries = [], features = [], noDefaultFeatures = false, allFeatures = false, cargo = false, target = null, host = null, files = diskHost, env = process.env, fromLockfile = false, workspace = false } = {}) {
   if ((fromLockfile || files !== diskHost) && (cargo || typeof target === 'string')) throw new Error(`createCargoContext: ${cargo ? 'cargo' : 'a target'} runs ${cargo ? 'cargo' : 'rustc'}, which a build from a lockfile, or of files read through another host than the disk, never runs`)
   const targetInfo = target === null ? null : (typeof target === 'string' ? rustcTargetCfgs(target, baseDir) : target)
@@ -565,6 +565,11 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   const buildWorkspaceRoot = memoized(() => {
     const pkg = entries.map(packageFor).find((m) => m && !isVendoredDir(m.dir))
     return pkg === undefined ? readManifest('.') : rootManifestOf(pkg)
+  })
+  // Null where the workspace root is missing or lies above the bundle root, or a members pattern leaves it.
+  const buildMemberDirs = memoized(() => {
+    const root = buildWorkspaceRoot()
+    return root === null || root.outside !== undefined ? null : workspaceMembers(root, readManifest, subdirs)
   })
   // Null when the workspace root lies above the bundle root: its lockfile is cargo's, never read.
   const buildLockPath = () => {
@@ -768,15 +773,8 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     return { graph: { resolver: resolverVersion(), root: undefined, members: [...rootDirs], packages }, edges }
   }
 
-  // None where the workspace root lies above the bundle root, or a members pattern leaves it.
-  const memberManifests = () => {
-    const root = buildWorkspaceRoot()
-    const dirs = root === null || root.outside !== undefined ? null : workspaceMembers(root, readManifest, subdirs)
-    return dirs?.map(readManifest) ?? []
-  }
-
   const replay = () => {
-    const roots = [...new Set([...entries.map(packageFor), ...(workspace ? memberManifests() : [])].filter(Boolean))]
+    const roots = [...new Set([...entries.map(packageFor), ...(workspace ? (buildMemberDirs() ?? []).map(readManifest) : [])].filter(Boolean))]
     if (roots.length === 0) return { resolved: { sure: new Map(), all: new Map() }, lacking: [] }
     const { graph, edges } = replayGraph(roots)
     const standIns = new Set(edges.filter((e) => e.standIn).map((e) => e.key))
@@ -800,7 +798,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     if (lk === null) return { why: `no ${lockPath}` }
     const root = buildWorkspaceRoot()
     if (root === null) return { why: 'no package owns the entries' }
-    const memberDirs = workspaceMembers(root, readManifest, subdirs)
+    const memberDirs = buildMemberDirs()
     if (memberDirs === null) return { why: `a members pattern of ${root.file} leaves the bundle root` }
     const keyOf = new Map()
     const dirOf = new Map()
