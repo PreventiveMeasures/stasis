@@ -1,4 +1,5 @@
 import { basename, dirname, extname, join, relative, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
 import { diskHost } from '@exodus/stasis-core/host'
 import { JS_EXTENSIONS, toPosix } from '@exodus/stasis-core/util'
@@ -60,39 +61,126 @@ export function setsOf(node, name) {
   return []
 }
 
-// A literal list alone: any other can't be read without running it. Read by `defines` and one-binding consts: a branch
-// they keep from running sets nothing; of a `?:` they decide, the side taken is the value. A set in a branch they don't
-// decide is refused, unless one surely runs: where none does, Next may take its default.
-function pageExtensionsOf(program, label, defines) {
+// What `program` sets a setting to, read by `defines` and one-binding consts: a branch they keep from running sets
+// nothing; of a `?:` they decide, the side taken is the value. A set in a branch they don't decide is refused, unless
+// one surely runs: where none does, Next may take its default. `at(node, decided)` gives the values a node sets, `read`
+// each one's, all of which must agree; `remedy` follows each refusal.
+function settingOf(program, defines, { what, at, read, remedy, kinds }) {
   const fold = branchFolder(defines, program, { constants: true })
   const decided = (value) => {
     while (WRAPPERS.has(value.type) || (value.type === 'ConditionalExpression' && fold?.(value) !== undefined)) {
       value = WRAPPERS.has(value.type) ? value.expression : fold(value)[1]
     }
+    if (value.type === 'ConditionalExpression') throw new Error(`${what} by a test the build's defines don't decide (at offset ${value.start}): define what it tests${remedy ? `, or ${remedy}` : ''}`)
     return value
   }
-  const undecided = (node) => new Error(`${label} sets pageExtensions by a test the build's defines don't decide (at offset ${node.start}): define what it tests, or name the app's entries instead`)
-  const lists = []
+  const refused = (value, as) => new Error(`${what} other than as ${as} (at offset ${value.start})${remedy ? `: ${remedy}` : ''}`)
+  const values = []
   let branch
-  const take = (set, within) => {
-    const value = decided(set)
-    if (value.type === 'ConditionalExpression') throw undecided(value)
-    const list = value.type === 'ArrayExpression' ? value.elements.map(literalSpec) : []
-    if (list.length === 0 || !list.every((ext) => ext && !/[/\\]/u.test(ext))) {
-      throw new Error(`${label} sets pageExtensions other than as a list of extensions (at offset ${value.start}): name the app's entries instead`)
-    }
-    lists.push(list)
-    branch ??= within
-  }
   const surely = walkFolded(fold, program, (node, within) => {
-    const values = setsOf(node, 'pageExtensions')
-    for (const value of values) take(value, within)
-    return values.length > 0
+    const sets = at(node, decided, refused)
+    for (const set of sets) {
+      values.push(read(decided(set), refused))
+      branch ??= within
+    }
+    return sets.length > 0
   })
-  if (!surely && branch !== undefined) throw undecided(branch)
-  const [first, ...rest] = lists
-  if (rest.some((list) => list.join('\0') !== first.join('\0'))) throw new Error(`${label} sets pageExtensions to different lists: name the app's entries instead`)
-  return first ?? DEFAULT_PAGE_EXTENSIONS
+  if (!surely && branch !== undefined) throw new Error(`${what} by a test the build's defines don't decide (at offset ${branch.start}): define what it tests${remedy ? `, or ${remedy}` : ''}`)
+  const [first, ...rest] = values
+  if (rest.some((value) => !isDeepStrictEqual(value, first))) throw new Error(`${what} to different ${kinds}${remedy ? `: ${remedy}` : ''}`)
+  return first
+}
+
+// A literal list alone: any other can't be read without running it.
+function pageExtensionsOf(program, label, defines) {
+  const read = (value, refused) => {
+    const list = value.type === 'ArrayExpression' ? value.elements.map(literalSpec) : []
+    if (list.length === 0 || !list.every((ext) => ext && !/[/\\]/u.test(ext))) throw refused(value, 'a list of extensions')
+    return list
+  }
+  const remedy = "name the app's entries instead"
+  return settingOf(program, defines, { what: `${label} sets pageExtensions`, at: (node) => setsOf(node, 'pageExtensions'), read, remedy, kinds: 'lists' }) ?? DEFAULT_PAGE_EXTENSIONS
+}
+
+// `turbopack`'s object literal, or none: Next 16 reads no other key for it (`experimental.turbo` is gone).
+const TURBOPACK = 'turbopack'
+const isTurbopackMember = (node) => node.type === 'MemberExpression' && keyName(node.property, node.computed) === TURBOPACK
+// The values `node` sets `turbopack.<name>` to: in `turbopack`'s object, or by an assignment to it.
+const turbopackSets = (name, label) => (node, decided) => {
+  const inObject = setsOf(node, TURBOPACK).flatMap((set) => {
+    const object = decided(set)
+    if (object.type !== 'ObjectExpression' || object.properties.some((property) => property.type !== 'Property')) {
+      throw new Error(`${label} sets ${TURBOPACK} other than as an object literal without spreads (at offset ${object.start}), so its ${name} can't be read without running it`)
+    }
+    return setsOf(object, name)
+  })
+  const assigned = node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression' && keyName(node.left.property, node.left.computed) === name && isTurbopackMember(node.left.object)
+  return assigned ? [...inObject, node.right] : inObject
+}
+
+// An alias's targets, tried in turn: a request, or `false` for an empty module.
+function aliasTargets(value, refused) {
+  if (value.type === 'Literal' && value.value === false) return [false]
+  const one = literalSpec(value)
+  if (one !== null) return [one]
+  const list = value.type === 'ArrayExpression' ? value.elements.map(literalSpec) : []
+  if (list.length === 0 || list.includes(null)) throw refused(value, 'string literals, `false`, a list of them or an object of them by condition')
+  return list
+}
+
+// Each key's targets, or by condition its object's, in order.
+function resolveAliasRead(value, refused) {
+  if (value.type !== 'ObjectExpression') throw refused(value, 'an object literal')
+  return value.properties.map((property) => {
+    const key = property.type === 'Property' ? keyName(property.key, property.computed) : null
+    if (key === null) throw refused(property, 'an object literal of named keys')
+    const target = WRAPPERS.has(property.value.type) ? property.value.expression : property.value
+    if (target.type !== 'ObjectExpression') return { key, targets: aliasTargets(target, refused) }
+    return { key, conditions: target.properties.map((condition) => {
+      const name = condition.type === 'Property' ? keyName(condition.key, condition.computed) : null
+      if (name === null) throw refused(condition, 'an object literal of named conditions')
+      return [name, aliasTargets(condition.value, refused)]
+    }) }
+  })
+}
+
+// The targets Turbopack maps `spec` to, or undefined: an exact key's, else the longest-prefixed `*` key's, `*` taken
+// in turn; of an object by condition, the first of `browser` (in the client's resolution alone) and `default`.
+export function turbopackAliasOf(aliases, spec, client) {
+  let match
+  for (const { key, ...alias } of aliases) {
+    const star = key.indexOf('*')
+    if (star === -1) {
+      if (key === spec) match = { alias, star: undefined, prefix: Infinity }
+      continue
+    }
+    const [prefix, suffix] = [key.slice(0, star), key.slice(star + 1)]
+    if (spec.length >= prefix.length + suffix.length && spec.startsWith(prefix) && spec.endsWith(suffix) && !(prefix.length <= (match?.prefix ?? -1))) {
+      match = { alias, star: spec.slice(prefix.length, spec.length - suffix.length), prefix: prefix.length }
+    }
+  }
+  if (match === undefined) return undefined
+  const { alias: { targets, conditions }, star } = match
+  const taken = targets ?? conditions.find(([name]) => name === 'default' || (client && name === 'browser'))?.[1]
+  return taken?.map((target) => (target === false || star === undefined ? target : target.replaceAll('*', star)))
+}
+
+function resolveExtensionsRead(value, refused) {
+  const list = value.type === 'ArrayExpression' ? value.elements.map(literalSpec) : []
+  if (list.length === 0 || !list.every((ext) => ext?.startsWith('.') && ext.length > 1 && !/[/\\]/u.test(ext))) throw refused(value, 'a list of extensions, each with its dot')
+  return list.map((ext) => ext.slice(1))
+}
+
+// --next: what Turbopack resolves the app by beside its defaults, its config's `turbopack.resolveAlias` (each key's
+// `targets`, or its `conditions`' as [name, targets] pairs) and `resolveExtensions`, each null where unset.
+export function turbopackResolveOf(name, configFile, { host = diskHost, define, shown = (path) => path } = {}) {
+  const parsed = getParser().parseSync(configFile, host.readFile(configFile).toString('utf8'), { sourceType: 'unambiguous' })
+  // Its parse error is the scan's to report, of the config as an entry.
+  if (syntaxErrors(parsed).length > 0) return { aliases: null, extensions: null }
+  const defines = parseDefine(name, define)
+  const label = `${name}: ${shown(configFile)}`
+  const of = (setting, read, kinds) => settingOf(parsed.program, defines, { what: `${label} sets ${TURBOPACK}.${setting}`, at: turbopackSets(setting, label), read, kinds }) ?? null
+  return { aliases: of('resolveAlias', resolveAliasRead, 'aliases'), extensions: of('resolveExtensions', resolveExtensionsRead, 'lists') }
 }
 
 // As Next's findDir looks for it.

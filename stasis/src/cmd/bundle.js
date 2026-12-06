@@ -13,7 +13,7 @@ import { METRO_RELEASE_DEFINE, parseDefine } from '../define.js'
 import { METRO_ASSET_EXTS, METRO_ASSET_RESOLUTIONS, METRO_SOURCE_EXTS, createFieldResolver, resolveConditions } from '../resolve-fields.js'
 import { discoverTsconfig, isDir, isFile, loadTsconfigPaths, packageTsconfigPaths, tsconfigOutputsOf } from '../resolve-typescript.js'
 import { ASSET_REGISTRIES, createMetroResolver } from '../metro-resolver.js'
-import { isNextConfig, withNextEntries } from '../next-entries.js'
+import { isNextConfig, turbopackAliasOf, turbopackResolveOf, withNextEntries } from '../next-entries.js'
 import { traceNextToolchain } from '../next-toolchain.js'
 import { CSS_KINDS } from '../css.js'
 import { createAliases, createBabelAliases, createBabelTypeImportsKept } from '../babel.js'
@@ -532,14 +532,16 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   const { scanner, leftOut } = withinRoot(scanned, within, outsideRoot(baseDir, root))
   if (next && !state.config.full) throw new Error(`buildJsBundle: --next can't build a ${state.config.scope}-scope bundle`)
   // What `next build` compiles of the app, as Turbopack resolves it.
-  const compiled = next ? turbopackScans(absEntries.filter((file) => !isNextConfig(file)), { scanOptions: jsScanOptions, parses, memo, baseDir, root, within }) : { files: new Map(), contexts: [], redirects: new Map() }
+  const compiled = next ? turbopackScans(absEntries.filter((file) => !isNextConfig(file)), { configs: absEntries.filter(isNextConfig), scanOptions: jsScanOptions, parses, memo, baseDir, root, within }) : { files: new Map(), contexts: [], redirects: new Map(), aliased: () => false }
   const reached = new Set([...scanner.files.keys(), ...compiled.files.keys()])
   // Its toolchain's graph beside the app's, which takes a file of both, and its edges. Once it's traced, what the app
   // reaches of a package it carries whole is carried, though no resource of the app's (WASM or data a package of it reads).
   // Its misses there are the toolchain's to quiet.
   const traced = next ? nextToolchainOf(state, { scanner, reached, baseDir, root, within, host, define, excludes, typescriptOptions, memo }) : { scanned: [], files: [], carried: () => false, quiet: () => false }
   const carried = (url) => reached.has(url) || traced.carried(url)
-  reportScanIssues(...heardOf(scanner, leftOut, traced.quiet), { baseDir, generated, root, carried })
+  // An import Turbopack resolves by the config's resolveAlias is no miss, though Node's misses it.
+  const quiet = (u) => traced.quiet(u) || compiled.aliased(u)
+  reportScanIssues(...heardOf(scanner, leftOut, quiet), { baseDir, generated, root, carried })
   // A context's misses and parse errors are Node's scan's to report; a resolution the bundle can't carry breaks `next build`.
   for (const { label, imports } of compiled.contexts) reportScanIssues({ entries: new Set(), files: new Map(), imports, unresolved: [], parseErrors: [] }, [], { baseDir, label, root, carried })
   const reads = packageReads([...reached].map((url) => fileURLToPath(url)), { host, baseDir, within: (path) => isPathWithin(state.root, path), excludes })
@@ -622,9 +624,33 @@ const TURBOPACK_FOREIGN_EXTENSIONS = ['js', 'json']
 const developing = (define) => define?.['process.env.NODE_ENV'] === 'development'
 const nextMode = (define) => (developing(define) ? 'development' : 'production')
 
-// The files the contexts reach, each one's imports of a file it doesn't carry itself, and the directories' manifests
-// their requests resolved through.
-function turbopackScans(entries, { scanOptions, parses, memo, baseDir, root, within }) {
+// next.config's turbopack.resolveAlias over a context's resolver: a request it maps resolves to the first target that
+// does, `false` to an empty module, each as the config's directory imports it.
+function turbopackAliased(resolver, aliases, config, client) {
+  if (aliases === null) return resolver
+  const targetsOf = (spec) => turbopackAliasOf(aliases, spec, client)
+  const each = (targets, resolveTarget) => {
+    for (const target of targets) {
+      const hit = target === false ? { empty: true } : resolveTarget(target)
+      if (hit) return hit
+    }
+    return null
+  }
+  return Object.assign((file, spec, conds) => {
+    const targets = targetsOf(spec)
+    return targets === undefined ? resolver(file, spec, conds) : each(targets, (target) => resolver(config, target, conds))
+  }, {
+    missTargets: (file, spec, conds) => {
+      const targets = targetsOf(spec)
+      return targets === undefined ? resolver.missTargets(file, spec, conds) : targets.filter((target) => target !== false).flatMap((target) => resolver.missTargets(config, target, conds))
+    },
+  })
+}
+
+// The files the contexts reach, each one's imports of a file it doesn't carry itself, the directories' manifests their
+// requests resolved through, and whether a context resolves an import by a resolveAlias (to an empty module too). Each
+// app's files by its config's turbopack resolution: the innermost config directory holding them.
+function turbopackScans(entries, { configs, scanOptions, parses, memo, baseDir, root, within }) {
   const { define, typescript, typescriptPaths } = scanOptions
   // Each context stats, realpaths and reads what the others do.
   const host = { ...scanOptions.host }
@@ -636,24 +662,33 @@ function turbopackScans(entries, { scanOptions, parses, memo, baseDir, root, wit
   const files = new Map()
   const contexts = []
   const redirects = new Map()
-  for (const { label, conditions, mainFields } of TURBOPACK_CONTEXTS) {
-    const what = `Turbopack's ${label} resolution`
-    const { extras, resolver } = fieldResolverFor(null, {
-      mainFields, conditions: [...conditions, mode], sourceExts: TURBOPACK_EXTENSIONS, nodeModulesSourceExts: TURBOPACK_FOREIGN_EXTENSIONS,
-      typescript, typescriptPaths, host, kept: memo ? nestedMap(memo, `${what}s`) : undefined,
-    })
-    const scanned = scan(entries, { ...scanOptions, host, conditions: extras, resolve: resolver, edgeConditions: true, parses, memo: memo ? nestedMap(memo, what) : null })
-    assertUnpacked(memo, host)
-    const { scanner } = withinRoot(scanned, within, outsideRoot(baseDir, root, what))
-    for (const [url, info] of scanner.files) if (!files.has(url)) files.set(url, info)
-    redirectsOf(scanner.files, redirects)
-    const imports = new Map()
-    for (const [key, byParent] of scanner.imports) {
-      for (const [parentURL, specs] of byParent) for (const [spec, child] of specs) if (!scanner.files.has(child)) nestedMap(nestedMap(imports, key), parentURL).set(spec, child)
+  const aliasing = []
+  const configOf = (file) => configs.filter((config) => isPathWithin(dirname(config), file)).reduce((inner, config) => (inner === undefined || isPathWithin(dirname(inner), dirname(config)) ? config : inner), undefined)
+  for (const [config, appEntries] of Map.groupBy(entries, configOf)) {
+    const { aliases, extensions } = config === undefined ? { aliases: null, extensions: null } : turbopackResolveOf('buildJsBundle', config, { host, define, shown: (path) => relative(baseDir, path) })
+    const app = config === undefined || (aliases === null && extensions === null) ? '' : ` ${relative(baseDir, config)}`
+    for (const { label, conditions, mainFields } of TURBOPACK_CONTEXTS) {
+      const what = `Turbopack's ${label} resolution`
+      const client = label === 'client'
+      const { extras, resolver } = fieldResolverFor(null, {
+        mainFields, conditions: [...conditions, mode], sourceExts: extensions ?? TURBOPACK_EXTENSIONS, nodeModulesSourceExts: TURBOPACK_FOREIGN_EXTENSIONS,
+        typescript, typescriptPaths, host, kept: memo ? nestedMap(memo, `${what}s${app}`) : undefined,
+      })
+      const scanned = scan(appEntries, { ...scanOptions, host, conditions: extras, resolve: turbopackAliased(resolver, aliases, config, client), edgeConditions: true, parses, memo: memo ? nestedMap(memo, `${what}${app}`) : null })
+      assertUnpacked(memo, host)
+      const { scanner } = withinRoot(scanned, within, outsideRoot(baseDir, root, what))
+      for (const [url, info] of scanner.files) if (!files.has(url)) files.set(url, info)
+      redirectsOf(scanner.files, redirects)
+      const imports = new Map()
+      for (const [key, byParent] of scanner.imports) {
+        for (const [parentURL, specs] of byParent) for (const [spec, child] of specs) if (!scanner.files.has(child)) nestedMap(nestedMap(imports, key), parentURL).set(spec, child)
+      }
+      contexts.push({ label: what, imports })
+      if (aliases !== null) aliasing.push({ aliases, client, reached: scanner.files, missed: new Set(scanner.unresolved.map((u) => `${u.parentURL}\0${u.spec}`)) })
     }
-    contexts.push({ label: what, imports })
   }
-  return { files, contexts, redirects }
+  const aliased = (u) => aliasing.some(({ aliases, client, reached, missed }) => reached.has(u.parentURL) && !missed.has(`${u.parentURL}\0${u.spec}`) && turbopackAliasOf(aliases, u.spec, client) !== undefined)
+  return { files, contexts, redirects, aliased }
 }
 
 // A lazy tree's round reads only the packages unpacked so far.

@@ -416,6 +416,42 @@ nothing installed:
   extensionless path probes `.tsx .ts .jsx .js .mjs .json` from the app, `.js
   .json` from a `node_modules`. `--mainFields` is refused with `--next`, and
   `--conditions` applies to Node's resolution alone.
+- **The config's `turbopack.resolveAlias` and `resolveExtensions`**, which
+  each context resolves the app by, as Next 16's Turbopack does. They are read
+  without running the config, by the build's defines, as `pageExtensions` is
+  (see [Next.js apps](#nextjs-apps-nextconfig)):
+
+  ```js
+  export default {
+    turbopack: {
+      resolveAlias: { underscore: 'lodash', '@ui/*': './src/ui/*', mocha: { browser: 'mocha/browser-entry.js' }, canvas: false },
+      resolveExtensions: ['.web.js', '.tsx', '.ts', '.js', '.json'],
+    },
+  }
+  ```
+
+  - **`resolveAlias`** maps an import before it resolves, in the app and in its
+    `node_modules` alike:
+    - **Keys:** a key matches the request exactly (`underscore`, not
+      `underscore/x`), or through its one `*`. An exact key wins, then the
+      longest prefix.
+    - **Targets:** a target resolves as the config's directory imports it.
+      `./src/x.js` is relative to that directory, and `lodash` resolves from it,
+      whatever package's import it maps. A list's first target that resolves is
+      taken, and `false` maps to an empty module.
+    - **By condition:** an object takes its first key that matches. That is
+      `browser` in the client's context alone (not the edge's), else `default`.
+      No other condition matches; where none does, the request resolves
+      unaliased.
+    - **Node's misses:** an import that misses Node's resolution but that a
+      context resolves by an alias is no miss.
+  - **`resolveExtensions`** replaces the extensions probed from the app's files,
+    not from a `node_modules`.
+  - **What can't be read is refused:** `turbopack` set other than as an object
+    literal (a variable, a spread), or either setting other than as literals
+    (`path.join(...)`), or by a test the defines don't decide. Each app takes
+    its own config's settings: those of the innermost `next.config.*` entry
+    whose directory holds its files.
 - **Per-platform builds**: each package reached, by the app (as Node or
   Turbopack resolves it) or by Next, whose
   `optionalDependencies` hold installed packages with an `os`, `cpu` or `libc`
