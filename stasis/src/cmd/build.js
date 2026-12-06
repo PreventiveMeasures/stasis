@@ -320,7 +320,8 @@ export async function buildCommand({
     ...(asFile ? { outfile: outAbs } : { outdir: outAbs }),
     // Loaders go through the plugin: it serves every file, so esbuild's own `loader` option never sees them.
     // Under --platform=node, as Node looks an edge up: where a bundler's resolution, `*`, differs, a merge keeps Node's.
-    plugins: [new StasisEsbuild(state, { loaders: new Map(Object.entries(loader)), transform, resource, platform: metro, conditions: platform === 'node' ? asNode : undefined })],
+    // A --metro build is Metro's, whose edges are `*`'s, whatever esbuild's platform.
+    plugins: [new StasisEsbuild(state, { loaders: new Map(Object.entries(loader)), transform, resource, platform: metro, conditions: platform === 'node' && metro === undefined ? asNode : undefined })],
   }).catch(async (err) => {
     // Under logLevel:'silent' esbuild puts the real errors on err.errors.
     if (!Array.isArray(err?.errors) || err.errors.length === 0) throw err

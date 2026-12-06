@@ -374,6 +374,25 @@ describe('stasis build --metro (spawned, concurrent)', { concurrency: CONCURRENC
     })
   }))
 
+  test('--metro takes Metro\'s edge of a file the Metro config reaches too, not Node\'s, under esbuild\'s default --platform=node', withTmp(async (t, tmp) => {
+    // The config's require() of `dual` is Node's, under Node's conditions; the app's is Metro's, under `*`.
+    rnProject(tmp, {
+      index: "import dual from './shared.js'\nconsole.log(JSON.stringify({ dual }))\n",
+      files: {
+        'shared.js': "module.exports = require('dual')\n",
+        'metro.config.js': "module.exports = { shared: require('./shared.js') }\n",
+        'node_modules/dual/package.json': JSON.stringify({ name: 'dual', version: '1.0.0', exports: { 'react-native': './rn.js', 'node': './node.js', 'default': './rn.js' } }),
+        'node_modules/dual/node.js': "module.exports = 'node'\n",
+        'node_modules/dual/rn.js': "module.exports = 'rn'\n",
+      },
+    })
+    const bundled = await bundleRn(tmp)
+    t.assert.equal(bundled.status, 0, bundled.stderr)
+    const r = await runCli(['build', '--format=cjs', '--metro=ios', '--output=out.cjs', 'app.code.br'], { cwd: tmp })
+    t.assert.equal(r.status, 0, r.stderr)
+    t.assert.deepStrictEqual(JSON.parse(runNode(t, join(tmp, 'out.cjs'))), { dual: 'rn' })
+  }))
+
   test('--metro fails closed where the bundle carries no asset registry', withTmp(async (t, tmp) => {
     rnProject(tmp, { registry: false, index: "console.log(require('./img/logo.png'))\n" })
     const bundled = await bundleRn(tmp)
