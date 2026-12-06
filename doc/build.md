@@ -41,6 +41,7 @@ built, the entry's options below become flags:
 | `"define": ["K=V", ...]` | `--define=K=V` for each |
 | `"metro": true` | `--metro=PLATFORM` for its one `platforms` entry, with all `--metro` implies. With several, `--metro` is required |
 | `"conditions"`, `"mainFields"` | `--conditions`, `--mainFields`, unless either is given or the artifact records the entry's build's ([`entryOptions`](file-formats.md#stasislockjson)) |
+| `"vite": true` | `--conditions` and `--mainFields` as [`--vite`](bundle.md#vite---vite) names them, its `conditions` beside them, under the same terms |
 
 ```json
 { "extra": [], "entries": { "index.js": { "metro": true, "platforms": ["ios", "android"], "define": ["process.env.API=\"https://api.example.com\""] } } }

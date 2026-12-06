@@ -500,6 +500,81 @@ test('a bundle records no entry\'s conditions in node_modules scope, which names
   t.assert.deepStrictEqual(Object.fromEntries(readBundle(join(tmp, 'stasis.code.br')).entryOptions), { 'app.js': vite })
 }))
 
+test('an entry\'s vite resolves as `vite build`\'s client does, its dev server\'s where NODE_ENV is development, beside its conditions, and stasis build takes it', withTmp(async (t, tmp) => {
+  const logs = "import { where } from './shared.js'\nimport { field } from 'legacy'\nconsole.log(where, field)\n"
+  writeTree(tmp, {
+    'package.json': { name: 'app', version: '1.0.0', type: 'module' },
+    'node_modules/pkg/package.json': { name: 'pkg', version: '1.0.0', exports: { worker: './index.worker.js', browser: { development: './index.dev.js', default: './index.browser.js' }, default: './index.js' } },
+    'node_modules/pkg/index.browser.js': "export const where = 'browser'\n",
+    'node_modules/pkg/index.dev.js': "export const where = 'development'\n",
+    'node_modules/pkg/index.worker.js': "export const where = 'worker'\n",
+    'node_modules/pkg/index.js': "export const where = 'node'\n",
+    // No exports: Vite's mainFields take `jsnext:main` before `main`.
+    'node_modules/legacy/package.json': { name: 'legacy', version: '1.0.0', type: 'module', main: 'index.js', 'jsnext:main': 'index.jsnext.js' },
+    'node_modules/legacy/index.js': "export const field = 'main'\n",
+    'node_modules/legacy/index.jsnext.js': "export const field = 'jsnext'\n",
+    'shared.js': "export { where } from 'pkg'\n",
+    'app.js': logs,
+    'dev.js': logs,
+    'worker.js': logs,
+    // Carried (`extra`), so stasis build reads each entry's options.
+    'stasis.config.json': { extra: [], entries: { 'app.js': { vite: true }, 'dev.js': { vite: true, define: 'process.env.NODE_ENV="development"' }, 'worker.js': { vite: true, conditions: 'worker' } } },
+  })
+  const bundled = spawnSync(process.execPath, [cli, 'bundle', '--lockfile=stasis.lock.json'], { cwd: tmp, env: cleanEnv, encoding: 'utf8' })
+  t.assert.equal(bundled.status, 0, bundled.stderr)
+  const fields = 'mainFields: browser, module, jsnext:main, jsnext, main'
+  const edge = (imports) => Object.fromEntries([...imports].map(([key, byParent]) => [key, byParent.get('shared.js')?.get('pkg')]).filter(([, to]) => to))
+  const each = {
+    [viteKey]: 'node_modules/pkg/index.browser.js',
+    [`module, browser, development (${fields})`]: 'node_modules/pkg/index.dev.js',
+    [`module, browser, production, worker (${fields})`]: 'node_modules/pkg/index.worker.js',
+  }
+  const recorded = readBundle(join(tmp, 'stasis.code.br'))
+  t.assert.deepStrictEqual(edge(recorded.imports), each)
+  t.assert.deepStrictEqual(edge(Lockfile.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf8')).imports), each)
+  for (const entry of ['app.js', 'dev.js', 'worker.js']) t.assert.equal(recorded.imports.get('*').get(entry).get('legacy'), 'node_modules/legacy/index.jsnext.js', entry)
+  const options = { 'app.js': vite, 'dev.js': { ...vite, conditions: ['browser', 'development'] }, 'worker.js': { ...vite, conditions: ['browser', 'production', 'worker'] } }
+  t.assert.deepStrictEqual(Object.fromEntries(recorded.entryOptions), options)
+  t.assert.deepStrictEqual(JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf8')).entryOptions, options)
+  // As the bundle records each build, then, recording none, as the config it carries sets each entry.
+  recorded.entryOptions = new Map()
+  writeFileSync(join(tmp, 'unrecorded.code.br'), brotliCompressSync(recorded.serialize()))
+  for (const artifact of ['stasis.code.br', 'unrecorded.code.br']) {
+    for (const [entry, where] of [['app.js', 'browser'], ['dev.js', 'development'], ['worker.js', 'worker']]) {
+      const output = join(tmp, 'out', artifact, entry)
+      // eslint-disable-next-line no-await-in-loop -- one esbuild at a time
+      await buildCommand({ cwd: tmp, artifact, entry, platform: 'browser', output })
+      t.assert.match(readFileSync(output, 'utf8'), new RegExp(`where = "${where}"[^]*field = "jsnext"`, 'u'), `${artifact} ${entry}`)
+    }
+  }
+  // The flag, for an entry the config doesn't name, which the lockfile there would hold to its entries.
+  rmSync(join(tmp, 'stasis.lock.json'))
+  const flagged = spawnSync(process.execPath, [cli, 'bundle', '--vite', '--output=flagged.code.br', 'shared.js'], { cwd: tmp, env: cleanEnv, encoding: 'utf8' })
+  t.assert.equal(flagged.status, 0, flagged.stderr)
+  const alone = readBundle(join(tmp, 'flagged.code.br'))
+  t.assert.equal(alone.imports.get('*').get('shared.js').get('pkg'), 'node_modules/pkg/index.browser.js')
+  t.assert.deepStrictEqual(Object.fromEntries(alone.entryOptions), { 'shared.js': vite })
+}))
+
+test('vite refuses what names another resolution: --metro, --next, --mainFields, a narrower scope, an entry not JS', withTmp(async (t, tmp) => {
+  writeTree(tmp, { 'package.json': { name: 'app', version: '1.0.0' }, 'app.js': '', 'lib.sol': 'contract A {}\n' })
+  for (const [values, message] of [
+    [{ vite: true, metro: true, platforms: ['ios'] }, "--vite can't be combined with --metro"],
+    [{ vite: true, next: true }, "--vite can't be combined with --next"],
+    [{ vite: true, mainFields: 'main' }, "--mainFields can't be combined with --vite, whose mainFields are Vite's"],
+    [{ vite: true, scope: 'node_modules' }, "--vite can't be combined with --scope=node_modules"],
+  ]) {
+    t.assert.throws(() => bundlePlan({ cwd: tmp, entries: ['app.js'], values }), { message })
+    const { platforms, mainFields, ...rest } = values
+    const given = { ...rest, ...platforms && { platforms }, ...mainFields && { mainFields: [mainFields] } }
+    // eslint-disable-next-line no-await-in-loop -- each refused before anything is built
+    await t.assert.rejects(bundleCommand({ cwd: tmp, entries: ['app.js'], ...given }), { message: `bundleCommand: ${message}` })
+  }
+  t.assert.throws(() => bundlePlan({ cwd: tmp, entries: ['lib.sol'], values: { vite: true } }), { message: '--vite is only valid for JS bundles' })
+  writeTree(tmp, { 'stasis.config.json': { scope: 'node_modules' } })
+  await t.assert.rejects(bundleCommand({ cwd: tmp, entries: ['app.js'], vite: true }), { message: 'bundleCommand: stasis.config.json sets scope "node_modules", which --vite doesn\'t support; pass --scope=full' })
+}))
+
 test('bundleCommand keeps a bundler\'s resolution apart where a Node build resolves an edge under require() and import() apart, or misses it', withTmp(async (t, tmp) => {
   const logs = "import both from './legacy.cjs'\nimport { web } from './probe.js'\nconsole.log(...await both, web)\n"
   writeTree(tmp, {

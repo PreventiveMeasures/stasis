@@ -631,6 +631,9 @@ export function bundlerKey(conditions, mainFields) {
 export const isBundlerKey = (key) => keyParts(key)[0].includes(MAIN_FIELDS)
 
 export const METRO_MAIN_FIELDS = ['react-native', 'browser', 'main']
+// --vite: Vite's client resolution, its defaultClientConditions (`module` is every bundler lookup's, below) and
+// defaultClientMainFields, then `main`, in `vite build`'s mode, or its dev server's where NODE_ENV is `development`.
+export const viteResolutionOf = (development) => ({ conditions: ['browser', development ? 'development' : 'production'], mainFields: ['browser', 'module', 'jsnext:main', 'jsnext', 'main'] })
 // What a --mainFields or --metro build's lookups name: its conditions beside `module`, which esbuild and webpack 5
 // assert and Node and Metro never do.
 export const bundlerLookupOf = ({ conditions = [], mainFields, metro = false }) => (metro

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { readJson } from '@exodus/stasis-core/bundle-util'
 import { isAutoExcludedDir, isPlainObject, posixPathEscapes, relativeEscapes } from '@exodus/stasis-core/util'
 import { Vfs } from '@preventive/vfs'
-import { checkVfsOptions, fieldResolverFor } from '../cmd/bundle.js'
+import { checkVfsOptions, fieldResolverFor, viteResolved } from '../cmd/bundle.js'
 import { configuredBuilds } from '../cmd/bundle-options.js'
 import { foundrySourceDir } from '../loaders/foundry.js'
 import { nextConfigIn } from '../next-entries.js'
@@ -126,7 +126,7 @@ export function defaultEntries(name, host, dir, packageManagers, options) {
   if (kinds.size > 1) return { entries: [], none: 'has a stasis.config.json whose lockfiles lay out JS and Solidity trees, and no entries naming which to bundle' }
   const kind = KINDS[[...kinds][0]]
   checkVfsOptions(name, { ...options, entries: [kind.standIn], cwd: '/', host: EMPTY, fetched: false })
-  return { entries: kind.entries(host, dir, options), none: kind.none }
+  return { entries: kind.entries(host, dir, viteResolved(options)), none: kind.none }
 }
 
 // Where no lockfile installs dir, the tree of each lockfile installing an entry given, else one its config names.

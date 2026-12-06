@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { Bundle } from '@exodus/stasis-core/bundle'
 import { State } from '@exodus/stasis-core/state'
 import { sha512integrity } from '@exodus/stasis-core/state-util'
-import { bundlerLookupOf, CONFIG_FILE, entryGlob, parseKey, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, toPosix } from '@exodus/stasis-core/util'
+import { bundlerLookupOf, CONFIG_FILE, entryGlob, parseKey, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, toPosix, viteResolutionOf } from '@exodus/stasis-core/util'
 import { StasisEsbuild } from '@exodus/stasis-plugins/esbuild'
 import { bundleDirHost } from '@exodus/stasis-plugins/metro-native'
 import { assetsDestFiles } from '@preventive/rn/assets-dest.js'
@@ -223,7 +223,7 @@ function withConfigOptions(state, entry, flags) {
   const options = name === undefined ? {} : entries[name]
   const named = what(name)
   if (!isPlainObject(options)) throw new Error(`${named} must be an object of options`)
-  for (const flag of ['jsx', 'flow', 'metro']) {
+  for (const flag of ['jsx', 'flow', 'metro', 'vite']) {
     if (options[flag] !== undefined && typeof options[flag] !== 'boolean') throw new Error(`${named}: ${flag} must be true or false`)
   }
   const stringsOf = (value = [], whose) => {
@@ -274,6 +274,12 @@ function withConfigOptions(state, entry, flags) {
   if (!flags.recorded && conditions === undefined && mainFields === undefined && options.metro !== true) {
     conditions = listOf(options.conditions, `${named}: conditions`)
     mainFields = listOf(options.mainFields, `${named}: mainFields`)
+    // Beside its conditions, in the mode its define gives, as `stasis bundle` resolves it.
+    if (options.vite === true) {
+      const vite = viteResolutionOf(define['process.env.NODE_ENV'] === '"development"')
+      conditions = [...new Set([...vite.conditions, ...conditions ?? []])]
+      mainFields = vite.mainFields
+    }
     const shown = [...conditions ? [`--conditions=${conditions.join(',')}`] : [], ...mainFields ? [`--mainFields=${mainFields.join(',')}`] : []]
     taken.push(...shown)
   }
