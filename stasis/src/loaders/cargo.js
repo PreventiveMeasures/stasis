@@ -1053,6 +1053,11 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
       }
       return [...out.values()]
     },
+    // The in-tree packages a path [patch] puts in place of a registry or git one: what a crate not in-tree may depend on.
+    patchedDirs() {
+      const specs = patchSources().flatMap(({ patch, at }) => Object.values(patch).flatMap((bySource) => Object.values(bySource)).map((spec) => ({ spec, at })))
+      return new Set(specs.filter(({ spec }) => spec.source.type === 'path').map(({ spec, at }) => at(spec.source.path)).filter((dir) => dir !== null))
+    },
     // In-tree or not: rustc refuses a `use` path whose lead a glob import also provides, as ambiguous (E0659).
     declaresCrate(name, fromFile) {
       return packageFor(fromFile)?.deps.has(normName(name)) === true

@@ -2,11 +2,11 @@ import { join, normalize, posix, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { readJson, readText } from '@exodus/stasis-core/bundle-util'
-import { isAutoExcludedDir, isPlainObject, memoized, posixPathEscapes, relativeEscapes } from '@exodus/stasis-core/util'
+import { isAutoExcludedDir, isPathWithin, isPlainObject, memoized, posixPathEscapes, relativeEscapes } from '@exodus/stasis-core/util'
 import { Vfs } from '@preventive/vfs'
 import { checkVfsOptions, fieldResolverFor, viteResolved } from '../cmd/bundle.js'
 import { configuredBuilds } from '../cmd/bundle-options.js'
-import { normalizeRel, parseCargoManifest, workspaceMembers } from '../loaders/cargo.js'
+import { VENDOR_DIR, checkVendorDir, createCargoContext, normalizeRel, parseCargoManifest, workspaceMembers } from '../loaders/cargo.js'
 import { foundrySourceDir } from '../loaders/foundry.js'
 import { isTomlTable, readToml } from '../loaders/toml.js'
 import { nextConfigIn } from '../next-entries.js'
@@ -87,9 +87,60 @@ function solidityEntries(host, dir) {
   return [...new Set([...own, ...under('contracts'), ...(src === 'contracts' ? [] : under(src))])]
 }
 
+// Read before the tree is laid out: no crates.io package yet, whatever vendor/ the project holds, which the tree's replaces.
+function withoutVendor(host, real) {
+  const vendor = join(real, VENDOR_DIR)
+  const hidden = (p) => isPathWithin(vendor, p)
+  const missing = (p) => Object.assign(new Error(`ENOENT: no such file or directory, '${p}'`), { code: 'ENOENT' })
+  return {
+    ...host,
+    stat: (p) => (hidden(p) ? null : host.stat(p)),
+    readFile(p) {
+      if (hidden(p)) throw missing(p)
+      return host.readFile(p)
+    },
+    readdir(p) {
+      if (hidden(p)) throw missing(p)
+      return host.readdir(p)
+    },
+  }
+}
+
+// The build warns again of what the manifests hold, and of a vendor/ not laid out yet there is nothing to say.
+function unwarned(fn) {
+  const { warn } = console
+  console.warn = () => {}
+  try {
+    return fn()
+  } finally {
+    console.warn = warn
+  }
+}
+
+// Whether a binary's required-features may be on, by the features the loader resolves for every member, as cargo
+// resolves them whichever targets it then skips. What it can't settle counts as on: a feature a platform's table turns
+// on, a dependency's `dep/feature`, and any of a package a [patch] names, which a crate not laid out yet may turn on.
+function requiredFeaturesOn(host, real, packages, { cargoFeatures = [], cargoNoDefaultFeatures = false, cargoAllFeatures = false }) {
+  // As the build refuses it: vendor/ is then where crates.io's packages are read from.
+  checkVendorDir(real, '.', host)
+  const { resolved, patched } = unwarned(() => {
+    const cargo = createCargoContext(real, {
+      // Each member's manifest stands for it; the root's first, where cargo runs.
+      entries: ['Cargo.toml', ...packages.map((at) => posix.join(at, 'Cargo.toml'))],
+      features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, files: withoutVendor(host, real), env: {},
+    })
+    return { resolved: cargo.featureResolution('target'), patched: cargo.patchedDirs() }
+  })
+  const settled = (feature) => typeof feature === 'string' && !feature.includes('/')
+  return (at, required) => {
+    const features = resolved.get(at)
+    return features === undefined || patched.has(at) || required.every((feature) => !settled(feature) || features.on.has(feature) || features.maybe.has(feature))
+  }
+}
+
 // What `cargo build --workspace` builds of each package: its library and binaries, not its tests, examples, benches or
-// build script; each workspace member's, or the package's.
-function rustEntries(host, dir) {
+// build script, nor a binary whose required-features are off; each workspace member's, or the package's.
+function rustEntries(host, dir, options = {}) {
   const real = host.realpath(dir)
   const isDirectory = (rel) => isRealDirectory(host, real, rel)
   const isRustFile = (rel) => !posixPathEscapes(rel) && host.stat(join(real, rel))?.isFile() === true
@@ -106,30 +157,44 @@ function rustEntries(host, dir) {
     for (const r of m.deps.values().flatMap((d) => d.kinds.values())) r.dir = r.path === null ? null : normalizeRel(r.inherited ? '.' : at, r.path)
     return m
   })
+  // Each with the features it requires: a [lib]'s has no effect.
   const targetsOf = (at) => {
     const { doc, package: { edition } } = manifestAt(at)
     const pkg = doc.package
     const own = (rel) => posix.join(at, rel)
     const found = []
+    const add = (rels, requires = []) => found.push(...rels.map((rel) => ({ rel: own(rel), requires })))
     // A [lib] is built whatever autolib says.
-    if (typeof doc.lib?.path === 'string') found.push(own(doc.lib.path))
-    else if (isTomlTable(doc.lib) || pkg.autolib !== false) found.push(own('src/lib.rs'))
+    if (typeof doc.lib?.path === 'string') add([doc.lib.path])
+    else if (isTomlTable(doc.lib) || pkg.autolib !== false) add(['src/lib.rs'])
     const bins = Array.isArray(doc.bin) ? doc.bin.filter(isTomlTable) : []
     for (const bin of bins) {
-      if (typeof bin.path === 'string') found.push(own(bin.path))
-      else if (typeof bin.name === 'string') found.push(...[bin.name === pkg.name ? 'src/main.rs' : null, `src/bin/${bin.name}.rs`, `src/bin/${bin.name}/main.rs`].filter(Boolean).map(own))
+      const requires = Array.isArray(bin['required-features']) ? bin['required-features'] : []
+      if (typeof bin.path === 'string') add([bin.path], requires)
+      else if (typeof bin.name === 'string') add([bin.name === pkg.name ? 'src/main.rs' : null, `src/bin/${bin.name}.rs`, `src/bin/${bin.name}/main.rs`].filter(Boolean), requires)
     }
-    // A [[bin]] takes the place of the one found by its name; in edition 2015, declaring any stops the search unless autobins.
+    // A [[bin]] takes the place of the one found by its name or at its path; in edition 2015, declaring any stops the
+    // search unless autobins.
     const declared = new Set(bins.map((bin) => bin.name))
+    const declaredAt = new Set(bins.filter((bin) => typeof bin.path === 'string').map((bin) => own(bin.path)))
     if (pkg.autobins ?? (!Array.isArray(doc.bin) || edition !== '2015')) {
       const binDir = own('src/bin')
       const inBin = (isDirectory(binDir) ? host.readdir(join(real, binDir)) : []).map((entry) => (entry.isDirectory() ? [entry.name, `src/bin/${entry.name}/main.rs`] : [entry.name.replace(/\.rs$/u, ''), `src/bin/${entry.name}`]))
-      for (const [name, rel] of [[pkg.name, 'src/main.rs'], ...inBin]) if (!declared.has(name)) found.push(own(rel))
+      add([[pkg.name, 'src/main.rs'], ...inBin].filter(([name, rel]) => !declared.has(name) && !declaredAt.has(own(rel))).map(([, rel]) => rel))
     }
-    return found.filter((rel) => rel.endsWith('.rs') && isRustFile(rel))
+    return found.filter(({ rel }) => rel.endsWith('.rs') && isRustFile(rel))
   }
   const packages = (workspaceMembers(root, manifestAt, subdirs) ?? []).filter((at) => isTomlTable(manifestAt(at)?.doc.package))
-  return [...new Set(packages.flatMap(targetsOf))].toSorted()
+  const targets = packages.map((at) => [at, targetsOf(at)])
+  const gated = targets.some(([, found]) => found.some(({ requires }) => requires.length > 0))
+  const on = gated ? requiredFeaturesOn(host, real, packages, options) : () => true
+  // A package whose binaries would all go keeps them: the build resolves features for its entries' packages alone, and
+  // cargo for every member's.
+  const built = targets.flatMap(([at, found]) => {
+    const kept = found.filter(({ requires }) => on(at, requires))
+    return (kept.length > 0 ? kept : found).map(({ rel }) => rel)
+  })
+  return [...new Set(built)].toSorted()
 }
 
 // Its `*` takes no leading `.`, as a shell's.

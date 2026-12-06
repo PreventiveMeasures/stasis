@@ -341,8 +341,15 @@ other directory entry is a Solidity one. Else:
 - a Cargo bundle takes what `cargo build --workspace` builds of its package and
   each workspace member, the path dependencies of members among them: the
   library (`src/lib.rs`, or `[lib]`'s `path`) and the binaries (`src/main.rs`,
-  `src/bin/`, and each `[[bin]]`, in place of the one of its name found there),
-  not tests, examples, benches or build scripts.
+  `src/bin/`, and each `[[bin]]`, in place of the one of its name or path found
+  there), not tests, examples, benches or build scripts. Nor a binary whose
+  `required-features` are off, by the features cargo resolves for every member
+  with `--cargo-features`, `--cargo-no-default-features` and
+  `--cargo-all-features`, those members turn on for each other included. One
+  whose features may be on is taken: on for some platform only, a dependency's
+  (`dep/feature`), or any of a package a `[patch]` names, which a crates.io
+  package may turn on. So are a package's binaries where they are all it would
+  build: the build resolves the features of its entries' packages alone.
 
 Entries named in `stasis.config.json`'s `entries`, given or taken by default,
 are built with their options there, as in
@@ -621,6 +628,8 @@ To generate none for a repo, whoever bundles it:
   Soldeer zips always go in `setCacheDir`'s cache; Electron's zips go where npm
   tarballs do.
 - `suggestedEntries({ github, ... } | { vfs, ... })` returns the entries the
-  command would take without any; for a `path` to a file, that file.
+  command would take without any, with the `cargoFeatures`,
+  `cargoNoDefaultFeatures` and `cargoAllFeatures` given; for a `path` to a
+  file, that file.
 - `setCacheDir(dir)` sets where tarballs, zips and trees are cached; the CLI
   points it at the user cache directory.
