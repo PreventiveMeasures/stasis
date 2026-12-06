@@ -12,7 +12,7 @@ import { getParser, literalSpec, syntaxErrors, walkAst } from './scan.js'
 // Next's CONFIG_FILES.
 const CONFIG_FILES = new Set(['next.config.js', 'next.config.mjs', 'next.config.ts', 'next.config.mts'])
 const DEFAULT_PAGE_EXTENSIONS = ['tsx', 'ts', 'jsx', 'js']
-// A page an MDX loader compiles: an MDX one, scanned for its imports, or a Markdown one, carried as a resource.
+// Pages an MDX loader compiles: MDX is scanned, Markdown carried as a resource.
 const DOCUMENT_EXTENSIONS = new Set(['.mdx', '.md'])
 
 export const isNextConfig = (entry) => typeof entry === 'string' && CONFIG_FILES.has(basename(entry))
@@ -26,14 +26,13 @@ const ROOT_FILES = ['robots', 'manifest', 'global-error', 'global-not-found']
 // Beside the app and pages directories: the proxy (middleware before Next 16) and the server's instrumentation.
 const BESIDE_FILES = ['proxy', 'middleware', 'instrumentation']
 
-// The plugins compiling an app's MDX, by the name its config imports, whose loaders import the components an MDX
-// document is given from the app's `mdx-components`, in its directory or `src/`, as each aliases it.
 export const NEXTRA = 'nextra'
+// MDX plugins, whose loaders import the app's `mdx-components` from its directory or `src/`.
 const MDX_PLUGINS = new Set([NEXTRA, '@next/mdx'])
 const MDX_COMPONENTS = /^mdx-components\.(?:js|mjs|jsx|ts|tsx)$/u
-// Nextra 4 (server/index.js): it adds `md` and `mdx` to pageExtensions, and its page map imports each Markdown and MDX
-// file and `_meta` file of its content directory, and each `_meta` file of the app directory but one in a folder named
-// `_…` or `[…]` (page-map/find-meta-and-page-file-paths.js), as fast-glob takes them: no dotfile.
+// Nextra 4 adds `md` and `mdx` to pageExtensions; its page map imports the content directory's Markdown, MDX and `_meta`
+// files, and the app directory's `_meta` files outside `_…` and `[…]` folders, dotfiles skipped
+// (page-map/find-meta-and-page-file-paths.js).
 const NEXTRA_EXTENSIONS = ['md', 'mdx']
 const NEXTRA_CONTENT = ['content', 'src/content']
 const NEXTRA_META = /^_meta\.(?:js|jsx|ts|tsx)$/u
@@ -41,7 +40,6 @@ const NEXTRA_GLOBAL_META = /^_meta\.global\.(?:js|jsx|ts|tsx)$/u
 const NEXTRA_UNLISTED = /(?:^|\/)[_[][^/]*\/[^/]+$/u
 const isDotted = (name) => name.startsWith('.')
 
-// What the config imports or requires by a literal of MDX_PLUGINS.
 export function mdxPluginsOf(program) {
   const named = new Set()
   walkAst(program, (node) => {
@@ -169,7 +167,7 @@ export function nextAppFiles(name, configFile, { host = diskHost, define, shown 
     for (const file of found) add(at, file)
     if (found.length > 0) break
   }
-  // A page by an extension of pageExtensions that is no JS/TS, MDX or Markdown file is one the scan can't follow.
+  // A page by an extension of pageExtensions the scan can't follow (`.vue`).
   const other = files.find((file) => !JS_EXTENSIONS.has(extname(file)) && !DOCUMENT_EXTENSIONS.has(extname(file)))
   if (other !== undefined) throw new Error(`${name}: ${shown(join(dir, other))} is one of the app's entries by ${shown(configFile)}'s pageExtensions, and no JS/TS, MDX or Markdown file the scan can follow: name the app's entries instead`)
   if (plugins.size > 0) for (const at of [dir, join(dir, 'src')]) for (const file of filesIn(host, at, MDX_COMPONENTS)) add(at, file)

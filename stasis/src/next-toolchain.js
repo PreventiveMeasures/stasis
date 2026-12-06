@@ -260,8 +260,7 @@ export function nextToolchain(name, apps, { host = diskHost, root, define, shown
       const pkgDir = installedDir(host, next, dependency)
       if (pkgDir !== null) packages.add(pkgDir)
     }
-    // Nextra, which the config applies, whole: its loader, and the page map it writes into a file of its own, are read
-    // by paths no import spells. One not installed is the scan's miss, of the config's import.
+    // Nextra whole: its loader and page map file are read by paths no import spells. One not installed is the scan's miss.
     if (mdxPluginsOf(parseModule(configFile, host)).has(NEXTRA)) {
       const nextra = installedDir(host, dir, NEXTRA)
       if (nextra !== null) packages.add(nextra)

@@ -234,7 +234,7 @@ export function directoryEntryError(entries, cwd = process.cwd(), host = diskHos
     : `a directory entry is only supported for Solidity bundles: ${dirs[0]}`
 }
 
-// A Next app's Markdown page (next-entries.js), which its MDX loader compiles as Markdown: carried as a resource.
+// A Next app's Markdown page imports nothing: carried as a resource.
 const isMarkdownPage = (entry) => extname(entry) === '.md'
 
 const KINDS = {

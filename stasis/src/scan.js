@@ -22,7 +22,7 @@ import { parseMdx } from './mdx.js'
 const RESOLVABLE_EXTS = new Set([...JS_EXTENSIONS, '.json'])
 export const isResolvableExt = (ext) => RESOLVABLE_EXTS.has(ext)
 const MDX = 'mdx'
-// Code the scan reads, whatever `resources` says: a bundler's graph reaches a stylesheet and an MDX document too.
+// Code whatever `resources` says: a bundler's graph reaches stylesheets and MDX too.
 const isScanned = (path) => RESOLVABLE_EXTS.has(extname(path)) || stylesheetFormat(path) !== undefined || mdxFormat(path) !== undefined
 // Not .ts: TypeScript's `<T>` generics collide with JSX, so tsc and oxc reserve JSX for .tsx.
 const JSX_EXTS = new Set(['.js', '.cjs', '.mjs'])
@@ -187,7 +187,7 @@ function collectSpecifiers(program, defines = new Map(), typesOnly = () => false
   return specs
 }
 
-// An MDX document or a Markdown page (a Next app's) tells nothing either way.
+// MDX and Markdown entries say nothing of TypeScript.
 export function impliesTypescript(given, contexts = [{}]) {
   const host = contexts[0]?.host ?? diskHost
   const entries = given.filter((entry) => mdxFormat(entry) === undefined && extname(entry) !== '.md')

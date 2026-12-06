@@ -306,22 +306,14 @@ stasis bundle --typescript --resources=svg,woff2 apps/web/next.config.ts
   read from the config, not run: a list of strings, as a property or by
   assignment, is taken; any other value (a variable, a spread, a call) is
   refused, as is an entry that isn't a JS/TS, MDX or Markdown file
-  (`page.vue`). Name the entries yourself then. An MDX page (`page.mdx`) is
-  followed as [MDX](#mdx) is; a Markdown page (`page.md`), which an MDX
-  loader compiles as Markdown, importing nothing, is carried as a resource:
-  name `md` in [`--resources`](#resources-and-manifests).
-- Where the config imports an MDX plugin, `nextra` or `@next/mdx`, the
-  `mdx-components` file (`.js`, `.mjs`, `.jsx`, `.ts`, `.tsx`) its loader
-  imports into each MDX document, in the config's directory or its `src/`
-  (each that has one: nextra and `@next/mdx` look in either order).
-- Where it imports `nextra` (nextra 4), what nextra adds to the build: `md`
-  and `mdx` among `pageExtensions`, and what its page map imports, which its
-  catch-all page (`app/[[...mdxPath]]/page.tsx`) loads through an alias of
-  its own: each Markdown, MDX and `_meta` (`.js`, `.jsx`, `.ts`, `.tsx`) file
-  of its content directory, `content` or `src/content` (both are refused), and
-  each `_meta` file of `app` but one in a folder named `_…` or `[…]`, and
-  `_meta.global` directly in it. A dotfile, or one in a dot-folder, is none,
-  as fast-glob lists them. A Markdown image nextra imports
+  (`page.vue`). Name the entries yourself then. An MDX page is followed as
+  [MDX](#mdx) is; a Markdown page imports nothing, so is a resource: name `md`
+  in [`--resources`](#resources-and-manifests).
+- Where the config imports `nextra` or `@next/mdx`, the `mdx-components` file
+  in its directory or `src/`. For `nextra` (4), also `md` and `mdx` among
+  `pageExtensions`, and what its page map imports: the Markdown, MDX and
+  `_meta` files of `content` or `src/content`, and the `_meta` files of `app`
+  outside `_…` and `[…]` folders. An image nextra imports from Markdown
   (`![](./shot.png)`) isn't followed: name it in
   [`extra`](file-formats.md#stasisconfigjson).
 - The config is read by the build's [defines](#defines---define), as the scan
@@ -454,9 +446,8 @@ nothing installed:
   carried, so type checking can't run from the bundle: set
   `typescript.ignoreBuildErrors` in the config, and check types where the app is
   installed (CI).
-- **Nextra**, where the config imports it, whole, as Next is: its loader
-  (`loader.cjs`) and the file its page map is written into are read by paths
-  no import spells.
+- **Nextra**, where the config imports it, whole: its loader and page map are
+  read by paths no import spells.
 - Each bundled package's `package.json`, as with
   [`--package-json`](#resources-and-manifests).
 
@@ -1122,51 +1113,28 @@ A lockfile or bundle an older stasis wrote may record a stylesheet as a
 
 ## MDX
 
-A `.mdx` file is code, of format `mdx`, needing no `--resources` entry; its
-ES module imports are followed as an ES module's, under `import`. It may also
-be an entry of a JS bundle (`stasis bundle content/index.mdx`), and a
-[Next.js app](#nextjs-apps-nextconfig) takes its MDX pages and nextra's
-content as entries.
+A `.mdx` file is code, of format `mdx`, needing no `--resources` entry: its
+ESM imports are followed as an ES module's. It may be an entry
+(`stasis bundle content/index.mdx`), and a
+[Next.js app](#nextjs-apps-nextconfig) takes its MDX pages and nextra's content
+as entries.
 
-```mdx
----
-title: import x from './frontmatter.js'   (frontmatter: none)
----
-
-import { Chart } from '../components/chart'
-export { meta } from './meta.js'
-
-{/* import x from './commented.js': none */}
-```
-
-- Its ESM is read as MDX 2 and 3 read it (`micromark-extension-mdxjs-esm`),
-  off the document's lines: a block at the start of a line, not indented nor
-  in a container (a block quote, a list item), opening with `import ` or
-  `export `, that continues no paragraph, a container's lazily included; it
-  runs to a blank line, or on past one while its code would parse with more
-  (an open brace). Nothing in YAML frontmatter, a code fence or a `{…}`
-  expression is one, nor a JSX tag's lines. JSX is parsed, TypeScript isn't,
-  as the compiler's acorn parses it.
-- It is read as `@mdx-js/mdx` with `remark-frontmatter` and `remark-gfm`
-  reads it, as nextra compiles it: without `remark-frontmatter`, the compiler
-  takes `---` at the top for a thematic break; without `remark-gfm`, a
-  table's rows are a paragraph's, so an `import` line directly under one
-  (no blank line between) is prose to it, ESM to stasis.
-- ESM that doesn't parse, or a statement in it that is no import or export
-  (prose opening a paragraph with "import the …"), fails as a file that
-  doesn't parse, as it fails the compiler. The compiler refuses more, which
-  the build then reports: a name two blocks import, or code the
-  ECMAScript 2024 it parses lacks.
-- Only its own imports: those the compiler adds (`react/jsx-runtime`, the
-  `mdx-components` provider, which a Next app's config
-  [names](#nextjs-apps-nextconfig)) are not, nor is an `import()` in a `{…}`
-  expression, nor an image a remark plugin turns into one (nextra's).
-- A Markdown file (`.md`) isn't code: a resource where `--resources` names it.
-- An MDX document that isn't UTF-8 fails as one that doesn't parse. Node
-  can't import one: `stasis run --bundle=load` refuses it, and `stasis build`
-  refuses a bundle whose entry reaches one. The bundler plugins
-  ([`@exodus/stasis-plugins`](../stasis-plugins)) leave it to the build's own
-  MDX loader, as before: a resource where `resources` names `mdx`.
+- Its ESM is found as `@mdx-js/mdx` with `remark-frontmatter` and `remark-gfm`
+  (nextra's setup) finds it: a block opening with `import ` or `export ` at a
+  line's start, outside containers, frontmatter, code fences, `{…}`
+  expressions and JSX tags, that continues no paragraph. It runs to a blank
+  line, or past one while its code is unfinished. Without `remark-gfm`, an
+  `import` line directly under a table is prose to the compiler.
+- ESM that doesn't parse, or holds a statement other than an import or export
+  (a paragraph opening "import the package…"), fails as a file that doesn't
+  parse, as it fails the compiler.
+- The imports the compiler adds (`react/jsx-runtime`, `mdx-components`) aren't
+  followed, nor an `import()` in an expression, nor an image a remark plugin
+  imports.
+- Node can't import one: `stasis run --bundle=load` and `stasis build` refuse
+  it. The bundler plugins ([`@exodus/stasis-plugins`](../stasis-plugins))
+  leave it to the build's MDX loader, as before: a resource where `resources`
+  names `mdx`.
 
 A lockfile or bundle an older stasis wrote may record an MDX document as a
 `resource`; a `frozen` run or build is held to that format, so write it anew.

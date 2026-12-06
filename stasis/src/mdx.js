@@ -1,36 +1,27 @@
-// An MDX document's ES module code as MDX 2 and 3 take it (micromark-extension-mdxjs-esm), read off its lines, the rest
-// blanked so a parse's offsets are the document's: a block at the start of a line, out of any container (a block quote,
-// a list item), opening with `import ` or `export `, that continues no paragraph; it runs to a blank line, or on past one
-// while the code so far would parse with more (an open brace, string or comment). Nothing in YAML frontmatter, a code
-// fence or a `{…}` expression is one. A GFM table's rows are no paragraph, as remark-gfm (nextra's) reads them. Only the
-// ESM imports: what the compiler adds (`react/jsx-runtime`, the MDX provider) is not, nor an image a remark plugin makes
-// one of.
+// An MDX document's ESM, found as @mdx-js/mdx finds it with remark-frontmatter and remark-gfm (nextra's setup). The rest
+// of the document is blanked, so offsets stay the document's.
 
-const BLANK = /^[ \t]*$/u
 const ESM = /^(?:import|export) /u
 const FRONTMATTER = /^---[ \t]*$/u
-// MDX turns indented code off, so a construct may be indented any amount.
-const FENCE = /^[ \t]*(`{3,}|~{3,})(.*)$/u
-const HEADING = /^[ \t]*#{1,6}(?:[ \t]|$)/u
-const THEMATIC_BREAK = /^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/u
-const SETEXT_UNDERLINE = /^[ \t]*(?:=+|-+)[ \t]*$/u
-const QUOTE = /^[ \t]*>/u
-const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])(?:([ \t]+)|$)/u
-// What an item opens with to interrupt a paragraph: a bullet, or the number 1.
+const BLANK = /^ *$/u
+// MDX turns indented code off, so any of these may be indented.
+const FENCE = /^ *(`{3,}|~{3,})(.*)$/u
+const HEADING = /^ *#{1,6}(?: |$)/u
+const BREAK = /^ *([-*_])(?: *\1){2,} *$/u
+const SETEXT = /^ *(?:=+|-+) *$/u
+const QUOTE = /^ *> ?/u
+const ITEM = /^ *([-*+]|\d{1,9}[.)])(?: +|$)/u
 const INTERRUPTING_ITEM = /^(?:[-*+]|1[.)])$/u
-const DELIMITER_ROW = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/u
+const DELIMITER_ROW = /^ *\|? *:?-+:? *(?:\| *:?-+:? *)*\|? *$/u
 const PIPE = /(?<!\\)\|/u
-// A JSX tag (`<Name`, `</`, `<>`) or a `{…}` expression, at a line's first character past its indent.
-const FLOW_START = /^[ \t]*(?:\{|<[\p{ID_Start}$_/>])/u
-const TAG_START = /^<[\p{ID_Start}$_/>]/u
+const FLOW = /^ *(?:\{|<[\p{ID_Start}$_/>])/u
+const TAG = /^<[\p{ID_Start}$_/>]/u
 const SPREAD = /^\s*\.\.\./u
 const ESM_TYPES = new Set(['ImportDeclaration', 'ExportNamedDeclaration', 'ExportDefaultDeclaration', 'ExportAllDeclaration'])
 const PARAGRAPH = 'paragraph'
 const TABLE = 'table'
-// Of an expression or a tag that runs on past the text read.
 const MORE = -1
 
-// Each line's bounds, its ending aside, past a byte order mark, as micromark reads them.
 function linesOf(source) {
   const lines = []
   let start = source.charCodeAt(0) === 0xFE_FF ? 1 : 0
@@ -42,233 +33,158 @@ function linesOf(source) {
   return lines
 }
 
-// As acorn's error is raised at its end: the code so far would parse with more.
-const wantsMore = (error, length) => error.labels?.some((label) => label.end >= length) ?? false
+// Tab stops every 4 columns, so a container can take part of a tab, as CommonMark allows.
+function expandTabs(line) {
+  if (!line.includes('\t')) return line
+  let out = ''
+  for (const char of line) out += char === '\t' ? ' '.repeat(4 - (out.length % 4)) : char
+  return out
+}
 
-// Each UTF-16 unit a space, so offsets past an astral character hold.
+// Per UTF-16 unit, so offsets past an astral character hold.
 const blanked = (text) => text.replaceAll(/[^\r\n]/gu, (char) => ' '.repeat(char.length))
-
-// A place in a line, past its containers' markers: `at`, its index; `column`, the column there, a tab running to the next
-// multiple of 4; and `pad`, the columns of a tab before it that a container took but part of (CommonMark's virtual
-// spaces), the line's rest from it.
-const START = { at: 0, column: 0, pad: 0 }
-const restOf = (line, place) => ' '.repeat(place.pad) + line.slice(place.at)
-const columnAt = (place) => place.column - place.pad
-const advance = (line, column, at) => (line[at] === '\t' ? column + 4 - (column % 4) : column + 1)
-function indentAt(line, place) {
-  let column = place.column
-  for (let at = place.at; line[at] === ' ' || line[at] === '\t'; at++) column = advance(line, column, at)
-  return place.pad + column - place.column
-}
-// `place` past `width` columns of its indent, the rest of a tab taken in part its pad.
-function pastColumns(line, place, width) {
-  if (width <= place.pad) return { ...place, pad: place.pad - width }
-  let left = width - place.pad
-  let { at, column } = place
-  while (left > 0 && (line[at] === ' ' || line[at] === '\t')) {
-    const next = advance(line, column, at++)
-    if (next - column > left) return { at, column: next, pad: next - column - left }
-    left -= next - column
-    column = next
-  }
-  return { at, column, pad: 0 }
-}
-// `place` past `count` characters of its rest, its pad's first.
-function pastChars(line, place, count) {
-  if (count <= place.pad) return { ...place, pad: place.pad - count }
-  let { at, column } = place
-  for (let left = count - place.pad; left > 0; left--) column = advance(line, column, at++)
-  return { at, column, pad: 0 }
-}
-// `place` past a block quote's marker and the space after it, or a column of a tab, else null.
-function pastQuote(line, place) {
-  const marker = QUOTE.exec(restOf(line, place))
-  if (marker === null) return null
-  const after = pastChars(line, place, marker[0].length)
-  return line[after.at] === ' ' ? pastChars(line, after, 1) : line[after.at] === '\t' ? pastColumns(line, after, 1) : after
-}
-
+const indentOf = (line) => /^ */u.exec(line)[0].length
+const cellsOf = (row) => row.trim().replace(/^\|/u, '').replace(/(?<!\\)\|$/u, '').split(PIPE).length
 const isFence = (rest) => {
   const opening = FENCE.exec(rest)
-  // A backtick fence's info string holds no backtick.
   return opening !== null && !(opening[1][0] === '`' && opening[2].includes('`'))
 }
-const cellsOf = (row) => {
-  const cells = row.trim().split(PIPE)
-  if (cells[0] === '') cells.shift()
-  if (cells.at(-1) === '') cells.pop()
-  return cells.length
-}
 
-// `parse(source)`: oxc's `{ parsed, errors }` of a module, JSX on. The result is a parse of the document's ESM, with an
-// error for each statement that is no import or export, which the compiler refuses.
+// `parse(source)` gives oxc's `{ parsed, errors }` for a JSX module.
 export function parseMdx(source, parse) {
-  const lines = linesOf(source)
-  const text = (k) => source.slice(lines[k].start, lines[k].end)
-  const blank = (k) => BLANK.test(text(k))
-  // The line ending at `offset`, a line ending's or the source's end.
-  const lineAt = (offset) => {
-    let low = 0
-    let high = lines.length - 1
-    while (low < high) {
-      const mid = (low + high) >> 1
-      if (lines[mid].end < offset) low = mid + 1
-      else high = mid
-    }
-    return low
-  }
-  const kept = []
+  const bounds = linesOf(source)
+  const raw = bounds.map(({ start, end }) => source.slice(start, end))
+  const lines = raw.map(expandTabs)
+  const whole = lines.join('\n')
+  const starts = [0]
+  for (const line of lines) starts.push(starts.at(-1) + line.length + 1)
 
-  // An empty expression, or one of comments alone, is one too.
   const isExpression = (content) => {
     const bare = parse(content)
     if (bare.errors.length === 0 && bare.parsed.program.body.length === 0) return true
-    const wrapped = `(${content}\n)`
-    const { parsed, errors } = parse(wrapped)
-    const [statement, ...rest] = parsed.program.body
-    return errors.length === 0 && rest.length === 0 && statement?.type === 'ExpressionStatement' &&
-      statement.expression.type === 'ParenthesizedExpression' && statement.expression.start === 0 && statement.expression.end === wrapped.length
+    const { parsed, errors } = parse(`(${content}\n)`)
+    return errors.length === 0 && parsed.program.body.length === 1 && parsed.program.body[0].expression?.type === 'ParenthesizedExpression'
   }
-  // Past the `{…}` expression at `open` of `src`: its first `}` that makes it parse, as MDX's acorn-backed factory ends
-  // one, a tag's spread (`{...props}`) too; MORE if none does.
+  // MDX ends an expression at the first `}` where it parses.
   const expressionEnd = (src, open, inTag) => {
-    for (let close = src.indexOf('}', open + 1); close !== -1; close = src.indexOf('}', close + 1)) {
+    for (let close = src.indexOf('}', open); close !== -1; close = src.indexOf('}', close + 1)) {
       const content = src.slice(open + 1, close)
-      if (isExpression(inTag && SPREAD.test(content) ? content.replace(SPREAD, '') : content)) return close + 1
+      if (isExpression(inTag ? content.replace(SPREAD, '') : content)) return close + 1
     }
     return MORE
   }
-  // Past the JSX tag at `open` of `src`: its `>`, out of an attribute's string or expression, on whichever line; null
-  // where a `<` comes first (no tag: an element is an attribute's value only in braces), MORE where `src` ends first.
+  // A `<` before the `>` makes it no tag: an element can only be an attribute's value inside braces.
   const tagEnd = (src, open) => {
-    for (let at = open + 1; at < src.length;) {
-      const char = src[at]
-      if (char === '>') return at + 1
-      if (char === '<') return null
-      if (char === '"' || char === "'") {
-        const close = src.indexOf(char, at + 1)
-        if (close === -1) return MORE
-        at = close + 1
-      } else if (char === '{') {
-        at = expressionEnd(src, at, true)
-        if (at === MORE) return MORE
-      } else {
-        at++
+    for (let at = open + 1; at < src.length; at++) {
+      if (src[at] === '>') return at + 1
+      if (src[at] === '<') return null
+      if (src[at] === '"' || src[at] === "'") {
+        at = src.indexOf(src[at], at + 1)
+        if (at === -1) return MORE
+      } else if (src[at] === '{') {
+        const end = expressionEnd(src, at, true)
+        if (end === MORE) return MORE
+        at = end - 1
       }
     }
     return MORE
   }
-  // The line past the tags and expressions from `at` on that their last line ends with, else null: a line of them alone
-  // is flow (MDX's JSX and expression blocks), any other a paragraph's; past an expression, only a tag. `src` is the
-  // document from offset `base` on, as its containers hold it; MORE where it ends in an expression or a tag.
-  const pastFlow = (src, base, at) => {
+  // Tags and expressions alone on their lines are flow, not text; after an expression, only a tag may follow. Returns
+  // the offset where the flow's last line ends, null for text, or MORE if `src` ends inside it.
+  const flowEnd = (src) => {
+    let at = 0
     let expression = false
     for (;;) {
-      while (src[at] === ' ' || src[at] === '\t') at++
-      if (at === src.length || src[at] === '\n' || src[at] === '\r') return lineAt(base + at) + 1
-      const opensTag = TAG_START.test(src.slice(at, at + 2))
-      if (!opensTag && (src[at] !== '{' || expression)) return null
-      at = opensTag ? tagEnd(src, at) : expressionEnd(src, at, false)
+      while (src[at] === ' ') at++
+      if (at === src.length || src[at] === '\n') return at
+      const tag = TAG.test(src.slice(at, at + 2))
+      if (!tag && (src[at] !== '{' || expression)) return null
+      at = tag ? tagEnd(src, at) : expressionEnd(src, at, false)
       if (at === null || at === MORE) return at
-      expression = !opensTag
+      expression = !tag
     }
   }
-  // The line past the ESM block opening at line `k`: the next blank one, or EOF.
+  // ESM runs to a blank line, or past it while acorn would read on (its error at the end).
   const pastEsm = (k) => {
     let end = k + 1
     for (;;) {
-      while (end < lines.length && !blank(end)) end++
+      while (end < lines.length && !BLANK.test(lines[end])) end++
       if (end === lines.length) return end
-      const block = source.slice(lines[k].start, lines[end - 1].end)
-      const { errors } = parse(block)
-      if (errors.length === 0 || !wantsMore(errors[0], block.length)) return end
+      const block = source.slice(bounds[k].start, bounds[end - 1].end)
+      if (!parse(block).errors[0]?.labels?.some((label) => label.end >= block.length)) return end
       end++
     }
   }
-  // Whether line `index`, lazy (its `rest` from `place`, past the containers it continues), opens a container, any list
-  // item, or a block that interrupts a paragraph: not ESM, a setext underline or a table's delimiter row (no lazy line
-  // is one).
-  const interrupts = (index, place, rest) => {
-    if (QUOTE.test(rest) || ITEM.test(rest) || HEADING.test(rest) || THEMATIC_BREAK.test(rest) || isFence(rest)) return true
-    return FLOW_START.test(rest) && pastFlow(source, 0, lines[index].start + place.at) > 0
-  }
 
   let k = 0
-  // Past one closed, frontmatter; of one left open, remark-frontmatter's attempt leaves no container recognized after.
+  // An unclosed `---` makes remark-frontmatter's attempt leave no container recognized.
   let containersOff = false
-  if (FRONTMATTER.test(text(0))) {
-    const close = lines.findIndex((_, at) => at > 0 && FRONTMATTER.test(text(at)))
+  if (FRONTMATTER.test(lines[0])) {
+    const close = lines.findIndex((line, at) => at > 0 && FRONTMATTER.test(line))
     if (close === -1) containersOff = true
     else k = close + 1
   }
-  // The containers open, a block quote or a list item (`width`, its content's column); the fence open in `depth` of
-  // them; and the leaf block the last line is of, a paragraph, which a line may continue lazily, or a table, or none,
-  // with the paragraph's last line, a table's head row should the line after be its delimiter row.
   let containers = []
   let fence = null
   let leaf = null
+  // The paragraph's last line: a table's head row if the next line is its delimiter row.
   let head = null
-  // How many of the containers `line` continues, a quote by its marker, an item by its indent or a blank line (but an
-  // item opened empty, past a blank line, ends: it may open with one); and the place past them.
-  const continued = (line) => {
-    let place = START
+
+  const continued = (at) => {
+    let rest = lines[at]
     let matched = 0
     for (const container of containers) {
       if (container.quote) {
-        const past = pastQuote(line, place)
-        if (past === null) break
-        place = past
-      } else if (!BLANK.test(restOf(line, place))) {
-        if (container.pastBlank || indentAt(line, place) < container.width) break
-        place = pastColumns(line, place, container.width)
+        const marker = QUOTE.exec(rest)
+        if (marker === null) break
+        rest = rest.slice(marker[0].length)
+      } else if (!BLANK.test(rest)) {
+        // An item that opened empty ends after a blank line.
+        if (container.pastBlank || indentOf(rest) < container.width) break
+        rest = rest.slice(container.width)
       }
       matched++
     }
-    return { matched, place }
+    return { matched, rest }
   }
-  // The line past the tags and expressions line `k` opens with (from `place`, in the containers), else null. In
-  // containers, read as they hold them: on over as many of the lines after it that continue them as it takes, their
-  // markers blanked.
-  const pastFlowAt = (k, place) => {
-    const at = lines[k].start + place.at
-    if (containers.length === 0) {
-      const past = pastFlow(source, 0, at)
-      return past === MORE ? null : past
-    }
-    let held = text(k).slice(place.at)
-    let next = k + 1
+  // Out of containers, flow runs on in the document; in them, on the lines that continue them, held by doubling so a
+  // long container stays linear.
+  const pastFlow = (at, rest) => {
+    const outside = containers.length === 0
+    let held = outside ? whole.slice(starts[at]) : rest
+    let next = outside ? lines.length : at + 1
     for (let take = 1; ; take *= 2) {
-      const past = pastFlow(held, at, 0)
-      if (past !== MORE) return past
-      const before = next
-      for (const stop = Math.min(lines.length, next + take); next < stop; next++) {
-        const line = text(next)
-        const inner = continued(line)
+      const end = flowEnd(held)
+      if (end !== MORE) return end === null ? null : at + held.slice(0, end).split('\n').length
+      const from = next
+      for (; next < Math.min(lines.length, from + take); next++) {
+        const inner = continued(next)
         if (inner.matched < containers.length) break
-        held += source.slice(lines[next - 1].end, lines[next].start) + ' '.repeat(inner.place.at) + line.slice(inner.place.at)
+        held += `\n${inner.rest}`
       }
-      if (next === before) return null
+      if (next === from) return null
     }
   }
+  // On a lazy line, any list item opens a container.
+  const opens = (at, rest) => QUOTE.test(rest) || ITEM.test(rest) || HEADING.test(rest) || BREAK.test(rest) || isFence(rest) ||
+    (FLOW.test(rest) && pastFlow(at, rest) !== null)
+
+  const kept = []
   while (k < lines.length) {
-    const line = text(k)
-    let { matched, place } = continued(line)
-    let rest = restOf(line, place)
+    let { matched, rest } = continued(k)
     for (const container of containers.slice(0, matched)) {
-      container.pastBlank = BLANK.test(line) && container.opensEmpty
-      if (!BLANK.test(line)) container.opensEmpty = false
+      container.pastBlank = BLANK.test(rest) && container.opensEmpty
+      if (!BLANK.test(rest)) container.opensEmpty = false
     }
     if (fence !== null && fence.depth <= matched) {
       const closing = FENCE.exec(rest)
-      if (closing !== null && closing[1][0] === fence.marker[0] && closing[1].length >= fence.marker.length && BLANK.test(closing[2])) fence = null
+      if (closing?.[1][0] === fence.marker[0] && closing[1].length >= fence.marker.length && BLANK.test(closing[2])) fence = null
       k++
       continue
     }
-    // A fence ends with its container.
     fence = null
     if (matched < containers.length) {
-      // A lazy line, of the paragraph, a table's head row should the next line be its delimiter row.
-      if (leaf === PARAGRAPH && !BLANK.test(rest) && !interrupts(k, place, rest)) {
+      if (leaf === PARAGRAPH && !BLANK.test(rest) && !opens(k, rest)) {
         head = rest
         k++
         continue
@@ -276,74 +192,53 @@ export function parseMdx(source, parse) {
       containers = containers.slice(0, matched)
       leaf = null
     }
-    if (leaf === PARAGRAPH && head !== null && DELIMITER_ROW.test(rest) && (PIPE.test(head) || PIPE.test(rest)) && cellsOf(head) === cellsOf(rest)) {
+    if (leaf === PARAGRAPH && DELIMITER_ROW.test(rest) && (PIPE.test(head) || PIPE.test(rest)) && cellsOf(head) === cellsOf(rest)) {
       leaf = TABLE
       k++
       continue
     }
-    // A paragraph's setext underline opens no item.
-    while (!containersOff && !(leaf === PARAGRAPH && SETEXT_UNDERLINE.test(rest)) && !THEMATIC_BREAK.test(rest)) {
-      const quoted = pastQuote(line, place)
-      if (quoted !== null) {
+    while (!(leaf === PARAGRAPH && SETEXT.test(rest)) && !BREAK.test(rest)) {
+      const quote = containersOff ? null : QUOTE.exec(rest)
+      if (quote !== null) {
         containers.push({ quote: true })
-        place = quoted
-        rest = restOf(line, place)
-        leaf = null
-        continue
+        rest = rest.slice(quote[0].length)
+      } else {
+        const item = containersOff ? null : ITEM.exec(rest)
+        if (item === null) break
+        const empty = BLANK.test(rest.slice(item[0].length))
+        if (leaf === PARAGRAPH && (empty || !INTERRUPTING_ITEM.test(item[1]))) break
+        // With indented code off, content starts after all the spaces past the marker.
+        containers.push({ width: empty ? item[0].trimEnd().length + 1 : item[0].length, opensEmpty: empty })
+        rest = rest.slice(item[0].length)
       }
-      const item = ITEM.exec(rest)
-      if (item === null) break
-      const after = pastChars(line, place, item[0].length)
-      const empty = BLANK.test(restOf(line, after))
-      if (leaf === PARAGRAPH && (empty || !INTERRUPTING_ITEM.test(item[2]))) break
-      // Its content's column, from the container's: MDX turns indented code off, so past all the whitespace after its
-      // marker, or the one column past it of an item opened empty.
-      const width = empty ? columnAt(pastChars(line, place, item[1].length + item[2].length)) + 1 - columnAt(place) : columnAt(after) - columnAt(place)
-      containers.push({ width, opensEmpty: empty, pastBlank: false })
-      place = after
-      rest = restOf(line, place)
       leaf = null
     }
+
+    let next = k + 1
+    const past = FLOW.test(rest) ? pastFlow(k, rest) : null
     if (BLANK.test(rest)) {
       leaf = null
-      k++
-      continue
-    }
-    if (containers.length === 0 && leaf !== PARAGRAPH && ESM.test(line)) {
-      const end = pastEsm(k)
-      kept.push([lines[k].start, lines[end - 1].end])
+    } else if (containers.length === 0 && leaf !== PARAGRAPH && ESM.test(raw[k])) {
+      next = pastEsm(k)
+      kept.push([bounds[k].start, bounds[next - 1].end])
       leaf = null
-      k = end
-      continue
-    }
-    if (isFence(rest)) {
+    } else if (isFence(rest)) {
       fence = { marker: FENCE.exec(rest)[1], depth: containers.length }
       leaf = null
-      k++
-      continue
-    }
-    const past = FLOW_START.test(rest) ? pastFlowAt(k, place) : null
-    if (past !== null) {
+    } else if (past !== null) {
+      next = past
       leaf = null
-      k = past
-      continue
-    }
-    if (HEADING.test(rest) || THEMATIC_BREAK.test(rest) || (leaf === PARAGRAPH && SETEXT_UNDERLINE.test(rest))) {
+    } else if (HEADING.test(rest) || BREAK.test(rest) || (leaf === PARAGRAPH && SETEXT.test(rest))) {
       leaf = null
     } else if (leaf !== TABLE) {
       leaf = PARAGRAPH
       head = rest
     }
-    k++
+    k = next
   }
 
-  let esm = ''
-  let at = 0
-  for (const [start, end] of kept) {
-    esm += blanked(source.slice(at, start)) + source.slice(start, end)
-    at = end
-  }
-  esm += blanked(source.slice(at))
+  let esm = blanked(source)
+  for (const [start, end] of kept) esm = esm.slice(0, start) + source.slice(start, end) + esm.slice(end)
   const { parsed, errors } = parse(esm)
   const refused = parsed.program.body.filter((node) => !ESM_TYPES.has(node.type))
     .map((node) => ({ message: `Unexpected \`${node.type}\` in code (at offset ${node.start}): only import/exports are supported`, severity: 'Error' }))
