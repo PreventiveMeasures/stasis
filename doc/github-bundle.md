@@ -237,9 +237,10 @@ stasis github-bundle owner/name/programs/vault/src/lib.rs --package-manager=carg
   where `vendor/` is: a `--directory` below it, in a member, is refused.
 - A `vendor/` the repo holds, and any `node_modules`, are ignored.
 - The `.cargo/config.toml` (or `.cargo/config`) at or above the root is read
-  for its `[patch]`, as cargo resolves with it. A `[source]` whose `directory`
-  is not `vendor/`, there or in an entry's package, is refused, as are `paths`
-  and `include`, before anything is fetched.
+  for its `[patch]`, as cargo resolves with it. One there or in an entry's
+  package that has crates.io's packages read from a directory other than
+  `vendor/` is refused, as are `paths` and `include`, before anything is
+  fetched.
 - A git dependency, or one from a registry other than crates.io, is refused, as
   is a Windows tree (cargo unpacks and names files otherwise there).
 - Nothing runs: no cargo, no rustc. A crate's features are those a replay of
@@ -338,9 +339,10 @@ other directory entry is a Solidity one. Else:
   and under its source directory (`foundry.toml`'s `src`, else `src/`), but not
   its tests, scripts, mocks, or dependency and build directories;
 - a Cargo bundle takes what `cargo build --workspace` builds of its package and
-  each workspace member: the library (`src/lib.rs`, or `[lib]`'s `path`) and the
-  binaries (`src/main.rs`, `src/bin/`, and each `[[bin]]`), not tests,
-  examples, benches or build scripts.
+  each workspace member, the path dependencies of members among them: the
+  library (`src/lib.rs`, or `[lib]`'s `path`) and the binaries (`src/main.rs`,
+  `src/bin/`, and each `[[bin]]`, in place of the one of its name found there),
+  not tests, examples, benches or build scripts.
 
 Entries named in `stasis.config.json`'s `entries`, given or taken by default,
 are built with their options there, as in

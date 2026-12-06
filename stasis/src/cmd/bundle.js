@@ -35,7 +35,7 @@ import { SOLIDITY_PACKAGE_MANIFESTS, SOLIDITY_ROOT_MANIFESTS, discoverSolidityCo
 import { decodeUtf8, solidityOwnership } from '../loaders/solidity-ownership.js'
 import { buildBashTree, collectBashFilesFromDisk } from '../loaders/bash.js'
 import { boundaryOf, collectRustBundle, withinRealDir } from '../loaders/rust.js'
-import { VENDOR_DIR, createCargoContext } from '../loaders/cargo.js'
+import { checkVendorDir, createCargoContext } from '../loaders/cargo.js'
 import { hostMemo, inRounds, untouchedMemo, warningsHeld } from '../vfs-bundle/lazy.js'
 import { packageReads } from '../package-rules.js'
 import { ancestors } from '../loaders/paths.js'
@@ -294,14 +294,13 @@ export async function buildTealBundle({ cwd = process.cwd(), entries } = {}) {
   return codeBundle({ baseDir, entries: normalized, sources, workspaceName: 'teal-bundle', format: 'teal' })
 }
 
-// `requiredVendor`, where set, is the one directory crates.io's packages may be read from.
-export async function buildRustBundle({ cwd = process.cwd(), entries, cargo = false, cargoFeatures = [], cargoNoDefaultFeatures = false, cargoAllFeatures = false, cargoTarget = null, cargoManifests = false, env = process.env, host = diskHost, requiredVendor = null } = {}) {
+export async function buildRustBundle({ cwd = process.cwd(), entries, cargo = false, cargoFeatures = [], cargoNoDefaultFeatures = false, cargoAllFeatures = false, cargoTarget = null, cargoManifests = false, env = process.env, host = diskHost, fromLockfile = false } = {}) {
   assertEntries('buildRustBundle', entries, 'rust')
   const baseDir = resolve(cwd)
   const normalized = normalizeEntries(entries, cwd)
   // One Cargo context for the walk, the edges and the bucketing, so their crate and feature decisions agree.
   const cargoCtx = createCargoContext(baseDir, {
-    entries: normalized, cargo, features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, target: cargoTarget, files: host, env, requiredVendor,
+    entries: normalized, cargo, features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, target: cargoTarget, files: host, env, fromLockfile,
   })
   const { sources, formats, tree } = await collectRustBundle(baseDir, normalized, { cargo: cargoCtx, buildScripts: cargoManifests, host })
   if (cargoManifests) {
@@ -1865,19 +1864,25 @@ function bundleUnder(bundle, dir) {
   })
 }
 
-async function solidityFrom(build, from, { cwd, ...args }) {
-  if (from === cwd) return buildSolidityBundle({ ...build, ...args, cwd })
+async function builtFrom(builder, build, from, { cwd, ...args }) {
+  if (from === cwd) return builder({ ...build, ...args, cwd })
   const fromThere = (path) => posix.relative(from, posix.resolve(cwd, path)) || '.'
   const { entries, mappingFile } = build
-  const bundle = await buildSolidityBundle({ ...build, ...args, cwd: from, entries: entries.map(fromThere), mappingFile: mappingFile && fromThere(mappingFile) })
+  const bundle = await builder({ ...build, ...args, cwd: from, entries: entries.map(fromThere), mappingFile: mappingFile && fromThere(mappingFile) })
   return bundleUnder(bundle, posix.relative(cwd, from))
 }
 
-async function rustFrom(build, from, { cwd, ...args }) {
-  if (from === cwd) return buildRustBundle({ ...build, ...args, cwd })
-  const bundle = await buildRustBundle({ ...build, ...args, cwd: from, entries: build.entries.map((path) => posix.relative(from, posix.resolve(cwd, path))) })
-  return bundleUnder(bundle, posix.relative(cwd, from))
+// One bundle for each project root the entries are in.
+async function builtByRoot(builder, build, entries, rootOf, args) {
+  const out = []
+  for (const [from, group] of Map.groupBy(entries, rootOf)) {
+    // eslint-disable-next-line no-await-in-loop -- one project at a time, in the order its warnings read
+    out.push({ bundle: await builtFrom(builder, { ...build, entries: group }, from, args), root: args.cwd })
+  }
+  return out
 }
+
+const innermost = (dirs, path) => dirs.filter((dir) => isPathWithin(dir, path)).reduce((inner, dir) => (inner === undefined || isPathWithin(inner, dir) ? dir : inner), undefined)
 
 // Before anything is fetched (`host` an empty tree's, with `fetched: false`).
 export function checkVfsOptions(name, options) {
@@ -1952,8 +1957,8 @@ export async function prismaClientsOf({ vfs, cwd = '/', packageManager, client, 
 }
 
 async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/', packageManagerVersion, os, cpu, libc, repo, innermostRoot = false, generate, client, cache, lazy, ...options } = {}, { env = {}, plan, outputsAt = () => [], refuseInstalled = false, why } = {}) {
-  const { checkKind, checkLazy, checkTree, layOutTrees, lockfileRoot, packageManagerOf, pinFromTree, treeHost, unpackedOf, vfsHost } = await import('../vfs-bundle/tree.js')
-  const { checkVendorSource, packageOf } = await import('../vfs-bundle/cargo.js')
+  const { checkKind, checkLazy, checkTree, layOutTrees, packageManagerOf, pinFromTree, plannedTrees, treeHost, unpackedOf, vfsHost } = await import('../vfs-bundle/tree.js')
+  const { packageOf } = await import('../vfs-bundle/cargo.js')
   const { checkGlob } = await import('../vfs-bundle/glob.js')
   checkTree(name, { os, cpu, libc, cache })
   if (lazy !== undefined && typeof lazy !== 'boolean') throw new TypeError(`${name}: lazy must be a boolean`)
@@ -1993,46 +1998,29 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
       if (!posix.relative(cwd, abs).split('/').some((part) => installs.has(part)) && project.stat(abs) === null) throw new Error(`entry not found: ${abs}`)
     }
   }
+  const treeOptions = { project, specs, os, cpu, libc, client, cache, installDevDependencies, refuseInstalled }
+  const plans = plannedTrees(treeOptions)
   // Each .sol file is built from the innermost Soldeer project the trees lay out below cwd, with its foundry.toml.
   const solRoots = specs.filter((spec, i) => pms[i].kind === 'sol' && spec.cwd !== cwd).map((spec) => spec.cwd)
-  const projectOf = (file) => solRoots.filter((dir) => isPathWithin(dir, posix.resolve(cwd, file))).reduce((inner, dir) => (isPathWithin(inner, dir) ? dir : inner), cwd)
+  const projectOf = (file) => innermost(solRoots, posix.resolve(cwd, file)) ?? cwd
   const solidityBuilt = async (build, args) => {
     if (solRoots.length === 0) return [{ bundle: await buildSolidityBundle({ ...build, ...args }), root: cwd }]
-    const out = []
-    for (const [from, entries] of Map.groupBy(expandSolidityEntries(cwd, normalizeEntries(build.entries, cwd), args.host), projectOf)) {
-      // eslint-disable-next-line no-await-in-loop -- one project at a time, in the order its warnings read
-      out.push({ bundle: await solidityFrom({ ...build, entries }, from, args), root: cwd })
-    }
-    return out
+    return builtByRoot(buildSolidityBundle, build, expandSolidityEntries(cwd, normalizeEntries(build.entries, cwd), args.host), projectOf, args)
   }
   // A .rs file builds from its innermost Cargo workspace's root, where vendor/ is; from below it, refused before any fetch.
-  const rustRoots = specs.filter((_, i) => pms[i].kind === 'rust').map((spec) => lockfileRoot(project, spec.packageManager, spec.cwd, os))
+  const rustRoots = plans.filter(({ pm }) => pm.kind === 'rust').map(({ root }) => root)
   const workspaceOf = (entry) => {
-    const abs = posix.resolve(cwd, entry)
-    const holding = rustRoots.filter((dir) => isPathWithin(dir, abs))
-    if (holding.length === 0) throw new Error(`${name}: ${entry} is in no Cargo workspace the trees lay out`)
-    const root = holding.reduce((inner, dir) => (isPathWithin(inner, dir) ? dir : inner))
+    const root = innermost(rustRoots, posix.resolve(cwd, entry))
+    if (root === undefined) throw new Error(`${name}: ${entry} is in no Cargo workspace the trees lay out`)
     if (root !== cwd && !isPathWithin(cwd, root)) throw new Error(`${name}: ${entry} is built from its Cargo workspace's root, ${root}, which holds its vendor/: bundle from there, not ${cwd}`)
     return root
   }
-  // A missing Cargo.lock is left to the tree, which refuses it by name. The loader reads the configs of each entry's
-  // package, a workspace member's too.
-  if (!rustRoots.includes(null)) {
-    for (const [i, build] of builds.entries()) {
-      if (kinds[i] !== 'rust') continue
-      for (const entry of build.entries) checkVendorSource(project, workspaceOf(entry), packageOf(project, posix.dirname(posix.resolve(cwd, entry))))
-    }
-  }
-  const rustBuilt = async (build, args) => {
-    const out = []
-    for (const [from, entries] of Map.groupBy(build.entries, workspaceOf)) {
-      // eslint-disable-next-line no-await-in-loop -- one workspace at a time, in the order its warnings read
-      out.push({ bundle: await rustFrom({ ...build, entries }, from, { ...args, requiredVendor: VENDOR_DIR }), root: cwd })
-    }
-    return out
-  }
+  // The loader reads the configs of an entry's package, a workspace member's too.
+  const rustPackages = new Map(builds.filter((_, i) => kinds[i] === 'rust').flatMap((build) => build.entries.map((entry) => [packageOf(project, posix.dirname(posix.resolve(cwd, entry))), workspaceOf(entry)])))
+  for (const [pkg, root] of rustPackages) checkVendorDir(root, posix.relative(root, pkg) || '.', project)
+  const rustBuilt = (build, args) => builtByRoot(buildRustBundle, build, build.entries, workspaceOf, { ...args, fromLockfile: true })
   const laidOut = specs.length > 1 ? 'Laid out the trees' : specs[0].lazy ? 'Laid out the tree' : 'Installed the tree'
-  const tree = await debugTimed(laidOut, () => layOutTrees({ project, specs, os, cpu, libc, client, cache, installDevDependencies, refuseInstalled }))
+  const tree = await debugTimed(laidOut, () => layOutTrees({ ...treeOptions, plans }))
   // The Prisma Clients generated once before any build, so that each of a lazy tree's rounds reads the same project.
   let outside = project
   let expected = []

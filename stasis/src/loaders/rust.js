@@ -2060,7 +2060,7 @@ export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null,
     }
   }
 
-  const read = async (relPath) => {
+  const read = (relPath) => {
     try {
       assertRealPathWithinBase(realBase, baseDir, relPath, host)
       if (!withinRealDir(baseDir, relPath, boundaries.get(relPath) ?? '.', { realDirs, host })) {
@@ -2111,8 +2111,7 @@ export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null,
   for (let wave = entries; ;) {
     const toLoad = [...new Set(wave)].filter((p) => !sources.has(p))
     if (toLoad.length === 0 && revisit.size === 0) return sources
-    // eslint-disable-next-line no-await-in-loop -- each wave reads together the files the one before named
-    const reads = await Promise.all(toLoad.map(read))
+    const reads = toLoad.map(read)
     next = []
     for (const entry of reads) {
       if (!entry) continue

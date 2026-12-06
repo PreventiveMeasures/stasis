@@ -5,17 +5,17 @@ import { isValidRepoField } from '@exodus/stasis-core/bundle'
 import { NO_ENTRY, invalidPackageConfig, lexists, packageJSONStat, packageJSONText, parseGithubRepository, readJson, readText } from '@exodus/stasis-core/bundle-util'
 import { byName } from '@exodus/stasis-core/host'
 import { archiveIntegrity, ATTESTED_METADATA, CONFIG_FILE, hasNodeModulesSegment, isPathWithin, isPlainObject, memoized, moduleInfo, posixPathEscapes, tarballIntegrityOf } from '@exodus/stasis-core/util'
-import { DeptreeError, buildCargoTree } from '@preventive/deptree/cargo.js'
 import { buildNpmTree, findNpmWorkspaces } from '@preventive/deptree/npm.js'
 import { buildPnpmTree, findPnpmProjects } from '@preventive/deptree/pnpm.js'
-import { LockfileError, TomlError, buildSoldeerTree } from '@preventive/deptree/soldeer.js'
+import { DeptreeError, LockfileError, TomlError, buildSoldeerTree } from '@preventive/deptree/soldeer.js'
 import { buildYarn1Tree, findYarn1Workspaces } from '@preventive/deptree/yarn1.js'
 import { parseYarn1Lockfile } from '@preventive/lockfile/yarn1.js'
 import { VfsError } from '@preventive/vfs'
 import { installedMetadata } from '../installed.js'
 import { ancestors } from '../loaders/paths.js'
 import { createNodeResolver } from '../resolve-node.js'
-import { VENDOR, cargoRoot, checkVendorSource } from './cargo.js'
+import { VENDOR_DIR } from '../loaders/cargo.js'
+import { cargoRoot } from './cargo.js'
 import { electronInstalls, electronReleases } from './electron.js'
 import { globSync, matchesGlob } from './glob.js'
 import { lazyView, packagesAsking, settled, untouchedMemo } from './lazy.js'
@@ -187,7 +187,6 @@ const PACKAGE_MANAGERS = {
   soldeer: {
     kind: 'sol',
     lockfile: 'soldeer.lock',
-    archive: 'soldeer',
     version: '0.12.0',
     // Never above the git repository's root.
     root: (host, cwd) => nearest(cwd, (dir) => holding(host, 'foundry.toml', 'soldeer.toml')(dir) || isDir(join(dir, '.git'), host)) ?? cwd,
@@ -204,16 +203,18 @@ const PACKAGE_MANAGERS = {
   cargo: {
     kind: 'rust',
     lockfile: 'Cargo.lock',
-    archive: 'cargo',
     // Nothing pins it: a rust-toolchain is the compiler's, and 1.94 to 1.99 vendor alike but for a `$comment`.
     version: '1.99.0',
     root: cargoRoot,
     alone: async (names, above) => !(await above()).some(cargoAbove),
     projects: () => ['.'],
-    installs: VENDOR,
+    installs: VENDOR_DIR,
     hides: hasNodeModulesSegment,
-    check: checkVendorSource,
-    build: (view, cargo, file, given) => naming(file, buildCargoTree({ project: view, host: { cargo, os: given.os ?? process.platform } }), [LockfileError, TomlError, DeptreeError]),
+    async build(view, cargo, file, given) {
+      const { buildCargoTree } = await import('@preventive/deptree/cargo.js')
+      const { stats: { vendored, ...stats }, ...tree } = await naming(file, buildCargoTree({ project: view, host: { cargo, os: given.os ?? process.platform } }), [LockfileError, TomlError, DeptreeError])
+      return { ...tree, stats: { ...stats, installed: vendored } }
+    },
   },
 }
 
@@ -310,13 +311,14 @@ export function packageManagerFor(name, host, cwd, { packageManager, packageMana
 }
 
 export const KIND_LABELS = { js: 'JS', sol: 'Solidity', rust: 'Rust' }
+export const andList = (items) => new Intl.ListFormat('en', { type: 'conjunction' }).format(items)
 
 export function checkKind(name, kind, names = PACKAGE_MANAGER_NAMES) {
   const builders = Map.groupBy(names, (pm) => PACKAGE_MANAGERS[pm].kind)
   if (builders.has(kind)) return
   throw new Error(names.length === 1
     ? `${name}: only ${KIND_LABELS[PACKAGE_MANAGERS[names[0]].kind]} bundles are built with ${names[0]}`
-    : `${name}: only ${new Intl.ListFormat('en', { type: 'conjunction' }).format([...builders].map(([of, pms]) => `${KIND_LABELS[of]} bundles (${pms.join(', ')})`))} are built`)
+    : `${name}: only ${andList([...builders].map(([of, pms]) => `${KIND_LABELS[of]} bundles (${pms.join(', ')})`))} are built`)
 }
 
 export function packageManagerOf(name, packageManager, names = PACKAGE_MANAGER_NAMES) {
@@ -345,7 +347,6 @@ function planTree({ project, packageManager, cwd, installing = [], packageManage
     const where = packageManagerVersion === undefined ? `${join(found, 'package.json')}: packageManager` : 'packageManagerVersion'
     throw new Error(`${where}: ${packageManager} "${taken}" is not supported: only ${packageManager} ${pm.from} and later are`)
   }
-  pm.check?.(project, found)
   const view = projectView(project, found)
   const projects = new Set(pm.projects(view, version, { os, cpu, libc }))
   // Each entry's directory too, where entryTrees laid the tree out for them.
@@ -413,8 +414,9 @@ export function lockfileSpecs(name, project, cwd, lockfiles, os) {
 
 export const plannedTrees = ({ specs, ...options }) => specs.map((spec) => planTree({ ...options, ...spec }))
 
+// `plans`, where given, are plannedTrees(options) planned already.
 export async function layOutTrees(options) {
-  const plans = plannedTrees(options)
+  const plans = options.plans ?? plannedTrees(options)
   const claimed = new Map()
   for (const plan of plans) {
     const dirs = [...plan.projects].map((dir) => join(plan.root, dir, plan.pm.installs))
@@ -459,7 +461,7 @@ function mountedVfs(ownerOf) {
 }
 
 export const unpackedOf = (tree) => (tree.trees === undefined
-  ? tree.lazy?.unpacked.size ?? tree.stats.installed ?? tree.stats.dependencies ?? tree.stats.vendored
+  ? tree.lazy?.unpacked.size ?? tree.stats.installed ?? tree.stats.dependencies
   : tree.trees.reduce((sum, one) => sum + unpackedOf(one), 0))
 
 function forestOf(trees) {
@@ -495,7 +497,7 @@ function forestOf(trees) {
     // Read as they are when read: a lazy tree's counts grow as it unpacks.
     get stats() {
       const stats = {}
-      const counts = trees.flatMap(({ stats: own }) => Object.entries({ ...own, installed: own.installed ?? own.dependencies ?? own.vendored, dependencies: undefined, vendored: undefined, packages: undefined }))
+      const counts = trees.flatMap(({ stats: own }) => Object.entries({ ...own, installed: own.installed ?? own.dependencies, dependencies: undefined }))
       for (const [key, value] of counts) if (typeof value === 'number') stats[key] = (stats[key] ?? 0) + value
       return stats
     },
@@ -580,8 +582,7 @@ export function pinFromTree(bundle, root, tree) {
   const fromRoot = (path) => posix.relative(root, posix.join(from, path))
   const byDir = new Map(installed.map((pkg) => [fromRoot(pkg.path), pkg]))
   const integrities = tree.integrities?.()
-  const { kind, archive } = PACKAGE_MANAGERS[packageManager]
-  const locked = ({ integrity, checksum }) => (kind !== 'js' ? archiveIntegrity(archive, checksum) : (integrities?.has(tarballIntegrityOf(integrity)) ?? true) ? integrity : undefined)
+  const locked = ({ integrity, checksum }) => (PACKAGE_MANAGERS[packageManager].kind !== 'js' ? archiveIntegrity(packageManager, checksum) : (integrities?.has(tarballIntegrityOf(integrity)) ?? true) ? integrity : undefined)
   const accounts = new Map()
   for (const [dir, info] of bundle.modules) {
     const pkg = byDir.get(dir)

@@ -9,10 +9,12 @@ import { fileURLToPath } from 'node:url'
 import { brotliDecompressSync } from 'node:zlib'
 
 import { buildRustBundle, bundleCommand } from '../stasis/src/cmd/bundle.js'
-import { Vfs, buildGitHubBundle, buildVfsBundle, setCacheDir, suggestedEntries } from '../stasis/src/vfs-bundle.js'
+import { buildGitHubBundle, buildVfsBundle, setCacheDir, suggestedEntries } from '../stasis/src/vfs-bundle.js'
+import { cargoRoot } from '../stasis/src/vfs-bundle/cargo.js'
 import { loadTree, vfsHost } from '../stasis/src/vfs-bundle/tree.js'
 import { rustFixture } from './rust-fixtures.helper.js'
-import { fakeClient, json, lockfile } from './vfs-bundle-github.helper.js'
+import { readProject } from './fixture-archive.helper.js'
+import { fakeClient, json, lockfile, under, vfsOf } from './vfs-bundle-github.helper.js'
 import { withTmp } from './tmp.helper.js'
 
 // The fixture holds a real `cargo vendor` (1.97.0) of a two-crate workspace, and the .crate files it fetched, seeded
@@ -20,7 +22,6 @@ import { withTmp } from './tmp.helper.js'
 
 const cli = join(dirname(fileURLToPath(import.meta.url)), '..', 'stasis', 'bin', 'stasis.js')
 const fixture = rustFixture('cargo-bundle')
-const FILES = ['Cargo.toml', 'Cargo.lock', 'src/main.rs', 'crates/util/Cargo.toml', 'crates/util/src/lib.rs']
 const ENTRIES = ['src/main.rs', 'crates/util/src/lib.rs']
 const GITHUB = 'ExodusOSS/example'
 const SHA = 'a'.repeat(40)
@@ -31,15 +32,7 @@ let files
 const oracles = {}
 
 // The project without vendor/, `extra` over it (an undefined one removing a file).
-const projectVfs = (extra = {}) => {
-  const vfs = new Vfs()
-  for (const [path, text] of Object.entries({ ...files, ...extra })) {
-    if (text === undefined) continue
-    vfs.mkdir(posix.dirname(`/${path}`), { recursive: true })
-    vfs.writeFile(`/${path}`, text)
-  }
-  return vfs
-}
+const projectVfs = (extra = {}) => vfsOf({ ...files, ...extra })
 
 const build = (options) => buildVfsBundle({ vfs: projectVfs(), packageManager: 'cargo', entries: ENTRIES, ...options })
 
@@ -88,7 +81,7 @@ before(async () => {
     return cp(join(fixture, 'registry', file), join(cacheRoot, 'cargo', 'crates', `${name}@${version}.crate`))
   }))
   setCacheDir(cacheRoot)
-  files = Object.fromEntries(await Promise.all(FILES.map(async (f) => [f, await readFile(join(fixture, 'project', f), 'utf8')])))
+  files = readProject(join(fixture, 'project'))
   installed = await mkdtemp(join(tmpdir(), 'stasis-vfs-bundle-cargo-'))
   await cp(join(fixture, 'project'), installed, { recursive: true })
   await cp(join(fixture, 'vendor'), join(installed, 'vendor'), { recursive: true })
@@ -104,7 +97,7 @@ test('cargo: lays out, into a Vfs of its own, the vendor/ a real `cargo vendor` 
   const vfs = projectVfs()
   const tree = await loadTree({ project: vfsHost(vfs), packageManager: 'cargo', cwd: '/src' })
   t.assert.deepStrictEqual([tree.root, [...tree.projects], tree.packageManagerVersion], ['/', ['.'], '1.99.0'])
-  t.assert.deepStrictEqual(tree.stats, { packages: 6, vendored: 4, files: 53, bytes: 155_555 })
+  t.assert.deepStrictEqual(tree.stats, { packages: 6, installed: 4, files: 53, bytes: 155_555 })
   t.assert.deepStrictEqual(listVfs(tree.vfs, '/vendor'), listDisk(join(fixture, 'vendor')))
   t.assert.deepStrictEqual(tree.vfs.readdir('/'), ['vendor'])
   t.assert.equal(vfs.isDirectory('/vendor'), false, "the project's Vfs is only read")
@@ -120,7 +113,7 @@ test('buildVfsBundle builds, from Cargo.lock alone, the byte-identical bundle a 
   t.assert.equal(built.bundle.modules.get('vendor/cfg-if').integrity, `sha256-${Buffer.from(checksum, 'hex').toString('base64')}`)
   t.assert.equal(built.lockfile, undefined, 'a Rust bundle has no lockfile')
   t.assert.equal(built.packageManager, 'cargo')
-  t.assert.deepStrictEqual(built.stats, { packages: 6, vendored: 4, files: 53, bytes: 155_555, unpacked: 4 })
+  t.assert.deepStrictEqual(built.stats, { packages: 6, installed: 4, files: 53, bytes: 155_555, unpacked: 4 })
   t.assert.equal((await build({ cargoManifests: true })).bundle.serialize(), oracles.manifests, 'with the manifests too')
   t.assert.deepStrictEqual(warn.mock.calls.map((call) => call.arguments[0]).filter((line) => /features/u.test(line)), Array(2).fill("[stasis] Rust features from a replay of the manifests, not cargo's resolver: a build from a lockfile runs no rustc"))
 })
@@ -149,15 +142,6 @@ test("the CLI's stasis bundle --deptree reads the .crate files from its cache (S
   await cp(join(fixture, 'project'), checkout, { recursive: true })
   await bundleOnDisk(checkout, ['--deptree', '--output=out.br'], { STASIS_CACHE_DIR: cacheRoot, CARGO_HOME: join(checkout, 'no-cargo-home'), HTTPS_PROXY: 'http://127.0.0.1:9', https_proxy: 'http://127.0.0.1:9' })
   t.assert.equal(brotliDecompressSync(await readFile(join(checkout, 'out.br'))).toString('utf8'), oracles.plain)
-  for (const flag of ['--cargo', '--cargo-target=x86_64-unknown-linux-gnu']) {
-    const child = spawn(process.execPath, [cli, 'bundle', '--deptree', flag, '--output=no.br', ...ENTRIES], { cwd: checkout, env: { ...cleanEnv(), STASIS_CACHE_DIR: cacheRoot } })
-    const stderr = []
-    child.stderr.on('data', (d) => stderr.push(d))
-    // eslint-disable-next-line no-await-in-loop -- one run at a time
-    const [status] = await once(child, 'close')
-    t.assert.equal(status, 1, flag)
-    t.assert.match(Buffer.concat(stderr).toString(), new RegExp(`${RegExp.escape(flag.split('=')[0])} can't be combined with --deptree`, 'u'), flag)
-  }
 }))
 
 test('buildVfsBundle detects Cargo from Cargo.lock, and refuses to choose beside another lockfile', async (t) => {
@@ -177,6 +161,32 @@ test("suggestedEntries suggests each workspace member's library and binaries, wh
   t.assert.deepStrictEqual(given, JSON.parse(oracles.plain))
 })
 
+test("suggestedEntries takes a member's path dependencies as members too, and a [[bin]] in place of the binary of its name", async (t) => {
+  const workspace = (exclude) => ({
+    'Cargo.toml': `[workspace]\nmembers = ["app"]\nexclude = ${JSON.stringify(exclude)}\n`,
+    'app/Cargo.toml': '[package]\nname = "app"\nversion = "0.1.0"\n\n[[bin]]\nname = "app"\npath = "cli.rs"\n\n[dependencies]\nutil = { path = "../util" }\n',
+    'app/cli.rs': '',
+    'app/src/main.rs': '',
+    'util/Cargo.toml': '[package]\nname = "util"\nversion = "0.1.0"\n',
+    'util/src/bin/tool.rs': '',
+  })
+  t.assert.deepStrictEqual(await suggestedEntries({ vfs: projectVfs(workspace([])) }), ['app/cli.rs', 'util/src/bin/tool.rs'])
+  t.assert.deepStrictEqual(await suggestedEntries({ vfs: projectVfs(workspace(['util'])) }), ['app/cli.rs'])
+})
+
+test("cargoRoot finds a package's workspace as cargo does: the one it names, else one above it that lists or doesn't exclude it", (t) => {
+  const host = vfsHost(vfsOf({
+    'Cargo.toml': '[workspace]\nmembers = ["crates/kept"]\nexclude = ["crates"]\n',
+    'crates/kept/Cargo.toml': '[package]\nname = "kept"\n',
+    'crates/out/Cargo.toml': '[package]\nname = "out"\n',
+    'named/Cargo.toml': '[package]\nname = "named"\nworkspace = "../ws"\n',
+    'ws/Cargo.toml': '[workspace]\nmembers = ["../named"]\n',
+  }))
+  t.assert.equal(cargoRoot(host, '/crates/kept/src'), '/')
+  t.assert.equal(cargoRoot(host, '/crates/out'), '/crates/out')
+  t.assert.equal(cargoRoot(host, '/named'), '/ws')
+})
+
 test('whatever the project holds as vendored is ignored: a tampered vendor/ does not reach the bundle', async (t) => {
   t.mock.method(console, 'warn', () => {})
   const tampered = { 'vendor/cfg-if/src/lib.rs': '// TAMPERED\n', 'vendor/other/src/lib.rs': '', 'vendor/other/Cargo.toml': '[package]\nname = "other"\nversion = "1.0.0"\n' }
@@ -188,18 +198,18 @@ test("buildVfsBundle with cargo takes a .cargo/config.toml's vendor/ source, and
   t.mock.method(console, 'warn', () => {})
   const config = (directory, at = '') => ({ [`${at}.cargo/config.toml`]: `[source.crates-io]\nreplace-with = "vendored-sources"\n\n[source.vendored-sources]\ndirectory = "${directory}"\n` })
   t.assert.equal((await build({ vfs: projectVfs(config('vendor')) })).bundle.serialize(), oracles.plain, 'as `cargo vendor` says to write it')
-  const refused = (file) => `${file}: [source.vendored-sources] directory names third_party, and the tree is laid out in /vendor, as \`cargo vendor\` writes it`
+  const refused = (file) => `${file}: crates.io's packages are read from third_party, and the tree is laid out in vendor/, where \`cargo vendor\` writes them`
   await t.assert.rejects(build({ vfs: projectVfs(config('third_party')), cache: false }), (err) => err.message === refused('/.cargo/config.toml'))
   // A member's, which the loader reads for an entry in it.
   const member = projectVfs({ ...config('third_party', 'crates/util/'), 'crates/util/third_party/scopeguard/src/lib.rs': '' })
   await t.assert.rejects(build({ vfs: member, entries: ['crates/util/src/lib.rs', 'src/main.rs'], cache: false }), (err) => err.message === refused('/crates/util/.cargo/config.toml'))
 })
 
-test('buildRustBundle given a requiredVendor reads crates.io packages from it alone', withTmp(async (t, dir) => {
+test("buildRustBundle fromLockfile reads crates.io's packages from vendor/ alone", withTmp(async (t, dir) => {
   await cp(join(fixture, 'project'), dir, { recursive: true })
   await mkdir(join(dir, '.cargo'))
   await writeFile(join(dir, '.cargo', 'config.toml'), '[source.crates-io]\nreplace-with = "mine"\n\n[source.mine]\ndirectory = "third_party"\n')
-  await t.assert.rejects(buildRustBundle({ cwd: dir, entries: ENTRIES, env: {}, requiredVendor: 'vendor' }), /^Error: createCargoContext: the cargo config of \. names third_party for crates\.io's packages, not vendor$/u)
+  await t.assert.rejects(buildRustBundle({ cwd: dir, entries: ENTRIES, env: {}, fromLockfile: true }), (err) => err.message === `${join(dir, '.cargo', 'config.toml')}: crates.io's packages are read from third_party, and the tree is laid out in vendor/, where \`cargo vendor\` writes them`)
 }))
 
 test("a .crate that does not match Cargo.lock's checksum fails closed", async (t) => {
@@ -229,8 +239,6 @@ test('buildVfsBundle with cargo puts `repo` on the Bundle', async (t) => {
   const repo = { github: GITHUB, directory: 'programs/app', commit: SHA }
   t.assert.deepStrictEqual({ ...(await build({ repo })).bundle.repo }, repo)
 })
-
-const under = (dir, tree) => Object.fromEntries(Object.entries(tree).map(([path, text]) => [`${dir}/${path}`, text]))
 
 // A JS project at the root, as an Anchor workspace's, with the fixture's Cargo workspace below it.
 const monorepo = (extra = {}) => ({

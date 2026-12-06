@@ -253,7 +253,8 @@ function cargoConfigs(baseDir, from, files) {
 }
 const projectRel = (baseAbs, absDir, path = '.') => normalizeRel('.', toPosix(relative(baseAbs, resolve(absDir, path))))
 
-function vendorDirOf(baseDir, configs, files, { quiet = false } = {}) {
+// The directory crates.io's packages are read from, with the config naming it; null where none does.
+function vendorSource(configs) {
   // Each key from the nearest config.
   const sources = new Map()
   for (const config of configs) {
@@ -273,9 +274,20 @@ function vendorDirOf(baseDir, configs, files, { quiet = false } = {}) {
     return null
   }
   const replaced = new Set(sources.values().map((s) => (s.replaceWith === null ? null : follow(s.replaceWith))).filter((d) => d !== null))
-  const found = follow('crates-io') ?? (replaced.size === 1 ? [...replaced][0] : null)
+  return follow('crates-io') ?? (replaced.size === 1 ? [...replaced][0] : null)
+}
+const vendorRel = (baseDir, found) => projectRel(resolve(baseDir), found.config.abs, found.path)?.replace(/\/+$/u, '') || null
+
+// A tree laid out from a lockfile holds crates.io's packages in vendor/ alone, as `cargo vendor` writes them.
+export function checkVendorDir(baseDir, from, files, configs = cargoConfigs(baseDir, from, files)) {
+  const found = vendorSource(configs)
+  if (found !== null && vendorRel(baseDir, found) !== VENDOR_DIR) throw new Error(`${toPosix(resolve(baseDir, found.config.file))}: crates.io's packages are read from ${found.path}, and the tree is laid out in ${VENDOR_DIR}/, where \`cargo vendor\` writes them`)
+}
+
+function vendorDirOf(baseDir, configs, files, { quiet = false } = {}) {
+  const found = vendorSource(configs)
   if (found === null) return VENDOR_DIR
-  const norm = projectRel(resolve(baseDir), found.config.abs, found.path)?.replace(/\/+$/u, '') || null
+  const norm = vendorRel(baseDir, found)
   if (norm === null) {
     if (!quiet) console.warn(`[loader.cargo] ${found.config.file} names a vendored source directory outside the bundle root: ${found.path}`)
     return VENDOR_DIR
@@ -324,7 +336,54 @@ const canonicalUrl = (url) => url.trim().replace(/\/+$/u, '').replace(/\.git$/u,
 const cfgPredicate = (spec) => /^cfg\((.*)\)$/su.exec(spec)?.[1]
 const CRATES_IO_INDEXES = new Set(['https://github.com/rust-lang/crates.io-index', 'sparse+https://index.crates.io'].map(canonicalUrl))
 
-export const globSegment = (seg) => new RegExp(`^${seg.replaceAll(/[.+^${}()|\\]/gu, '\\$&').replaceAll('[!', '[^').replaceAll('*', '[^/]*').replaceAll('?', '[^/]')}$`, 'u')
+const globSegment = (seg) => new RegExp(`^${seg.replaceAll(/[.+^${}()|\\]/gu, '\\$&').replaceAll('[!', '[^').replaceAll('*', '[^/]*').replaceAll('?', '[^/]')}$`, 'u')
+
+// A member pattern's `*`, `?` and `[...]` match within one directory name, and `**` any depth of them, as cargo's glob.
+function globDirs(rootDir, pattern, subdirs) {
+  let dirs = [rootDir]
+  for (const seg of pattern.split('/').filter((x) => x !== '' && x !== '.')) {
+    const next = []
+    for (const dir of dirs) {
+      if (seg === '**') {
+        const all = [dir]
+        for (let i = 0; i < all.length; i++) all.push(...subdirs(all[i]).filter((d) => !posix.basename(d).startsWith('.')))
+        next.push(...all)
+      } else if (/[*?[]/u.test(seg)) {
+        const re = globSegment(seg)
+        next.push(...subdirs(dir).filter((d) => re.test(posix.basename(d))))
+      } else {
+        const rel = normalizeRel(dir, seg)
+        if (rel === null) return null
+        next.push(rel)
+      }
+    }
+    dirs = next
+  }
+  return dirs
+}
+
+// The packages a workspace builds: those its members list, and the path dependencies they reach below its root. Null
+// where a members pattern leaves the bundle root.
+export function workspaceMembers(root, readManifest, subdirs) {
+  const ws = root.cargo.workspace
+  if (ws === undefined) return [root.dir]
+  const excluded = ws.exclude.map((e) => normalizeRel(root.dir, e)).filter((e) => e !== null)
+  const isExcluded = (dir) => excluded.some((e) => dir === e || dir.startsWith(`${e}/`))
+  const inRoot = (dir) => root.dir === '.' || dir === root.dir || dir.startsWith(`${root.dir}/`)
+  const out = new Set(root.package ? [root.dir] : [])
+  for (const pattern of ws.members) {
+    const dirs = globDirs(root.dir, pattern, subdirs)
+    if (dirs === null) return null
+    for (const dir of dirs) if (!isExcluded(dir) && readManifest(dir)?.package) out.add(dir)
+  }
+  // Set iteration is live: a path dependency added is walked in turn.
+  for (const dir of out) {
+    for (const { dir: sub } of readManifest(dir).deps.values().flatMap((d) => d.kinds.values())) {
+      if (sub !== null && inRoot(sub) && !isExcluded(sub) && readManifest(sub)?.package) out.add(sub)
+    }
+  }
+  return [...out]
+}
 
 const MARK_TARGET = '__stasis_target'
 const MARK_HOST = '__stasis_host'
@@ -343,10 +402,8 @@ export const HOST_UNIT = unitKey('host', 'host')
 const unitFeatureCtx = (unit) => unit.slice(0, unit.indexOf('|'))
 const unitPlatform = (unit) => unit.slice(unit.indexOf('|') + 1)
 
-// `files` is what the project is read through; `host` the platform cfgs of the machine cargo builds on;
-// `requiredVendor`, where set, the one directory crates.io's packages may be read from.
-export function createCargoContext(baseDir, { entries = [], features = [], noDefaultFeatures = false, allFeatures = false, cargo = false, target = null, host = null, files = diskHost, env = process.env, requiredVendor = null } = {}) {
-  if (files !== diskHost && (cargo || typeof target === 'string')) throw new Error(`createCargoContext: ${cargo ? 'cargo' : 'a target'} runs ${cargo ? 'cargo' : 'rustc'} on the disk, not on files read through another host`)
+// `files` is what the project is read through; `host` the platform cfgs of the machine cargo builds on.
+export function createCargoContext(baseDir, { entries = [], features = [], noDefaultFeatures = false, allFeatures = false, cargo = false, target = null, host = null, files = diskHost, env = process.env, fromLockfile = false } = {}) {
   const targetInfo = target === null ? null : (typeof target === 'string' ? rustcTargetCfgs(target, baseDir) : target)
   const hostInfo = target === 'host' ? targetInfo : host
   const baseAbs = resolve(baseDir)
@@ -439,8 +496,8 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     return isTomlTable(doc?.package ?? doc?.project)
   }) ?? '.'
   const configs = runDir === '.' ? rootConfigs : cargoConfigs(baseDir, runDir, files)
+  if (fromLockfile) checkVendorDir(baseDir, runDir, files, configs)
   const vendorDir = vendorDirOf(baseDir, configs, files)
-  if (requiredVendor !== null && vendorDir !== requiredVendor) throw new Error(`createCargoContext: the cargo config of ${runDir} names ${vendorDir} for crates.io's packages, not ${requiredVendor}`)
   const isVendoredDir = (dir) => dir !== vendorDir && dir.startsWith(`${vendorDir}/`)
   const direntsOf = (dir) => {
     try {
@@ -725,58 +782,16 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     return { resolved, lacking: [...lacking.values()] }
   }
 
-  const globDirs = (rootDir, pattern) => {
-    let dirs = [rootDir]
-    for (const seg of pattern.split('/').filter((x) => x !== '' && x !== '.')) {
-      const next = []
-      for (const dir of dirs) {
-        if (seg === '**') {
-          const all = [dir]
-          for (let i = 0; i < all.length; i++) all.push(...subdirs(all[i]).filter((d) => !posix.basename(d).startsWith('.')))
-          next.push(...all)
-        } else if (/[*?[]/u.test(seg)) {
-          const re = globSegment(seg)
-          next.push(...subdirs(dir).filter((d) => re.test(posix.basename(d))))
-        } else {
-          const rel = normalizeRel(dir, seg)
-          if (rel === null) return null
-          next.push(rel)
-        }
-      }
-      dirs = next
-    }
-    return dirs
-  }
-  const membersOf = (root) => {
-    const ws = root.cargo.workspace
-    if (ws === undefined) return [root.dir]
-    const excluded = ws.exclude.map((e) => normalizeRel(root.dir, e)).filter((e) => e !== null)
-    const isExcluded = (dir) => excluded.some((e) => dir === e || dir.startsWith(`${e}/`))
-    const inRoot = (dir) => root.dir === '.' || dir === root.dir || dir.startsWith(`${root.dir}/`)
-    const out = new Set(root.package ? [root.dir] : [])
-    for (const pattern of ws.members) {
-      const dirs = globDirs(root.dir, pattern)
-      if (dirs === null) return null
-      for (const dir of dirs) if (!isExcluded(dir) && readManifest(dir)?.package) out.add(dir)
-    }
-    // Set iteration is live: a path dependency added is walked in turn.
-    for (const dir of out) {
-      for (const { dir: sub } of readManifest(dir).deps.values().flatMap((d) => d.kinds.values())) {
-        if (sub !== null && inRoot(sub) && !isExcluded(sub) && readManifest(sub)?.package) out.add(sub)
-      }
-    }
-    return [...out]
-  }
   const exact = memoized(() => {
     if (metadata) return { why: null }
-    if (targetInfo === null) return { why: files === diskHost ? 'no --cargo-target' : 'a build from a lockfile runs no rustc' }
+    if (targetInfo === null) return { why: fromLockfile ? 'a build from a lockfile runs no rustc' : 'no --cargo-target' }
     const lockPath = buildLockPath()
     if (lockPath === null) return { why: 'the workspace root lies above the bundle root' }
     const lk = lockfile()
     if (lk === null) return { why: `no ${lockPath}` }
     const root = buildWorkspaceRoot()
     if (root === null) return { why: 'no package owns the entries' }
-    const memberDirs = membersOf(root)
+    const memberDirs = workspaceMembers(root, readManifest, subdirs)
     if (memberDirs === null) return { why: `a members pattern of ${root.file} leaves the bundle root` }
     const keyOf = new Map()
     const dirOf = new Map()

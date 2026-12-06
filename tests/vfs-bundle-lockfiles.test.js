@@ -11,7 +11,7 @@ import { parseLockfilesOption } from '@exodus/stasis-core/util'
 import { buildCommandBundle } from '../stasis/src/cmd/bundle.js'
 import { buildGitHubBundle, buildVfsBundle, suggestedEntries } from '../stasis/src/vfs-bundle.js'
 import { pinFromTree } from '../stasis/src/vfs-bundle/tree.js'
-import { fakeClient, json, lockfile, vfsOf } from './vfs-bundle-github.helper.js'
+import { fakeClient, json, lockfile, under, vfsOf } from './vfs-bundle-github.helper.js'
 import { withTmp } from './tmp.helper.js'
 
 // stasis.config.json's `lockfiles`: the lockfiles a project's dependencies are laid out from, a tree
@@ -67,9 +67,6 @@ const npmLock = (root, names) => {
 }
 const manifest = (name, names = []) => json({ name, version: '1.0.0', ...names.length > 0 ? { dependencies: Object.fromEntries(names.map((dep) => [dep, '1.0.0'])) } : {} })
 const SOLDEER = { 'foundry.toml': '[profile.default]\nlibs = ["dependencies"]\n\n[dependencies]\n', 'soldeer.lock': 'dependencies = []\n' }
-
-// `files` moved under the directory `dir`.
-const under = (dir, files) => Object.fromEntries(Object.entries(files).map(([path, text]) => [`${dir}/${path}`, text]))
 
 // The root project, installed by pnpm, and tools/, by npm from its own lockfile, which no lockfile
 // the root's detection finds installs.

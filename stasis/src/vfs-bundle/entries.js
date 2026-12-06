@@ -2,17 +2,17 @@ import { join, normalize, posix, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { readJson, readText } from '@exodus/stasis-core/bundle-util'
-import { isAutoExcludedDir, isPlainObject, posixPathEscapes, relativeEscapes } from '@exodus/stasis-core/util'
+import { isAutoExcludedDir, isPlainObject, memoized, posixPathEscapes, relativeEscapes } from '@exodus/stasis-core/util'
 import { Vfs } from '@preventive/vfs'
 import { checkVfsOptions, fieldResolverFor, viteResolved } from '../cmd/bundle.js'
 import { configuredBuilds } from '../cmd/bundle-options.js'
-import { globSegment } from '../loaders/cargo.js'
+import { normalizeRel, parseCargoManifest, workspaceMembers } from '../loaders/cargo.js'
 import { foundrySourceDir } from '../loaders/foundry.js'
 import { isTomlTable, readToml } from '../loaders/toml.js'
 import { nextConfigIn } from '../next-entries.js'
 import { resolveConditions } from '../resolve-fields.js'
 import { resolveTypescriptFallback, typescriptExportsTarget } from '../resolve-typescript.js'
-import { KIND_LABELS, checkKind, checkLazy, checkVersion, entryTrees, packageManagerOf, vfsHost } from './tree.js'
+import { KIND_LABELS, andList, checkKind, checkLazy, checkVersion, entryTrees, packageManagerOf, vfsHost } from './tree.js'
 
 const JS = /\.(?:[cm]?[jt]s|[jt]sx)$/u
 const NODE_CONDITIONS = [['require', 'node', 'node-addons', 'module-sync'], ['import', 'node', 'node-addons', 'module-sync']]
@@ -71,9 +71,11 @@ function packageEntries(host, dir, { conditions = [], mainFields, metro = false,
 const SKIPPED_DIRS = new Set(['test', 'tests', 'script', 'scripts', 'mock', 'mocks', 'lib', 'node_modules', 'dependencies', 'out', 'cache', 'artifacts', 'build'])
 const isEntrySol = (entry) => entry.isFile() && entry.name.endsWith('.sol') && !/\.(?:t|s|test|spec)\.sol$/u.test(entry.name)
 
+const isRealDirectory = (host, real, rel) => !posixPathEscapes(rel) && host.stat(join(real, rel))?.isDirectory() && host.readlink(join(real, rel)) === null
+
 function solidityEntries(host, dir) {
   const real = host.realpath(dir)
-  const isDirectory = (rel) => !posixPathEscapes(rel) && host.stat(join(real, rel))?.isDirectory() && host.readlink(join(real, rel)) === null
+  const isDirectory = (rel) => isRealDirectory(host, real, rel)
   const walk = (sub) => host.readdir(join(real, sub)).flatMap((entry) => {
     const path = sub === '.' ? entry.name : `${sub}/${entry.name}`
     if (entry.isDirectory()) return SKIPPED_DIRS.has(entry.name.toLowerCase()) || isAutoExcludedDir(entry.name) ? [] : walk(path)
@@ -85,37 +87,28 @@ function solidityEntries(host, dir) {
   return [...new Set([...own, ...under('contracts'), ...(src === 'contracts' ? [] : under(src))])]
 }
 
-const strings = (value) => (Array.isArray(value) ? value.filter((item) => typeof item === 'string') : [])
-
 // What `cargo build --workspace` builds of each package: its library and binaries, not its tests, examples, benches or
-// build script; each workspace member's, as the root manifest lists them, or the package's.
+// build script; each workspace member's, or the package's.
 function rustEntries(host, dir) {
   const real = host.realpath(dir)
-  const docOf = (at) => {
-    const file = posix.join(at, 'Cargo.toml')
-    const text = readText(host, join(real, file))
-    return text === null ? null : readToml(text, file)
-  }
-  const isDirectory = (rel) => !posixPathEscapes(rel) && host.stat(join(real, rel))?.isDirectory() && host.readlink(join(real, rel)) === null
+  const isDirectory = (rel) => isRealDirectory(host, real, rel)
   const isRustFile = (rel) => !posixPathEscapes(rel) && host.stat(join(real, rel))?.isFile() === true
   const subdirs = (at) => (isDirectory(at) ? host.readdir(join(real, at)).filter((entry) => entry.isDirectory()).map((entry) => posix.join(at, entry.name)) : [])
-  // A member pattern's `*` and `?` each match within one directory name, as the glob cargo reads them with.
-  const membersOf = (workspace) => {
-    const excluded = strings(workspace.exclude).map((path) => posix.normalize(path))
-    const out = new Set()
-    for (const pattern of strings(workspace.members)) {
-      let dirs = ['.']
-      for (const segment of pattern.split('/').filter((part) => part !== '' && part !== '.')) {
-        dirs = /[*?[]/u.test(segment) ? dirs.flatMap((at) => subdirs(at).filter((sub) => globSegment(segment).test(posix.basename(sub)))) : dirs.map((at) => posix.join(at, segment))
-      }
-      for (const at of dirs) if (!excluded.some((path) => at === path || at.startsWith(`${path}/`))) out.add(at)
-    }
-    return [...out]
-  }
+  const textOf = (at) => readText(host, join(real, at, 'Cargo.toml'))
+  const top = textOf('.')
+  if (top === null) return []
+  const root = { dir: '.', ...parseCargoManifest(top, 'Cargo.toml') }
+  const manifestAt = memoized((at) => {
+    const text = textOf(at)
+    if (text === null) return null
+    const file = posix.join(at, 'Cargo.toml')
+    const m = { ...parseCargoManifest(text, file, root), doc: readToml(text, file) }
+    for (const r of m.deps.values().flatMap((d) => d.kinds.values())) r.dir = r.path === null ? null : normalizeRel(r.inherited ? '.' : at, r.path)
+    return m
+  })
   const targetsOf = (at) => {
-    const doc = docOf(at)
-    const pkg = isTomlTable(doc?.package) ? doc.package : null
-    if (pkg === null) return []
+    const { doc } = manifestAt(at)
+    const pkg = doc.package
     const own = (rel) => posix.join(at, rel)
     const found = []
     const lib = isTomlTable(doc.lib) ? doc.lib : {}
@@ -126,17 +119,16 @@ function rustEntries(host, dir) {
       if (typeof bin.path === 'string') found.push(own(bin.path))
       else if (typeof bin.name === 'string') found.push(...[bin.name === pkg.name ? 'src/main.rs' : null, `src/bin/${bin.name}.rs`, `src/bin/${bin.name}/main.rs`].filter(Boolean).map(own))
     }
+    // A [[bin]] takes the place of the one found by its name.
+    const declared = new Set(bins.map((bin) => bin.name))
     if (pkg.autobins !== false) {
-      found.push(own('src/main.rs'))
-      for (const entry of isDirectory(own('src/bin')) ? host.readdir(join(real, own('src/bin'))) : []) {
-        found.push(own(entry.isDirectory() ? `src/bin/${entry.name}/main.rs` : `src/bin/${entry.name}`))
-      }
+      const binDir = own('src/bin')
+      const inBin = (isDirectory(binDir) ? host.readdir(join(real, binDir)) : []).map((entry) => (entry.isDirectory() ? [entry.name, `src/bin/${entry.name}/main.rs`] : [entry.name.replace(/\.rs$/u, ''), `src/bin/${entry.name}`]))
+      for (const [name, rel] of [[pkg.name, 'src/main.rs'], ...inBin]) if (!declared.has(name)) found.push(own(rel))
     }
     return found.filter((rel) => rel.endsWith('.rs') && isRustFile(rel))
   }
-  const root = docOf('.')
-  if (root === null) return []
-  const packages = [...isTomlTable(root.package) ? ['.'] : [], ...isTomlTable(root.workspace) ? membersOf(root.workspace) : []]
+  const packages = (workspaceMembers(root, manifestAt, subdirs) ?? []).filter((at) => isTomlTable(manifestAt(at)?.doc.package))
   return [...new Set(packages.flatMap(targetsOf))].toSorted()
 }
 
@@ -183,7 +175,7 @@ export function defaultEntries(name, host, dir, packageManagers, options) {
   const kinds = new Set(packageManagers.map((pm) => packageManagerOf(name, pm).kind))
   if (kinds.size > 1) {
     const labels = Object.keys(KINDS).filter((kind) => kinds.has(kind)).map((kind) => KIND_LABELS[kind])
-    return { entries: [], none: `has a stasis.config.json whose lockfiles lay out ${new Intl.ListFormat('en', { type: 'conjunction' }).format(labels)} trees, and no entries naming which to bundle` }
+    return { entries: [], none: `has a stasis.config.json whose lockfiles lay out ${andList(labels)} trees, and no entries naming which to bundle` }
   }
   const kind = KINDS[[...kinds][0]]
   checkVfsOptions(name, { ...options, entries: [kind.standIn], cwd: '/', host: EMPTY, fetched: false })
