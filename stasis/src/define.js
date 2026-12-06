@@ -216,3 +216,37 @@ export function branchFolder(defines, program, { constants = false } = {}) {
 }
 
 const rightRuns = (operator, left) => (operator === '&&' ? Boolean(left) : !left)
+
+// What may not run, unless the defines decide it does. A logical's right side, where they don't decide its left (which
+// they would of a `?:`'s test): decided, the right side runs, or the fold already skips it.
+const BRANCHES = {
+  __proto__: null,
+  IfStatement: ['consequent', 'alternate'], ConditionalExpression: ['consequent', 'alternate'], SwitchStatement: ['cases'],
+  WhileStatement: ['body'], ForStatement: ['body'], ForInStatement: ['body'], ForOfStatement: ['body'], TryStatement: ['handler'],
+}
+const mayRun = (node, fold) => {
+  if (node.type !== 'LogicalExpression') return BRANCHES[node.type] ?? []
+  return node.operator === '??' || fold?.({ type: 'ConditionalExpression', test: node.left }) === undefined ? ['right'] : []
+}
+
+// A walkAst visitor by `fold` (branchFolder's, or null): what the defines keep from running goes unwalked, and each node
+// walked is given to `visit` with the branch the defines don't decide that it lies in, the outermost; undefined where it
+// surely runs. A branch they decide within one they don't may not run either.
+export function foldedVisitor(fold, visit) {
+  const maybe = new WeakMap()
+  const mark = (child, branch) => {
+    if (Array.isArray(child)) for (const each of child) mark(each, branch)
+    else if (typeof child?.type === 'string') maybe.set(child, branch)
+  }
+  return (node) => {
+    const branch = maybe.get(node)
+    const kept = fold?.(node)
+    if (kept !== undefined) {
+      if (branch !== undefined) mark(kept, branch)
+      return kept
+    }
+    if (branch !== undefined) for (const child of Object.values(node)) mark(child, branch)
+    else for (const key of mayRun(node, fold)) mark(node[key], node)
+    visit(node, branch)
+  }
+}
