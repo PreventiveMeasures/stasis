@@ -252,8 +252,31 @@ test('suggestedEntries takes the features members turn on for each other', async
   t.assert.deepStrictEqual(await suggested(`[dependencies]\n${util}`, {}, patched('util')), all)
   const bridge = { 'bridge/Cargo.toml': '[package]\nname = "bridge"\nversion = "0.1.0"\n\n[dependencies]\nutil = { path = "../util" }\n\n[features]\nfull = ["util/cli"]\n', 'bridge/src/lib.rs': '' }
   t.assert.deepStrictEqual(await suggested(`[dependencies]\n${util}`, {}, { ...patched('bridge'), ...bridge }), all)
-  // A package left with nothing keeps its binaries.
-  t.assert.deepStrictEqual(await suggested(`[dependencies]\n${util}`, {}, { 'util/src/lib.rs': undefined }), ['app/src/main.rs', 'util/src/bin/tool.rs'])
+  t.assert.deepStrictEqual(await suggested(`[dependencies]\n${util}`, {}, { 'util/src/lib.rs': undefined }), ['app/src/main.rs'])
+})
+
+test('the entries buildGitHubBundle takes are built with the features every member turns on, as `cargo build --workspace` builds them', async (t) => {
+  t.mock.method(console, 'warn', () => {})
+  const pkg = (name, rest = '') => `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n${rest}`
+  const lock = (name, deps = []) => `[[package]]\nname = "${name}"\nversion = "0.1.0"\ndependencies = ${JSON.stringify(deps)}\n`
+  const project = {
+    'Cargo.toml': '[workspace]\nmembers = ["app", "shared", "tool"]\nresolver = "2"\n',
+    'Cargo.lock': `version = 4\n\n${[lock('app', ['shared']), lock('shared'), lock('tool', ['shared'])].join('\n')}`,
+    'app/Cargo.toml': pkg('app', '\n[dependencies]\nshared = { path = "../shared" }\n'),
+    'app/src/main.rs': 'fn main() {}\n',
+    'shared/Cargo.toml': pkg('shared', '\n[features]\nextra = []\n'),
+    'shared/src/lib.rs': '#[cfg(feature = "extra")]\nmod extra;\n',
+    'shared/src/extra.rs': '',
+    // Its one binary is skipped, its dependency's feature on all the same.
+    'tool/Cargo.toml': pkg('tool', '\n[dependencies]\nshared = { path = "../shared", features = ["extra"] }\n\n[features]\ncli = []\n\n[[bin]]\nname = "tool"\nrequired-features = ["cli"]\n'),
+    'tool/src/main.rs': 'fn main() {}\n',
+  }
+  const github = async (options) => (await buildGitHubBundle({ github: GITHUB, sha: SHA, client: fakeClient(project), ...options })).bundle
+  const taken = await github()
+  t.assert.deepStrictEqual([...taken.entries], ['app/src/main.rs', 'shared/src/lib.rs'])
+  t.assert.ok(taken.sources.has('shared/src/extra.rs'))
+  // Entries given are built as `stasis bundle` builds them, with their own packages' features.
+  t.assert.ok(!(await github({ entries: [...taken.entries] })).sources.has('shared/src/extra.rs'))
 })
 
 test("cargoRoot finds a package's workspace as cargo does: the one it names, else one above it that lists or doesn't exclude it", (t) => {

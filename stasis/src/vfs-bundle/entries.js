@@ -99,7 +99,7 @@ function withoutVendor(host, real) {
 
 // Whether a required feature is surely off. Cargo resolves features for every member, whatever targets it then skips;
 // what can't be settled before layout counts as on: platform-only, `dep/feature`, and what a [patch] reaches.
-function featureOff(host, real, packages, { cargoFeatures, cargoNoDefaultFeatures, cargoAllFeatures }) {
+function featureOff(host, real, { cargoFeatures, cargoNoDefaultFeatures, cargoAllFeatures }) {
   // Another source directory would be read unhidden; the build refuses it too.
   checkVendorDir(real, '.', host)
   const { warn } = console
@@ -107,8 +107,8 @@ function featureOff(host, real, packages, { cargoFeatures, cargoNoDefaultFeature
   console.warn = () => {}
   try {
     const cargo = createCargoContext(real, {
-      // Manifests stand for their packages; the root's first, where cargo runs.
-      entries: ['Cargo.toml', ...packages.map((at) => posix.join(at, 'Cargo.toml'))],
+      // The root's package, where cargo runs: its configs and workspace are the build's.
+      entries: ['Cargo.toml'], workspace: true,
       features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, files: withoutVendor(host, real),
     })
     const reached = cargo.patchReach()
@@ -143,7 +143,7 @@ function rustEntries(host, dir, options = {}) {
     const pkg = doc.package
     const own = (rel) => posix.join(at, rel)
     const found = []
-    const add = (rels, requires = []) => found.push(...rels.map((rel) => ({ rel: own(rel), requires })))
+    const add = (rels, requires = []) => found.push(...rels.map((rel) => ({ at, rel: own(rel), requires })))
     // A [lib] is built whatever autolib or its required-features say.
     if (typeof doc.lib?.path === 'string') add([doc.lib.path])
     else if (isTomlTable(doc.lib) || pkg.autolib !== false) add(['src/lib.rs'])
@@ -165,13 +165,9 @@ function rustEntries(host, dir, options = {}) {
     return found.filter(({ rel }) => rel.endsWith('.rs') && isRustFile(rel))
   }
   const packages = (workspaceMembers(root, manifestAt, subdirs) ?? []).filter((at) => isTomlTable(manifestAt(at)?.doc.package))
-  const targets = packages.map((at) => [at, targetsOf(at)])
-  const off = targets.some(([, found]) => found.some(({ requires }) => requires.length > 0)) ? featureOff(host, real, packages, options) : () => false
-  // A package left with nothing keeps its binaries: the build resolves features only for its entries' packages.
-  const built = targets.flatMap(([at, found]) => {
-    const kept = found.filter(({ requires }) => !requires.some((feature) => off(at, feature)))
-    return (kept.length > 0 ? kept : found).map(({ rel }) => rel)
-  })
+  const targets = packages.flatMap(targetsOf)
+  const off = targets.some(({ requires }) => requires.length > 0) ? featureOff(host, real, options) : () => false
+  const built = targets.filter(({ at, requires }) => !requires.some((feature) => off(at, feature))).map(({ rel }) => rel)
   return [...new Set(built)].toSorted()
 }
 
@@ -207,7 +203,8 @@ function jsEntries(host, dir, options) {
 const KINDS = {
   js: { standIn: 'index.js', entries: jsEntries, none: 'has no package.json naming a JS entry point there, nor a next.config.*' },
   sol: { standIn: 'index.sol', entries: solidityEntries, none: 'has no .sol entry point directly in it, under contracts/, or under its source directory' },
-  rust: { standIn: 'index.rs', entries: rustEntries, none: 'has no Cargo.toml whose package, or a workspace member, has a library or a binary' },
+  // Built as `cargo build --workspace` builds them, with the features every member turns on.
+  rust: { standIn: 'index.rs', entries: rustEntries, none: 'has no Cargo.toml whose package, or a workspace member, has a library or a binary', options: { cargoWorkspace: true } },
 }
 
 const EMPTY = vfsHost(new Vfs())
@@ -222,7 +219,7 @@ export function defaultEntries(name, host, dir, packageManagers, options) {
   }
   const kind = KINDS[[...kinds][0]]
   checkVfsOptions(name, { ...options, entries: [kind.standIn], cwd: '/', host: EMPTY, fetched: false })
-  return { entries: kind.entries(host, dir, viteResolved(options)), none: kind.none }
+  return { entries: kind.entries(host, dir, viteResolved(options)), none: kind.none, options: kind.options }
 }
 
 // Where no lockfile installs dir, the tree of each lockfile installing an entry given, else one its config names.

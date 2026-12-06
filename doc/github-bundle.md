@@ -347,7 +347,8 @@ other directory entry is a Solidity one. Else:
   with `--cargo-features`, `--cargo-no-default-features` and
   `--cargo-all-features`. One whose features may be on (for some platform, a
   `dep/feature`, or those of a `[patch]`ed package or what it depends on) is
-  taken, as are a package's binaries where they are all it builds.
+  taken. The bundle is built with the features every member turns on, one
+  whose binaries are all left out too.
 
 Entries named in `stasis.config.json`'s `entries`, given or taken by default,
 are built with their options there, as in

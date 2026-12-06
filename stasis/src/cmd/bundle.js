@@ -294,13 +294,13 @@ export async function buildTealBundle({ cwd = process.cwd(), entries } = {}) {
   return codeBundle({ baseDir, entries: normalized, sources, workspaceName: 'teal-bundle', format: 'teal' })
 }
 
-export async function buildRustBundle({ cwd = process.cwd(), entries, cargo = false, cargoFeatures = [], cargoNoDefaultFeatures = false, cargoAllFeatures = false, cargoTarget = null, cargoManifests = false, env = process.env, host = diskHost, fromLockfile = false } = {}) {
+export async function buildRustBundle({ cwd = process.cwd(), entries, cargo = false, cargoFeatures = [], cargoNoDefaultFeatures = false, cargoAllFeatures = false, cargoTarget = null, cargoManifests = false, cargoWorkspace = false, env = process.env, host = diskHost, fromLockfile = false } = {}) {
   assertEntries('buildRustBundle', entries, 'rust')
   const baseDir = resolve(cwd)
   const normalized = normalizeEntries(entries, cwd)
   // One Cargo context for the walk, the edges and the bucketing, so their crate and feature decisions agree.
   const cargoCtx = createCargoContext(baseDir, {
-    entries: normalized, cargo, features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, target: cargoTarget, files: host, env, fromLockfile,
+    entries: normalized, cargo, features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, target: cargoTarget, files: host, env, fromLockfile, workspace: cargoWorkspace,
   })
   const { sources, formats, tree } = await collectRustBundle(baseDir, normalized, { cargo: cargoCtx, buildScripts: cargoManifests, host })
   if (cargoManifests) {
