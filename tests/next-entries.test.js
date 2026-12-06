@@ -276,8 +276,20 @@ test('nextAppFiles refuses pageExtensions set past an early exit in a branch the
     // A static block's `throw` fails the config's load: no build takes another list.
     static: `process.env.CHECK && class { static { throw new Error('check') } }\nexport default { pageExtensions: ${SET} }\n`,
     field: `class Unused { field = class { static { throw new Error('check') } } }\nexport default { pageExtensions: ${SET} }\n`,
+    // A jump exits only past what it targets; a function's `return`, only the function.
+    loop: early('for (const key in phase) { if (key) break; continue }'),
+    do: early('do break; while (false)'),
+    switch: early('switch (phase) { case 1: break }'),
+    label: early('dev: break dev'),
+    nested: early('[].forEach(() => { return })'),
   }
   for (const [what, source] of Object.entries(read)) t.assert.deepStrictEqual(of(join(tmp, what), source), PAGE, what)
+  const refused = {
+    throw: early("throw new Error('dev')"),
+    break: `export default () => {\n  dev: {\n    for (;;) break dev\n    return { pageExtensions: ${SET} }\n  }\n}\n`,
+    continue: `export default (phase) => {\n  do {\n    switch (phase) { case 1: continue }\n    return { pageExtensions: ${SET} }\n  } while (false)\n}\n`,
+  }
+  for (const [what, source] of Object.entries(refused)) t.assert.throws(() => of(join(tmp, what), source), /sets pageExtensions by a test the build's defines don't decide/u, what)
 }))
 
 test('nextAppFiles reads pageExtensions set on each side of a branch the build\'s defines don\'t decide', withTmp((t, tmp) => {
@@ -291,6 +303,10 @@ test('nextAppFiles reads pageExtensions set on each side of a branch the build\'
   t.assert.deepStrictEqual(of(join(tmp, 'else'), config(`if (process.env.MDX) ${SET}\nelse ${SET}`)), ['app/page.page.tsx'])
   // A function defined in a branch may never be called.
   t.assert.throws(() => of(join(tmp, 'uncalled'), config(`if (process.env.MDX) { function set() { ${SET} } } else ${SET}`)), /defines don't decide/u)
+  // Any call in a `try` block may throw to its `catch` before the set.
+  t.assert.throws(() => of(join(tmp, 'try'), config(`try { require(process.env.PLUGIN); ${SET} } catch {}`)), /defines don't decide/u)
+  // A pattern sets nothing.
+  t.assert.deepStrictEqual(of(join(tmp, 'pattern'), `${config(SET)}const { pageExtensions } = config\n`), ['app/page.page.tsx'])
 }))
 
 test('nextAppFiles follows links as Next lists the app directory', withTmp((t, tmp) => {

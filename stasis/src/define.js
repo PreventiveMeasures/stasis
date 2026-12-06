@@ -217,12 +217,13 @@ export function branchFolder(defines, program, { constants = false } = {}) {
 
 const rightRuns = (operator, left) => (operator === '&&' ? Boolean(left) : !left)
 
-// What may not run, unless the defines decide it does. A logical's right side, where they don't decide its left (which
-// they would of a `?:`'s test): decided, the right side runs, or the fold already skips it.
+// What may not run, unless the defines decide it does: a `try` block, too, where any call may throw to the `catch`. A
+// logical's right side, where they don't decide its left (which they would of a `?:`'s test): decided, the right side
+// runs, or the fold already skips it.
 const BRANCHES = {
   __proto__: null,
   IfStatement: ['consequent', 'alternate'], ConditionalExpression: ['consequent', 'alternate'], SwitchStatement: ['cases'],
-  WhileStatement: ['body'], ForStatement: ['body'], ForInStatement: ['body'], ForOfStatement: ['body'], TryStatement: ['handler'],
+  WhileStatement: ['body'], ForStatement: ['body'], ForInStatement: ['body'], ForOfStatement: ['body'], TryStatement: ['block', 'handler'],
 }
 const mayRun = (node, fold) => {
   if (node.type !== 'LogicalExpression') return BRANCHES[node.type] ?? []

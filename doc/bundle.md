@@ -303,7 +303,7 @@ stasis bundle --typescript --resources=svg,woff2 apps/web/next.config.ts
   With `--define=process.env.NODE_ENV='"production"'`, as `next build` runs,
   that is `tsx`, `ts`; with no define deciding the test, it is refused.
 - A set of `pageExtensions` in a branch the defines don't decide (an `if`, a
-  `?:`, the right side of `&&`, `||` or `??`, a `switch`, a loop or a `catch`,
+  `?:`, the right side of `&&`, `||` or `??`, a `switch`, a loop or a `try`,
   and any branch within one), or after an early exit from one (a `return`,
   `throw`, `break` or `continue`), is refused too, unless a set that surely
   runs gives the same list: else Next may take its default. A set on each side
