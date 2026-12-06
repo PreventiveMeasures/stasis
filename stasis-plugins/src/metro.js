@@ -169,11 +169,13 @@ export class StasisMetro {
     const stasis = this.#stasis
     const entries = entrySet(graph)
     const platform = graph.transformOptions?.platform
+    // Under Metro's key, as a load looks them up: under `*`, a Node lookup the run never made would fall back to Metro's.
+    const metro = bundlerLookupOf({ metro: true })
     for (const module of [...(preModules ?? []), ...graph.dependencies.values()]) {
       const modPath = diskPath(module?.path)
       if (modPath === undefined) continue
       const kind = stasis.classify(modPath)
-      for (const [specifier, target] of this.#edges(module)) stasis.addImport(modPath, specifier, target)
+      for (const [specifier, target] of this.#edges(module)) stasis.state.addImport(fileURL(modPath), specifier, fileURL(target), metro)
       if (!this.#captureRead(modPath, kind, entries.has(modPath))) continue
       for (const { file } of this.#consumedResources(module, modPath)) this.#captureRead(file, 'resource')
       if (!isAsset(module)) continue
@@ -254,7 +256,7 @@ export class StasisMetro {
     }
   }
 
-  // Metro resolved every import itself, so each edge must be the one the bundle attests: Metro's, where it keeps one apart.
+  // Metro resolved every import itself, so each edge must be the one the bundle attests for Metro.
   #assertEdges(graph, preModules) {
     const platform = graph.transformOptions?.platform ?? undefined
     const metro = bundlerLookupOf({ metro: true })
