@@ -22,7 +22,7 @@ import { installedRecords, nameAt, pinInstalled } from '../installed.js'
 import { State } from '@exodus/stasis-core/state'
 import { bundledIntegrity, readFileSyncMaybe } from '@exodus/stasis-core/state-util'
 import { checkoutCommit, detectRepo, normalizeEntries, packageLookup, packageJSONStat, packageType, parseGithubRepository, readJson, readModuleManifest, readPackageJson, readRegularFileOrNull, scopeManifestOf } from '@exodus/stasis-core/bundle-util'
-import { attestsAny, BUNDLE_FILE, bundlerKey, bundlerLookupOf, isBundlerKey, keyParts, METRO_MAIN_FIELDS, bundleFileOf, CONFIG_FILE, ROOT_FILES, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, inResources, importTargetsEqual, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, mdxFormat, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo } from '@exodus/stasis-core/util'
+import { attestsAny, BUNDLE_FILE, bundlerKey, bundlerLookupOf, isBundlerKey, keyParts, METRO_MAIN_FIELDS, viteResolutionOf, bundleFileOf, CONFIG_FILE, ROOT_FILES, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, inResources, importTargetsEqual, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, mdxFormat, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo } from '@exodus/stasis-core/util'
 import { diskHost } from '@exodus/stasis-core/host'
 import { linksOn, moduleExcluder, parsePolicy, recordedIn } from '@exodus/stasis-core/policy'
 import { compressBundleText, parseBundleBytes } from '@exodus/stasis-core/brotli'
@@ -618,8 +618,9 @@ const TURBOPACK_CONTEXTS = [
 const TURBOPACK_EXTENSIONS = ['tsx', 'ts', 'jsx', 'js', 'mjs', 'json']
 const TURBOPACK_FOREIGN_EXTENSIONS = ['js', 'json']
 
-// `next build`'s, but where the build's NODE_ENV is `next dev`'s.
-const nextMode = (define) => (define?.['process.env.NODE_ENV'] === 'development' ? 'development' : 'production')
+// `next build`'s and `vite build`'s, but where the build's NODE_ENV is their dev server's.
+const developing = (define) => define?.['process.env.NODE_ENV'] === 'development'
+const nextMode = (define) => (developing(define) ? 'development' : 'production')
 
 // The files the contexts reach, each one's imports of a file it doesn't carry itself, and the directories' manifests
 // their requests resolved through.
@@ -775,14 +776,14 @@ function readAliasesFile(baseDir, file, host) {
 }
 
 // A --mainFields/--metro build is full-scope alone, so a narrower scope is refused rather than silently ignored.
-function fieldBuildOptions(name, { cwd, scope, resources, packageJSON = false, host }) {
+function fieldBuildOptions(name, { cwd, scope, resources, packageJSON = false, vite = false, host }) {
   const resourcesGiven = resources !== undefined
   const config = scope === undefined || !resourcesGiven || !packageJSON ? readConfigFile(name, cwd, host) : null
   if (scope !== undefined && scope !== 'full') {
     throw new Error(`${name}: --scope=${scope} is not supported with --mainFields or --metro`)
   }
   if (scope === undefined && config?.scope !== undefined && config.scope !== 'full') {
-    throw new Error(`${name}: ${CONFIG_FILE} sets scope ${JSON.stringify(config.scope)}, which --mainFields and --metro don't support; pass --scope=full`)
+    throw new Error(`${name}: ${CONFIG_FILE} sets scope ${JSON.stringify(config.scope)}, which ${vite ? "--vite doesn't" : "--mainFields and --metro don't"} support; pass --scope=full`)
   }
   if (config?.packageJSON !== undefined && typeof config.packageJSON !== 'boolean') {
     throw new Error(`${name}: ${CONFIG_FILE} sets packageJSON ${JSON.stringify(config.packageJSON)}, which must be true or false`)
@@ -1551,7 +1552,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
   return { bundle, lockfile: deferredLockfile(bundle), stateBuilt: false, root: baseDir }
 }
 
-function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, manifests, scope, lockfile, conditions, mainFields, platforms, metro, metroResolver, babel, babelAliases, jsx, flow, typescript, tsconfig, resources, define, packageJSON, next, cargo, cargoFeatures, cargoNoDefaultFeatures, cargoAllFeatures, cargoTarget, cargoManifests, host = diskHost, fetched, partial = false }) {
+function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, manifests, scope, lockfile, conditions, mainFields, platforms, metro, vite, metroResolver, babel, babelAliases, jsx, flow, typescript, tsconfig, resources, define, packageJSON, next, cargo, cargoFeatures, cargoNoDefaultFeatures, cargoAllFeatures, cargoTarget, cargoManifests, host = diskHost, fetched, partial = false }) {
   if (!nonEmpty(entries)) throw new Error(`${name}: at least one entry file is required`)
   const dirError = directoryEntryError(entries, cwd, host, { fetched })
   if (dirError !== null) throw new Error(`${name}: ${dirError}`)
@@ -1564,7 +1565,7 @@ function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, mani
     mapping: mappingFile, manifests, cargo, 'cargo-features': nonEmpty(cargoFeatures), 'cargo-no-default-features': cargoNoDefaultFeatures,
     'cargo-all-features': cargoAllFeatures, 'cargo-target': cargoTarget, 'cargo-manifests': cargoManifests, scope: scope !== undefined,
     lockfile: lockfile !== undefined, conditions: nonEmpty(conditions), flow, typescript, mainFields: mainFields !== undefined,
-    metro: metro || nonEmpty(platforms), jsx, 'package-json': packageJSON, next, resources: nonEmpty(resources), define: parseDefine(name, define).size > 0,
+    metro: metro || nonEmpty(platforms), vite, jsx, 'package-json': packageJSON, next, resources: nonEmpty(resources), define: parseDefine(name, define).size > 0,
   }
   for (const [only, what, flags] of LANGUAGE_FLAGS) {
     const flag = only === kind ? undefined : flags.find((one) => on[one])
@@ -1572,7 +1573,7 @@ function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, mani
   }
   // Checked here too, so a typo surfaces with the command name rather than deep in the scan.
   if (nonEmpty(resources)) parseResourcesOption(name, resources)
-  checkCombinations(`${name}: `, { metro, conditions, mainFields, platforms, metroResolver, babel, babelAliases, typescript, tsconfig, next, scope }, partial)
+  checkCombinations(`${name}: `, { metro, vite, conditions, mainFields, platforms, metroResolver, babel, babelAliases, typescript, tsconfig, next, scope }, partial)
   if (babelAliases !== undefined && (typeof babelAliases !== 'string' || babelAliases === '')) throw new TypeError(`${name}: babelAliases must be a path to a JSON file`)
   // A platform name becomes an edge key, which Bundle/Lockfile parse refuse with a '/', and '*' is reserved.
   for (const p of metro && Array.isArray(platforms) ? platforms : []) {
@@ -1581,8 +1582,15 @@ function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, mani
     }
   }
   // Refused before anything is built (or fetched).
-  if (mainFields !== undefined || metro) fieldBuildOptions(name, { cwd, scope, resources, host })
+  if (mainFields !== undefined || metro || vite) fieldBuildOptions(name, { cwd, scope, resources, vite, host })
   return kind
+}
+
+// --vite as the conditions and mainFields it names, which every step after classifyEntries takes, its record included.
+export const viteResolved = ({ vite, ...options }) => {
+  if (!vite) return options
+  const { conditions, mainFields } = viteResolutionOf(developing(options.define))
+  return { ...options, conditions: [...new Set([...conditions, ...options.conditions ?? []])], mainFields }
 }
 
 const scannedDefine = ({ metro, define }) => (metro ? { ...METRO_RELEASE_DEFINE, ...define } : define)
@@ -1913,7 +1921,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   const pms = packageManagers.map((one) => packageManagerOf(name, one))
   if (lazy) for (const one of packageManagers) checkLazy(name, one)
   // A next.config.* entry with the files of its app, as each is read below: checked, and reached for Prisma.
-  const builds = planned.map((build) => ({ ...build, entries: withNextEntries(name, build.entries, cwd, { host: project, define: scannedDefine(build), next: build.next }) }))
+  let builds = planned.map((build) => ({ ...build, entries: withNextEntries(name, build.entries, cwd, { host: project, define: scannedDefine(build), next: build.next }) }))
   // That the Vfs can be globbed for `extra` is checked before anything is fetched.
   if (parseExtraOption(CONFIG_FILE, readConfigFile(name, cwd, project)?.extra).some((pattern) => !pattern.startsWith('!'))) checkGlob()
   const installDevDependencies = installsDevDependencies(name, cwd, project)
@@ -1927,6 +1935,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
     checkKind(name, kind, packageManagers)
     return kind
   })
+  builds = builds.map(viteResolved)
   // Checked before anything is fetched; a Solidity entry that is no .sol file is a directory, skipped where missing.
   const installs = new Set(pms.map((pm) => pm.installs))
   for (const [i, build] of builds.entries()) {
@@ -2091,7 +2100,7 @@ const entryOptionsOf = (options) => Object.fromEntries(['entries', ...Object.key
 // Not written; a JS one held to the project's stasis.lock.json as `stasis bundle` holds it.
 export async function buildBundle({ cwd = process.cwd(), env = process.env, ...given } = {}) {
   const options = { ...entryOptionsOf(given), cwd, env }
-  const built = await buildOfKind(classifyEntries('buildBundle', options), { ...options, name: 'buildBundle' })
+  const built = await buildOfKind(classifyEntries('buildBundle', options), { ...viteResolved(options), name: 'buildBundle' })
   const { root } = built
   assertPolicies('buildBundle', { bundle: built.bundle, root })
   heldOf(pinnedOf(built, root), root, { cwd, env })?.loads(built.bundle)
@@ -2310,9 +2319,10 @@ async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, ou
     const set = Object.entries(options).find(([, value]) => value !== undefined && value !== false && value !== null && !(Array.isArray(value) && value.length === 0))
     if (set) throw new TypeError(`bundleCommand: ${set[0]} can't be combined with builds (each build sets its own)`)
   }
-  const plans = (builds ?? [{}]).map((build) => ({ ...entryOptionsOf({ ...options, ...build }), policy: build.policy, cwd, env }))
+  const asked = (builds ?? [{}]).map((build) => ({ ...entryOptionsOf({ ...options, ...build }), policy: build.policy, cwd, env }))
   // --lockfile-only asks for a lockfile as --lockfile does: only a JS bundle has one.
-  const kinds = plans.map((plan) => classifyEntries('bundleCommand', { ...plan, lockfile: lockfile ?? (lockfileOnly ? LOCK_FILE : undefined) }))
+  const kinds = asked.map((plan) => classifyEntries('bundleCommand', { ...plan, lockfile: lockfile ?? (lockfileOnly ? LOCK_FILE : undefined) }))
+  const plans = asked.map(viteResolved)
   const outputsAt = (root) => [output ?? join(root, bundleFileOf(formatAt?.(root))), lockfile].filter((file) => file !== undefined && file !== '-').map((file) => resolve(cwd, file))
   // With `builds`, `extra` is the bundle's, not any build's: added to their union.
   const bundleExtra = builds !== undefined

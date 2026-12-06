@@ -313,11 +313,12 @@ describe('buildVfsBundle with each package manager', { concurrency: true }, () =
         }
       })
 
-      test('packageJSON, mainFields, metro and node_modules scope match the real install too', async (t) => {
+      test('packageJSON, mainFields, vite, metro and node_modules scope match the real install too', async (t) => {
         const { installedCopy } = oracles[packageManager]
         const variants = [
           [['--package-json', '--scope=full'], { packageJSON: true, scope: 'full' }],
           [['--mainFields=browser,main'], { mainFields: ['browser', 'main'] }],
+          [['--vite'], { vite: true }],
           [['--scope=node_modules'], { scope: 'node_modules' }],
           [['--metro', '--platforms=ios,android', '--package-json'], { metro: true, platforms: ['ios', 'android'], packageJSON: true }],
         ]

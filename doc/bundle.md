@@ -6,7 +6,7 @@ without executing anything: the static counterpart of
 Native app, a library's entry points).
 
 ```sh
-stasis bundle [--deptree] [--scope=(node_modules|full)] [--conditions=cond1,cond2] [--mainFields=field1,field2] [--jsx] [--flow] [--typescript [--tsconfig=path/to/tsconfig.json]] [--resources=ext,ext] [--define=K=V ...] [--package-json] [--next] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.(js|ts|jsx|tsx|css|mdx) ...
+stasis bundle [--deptree] [--scope=(node_modules|full)] [--conditions=cond1,cond2] [--mainFields=field1,field2|--vite] [--jsx] [--flow] [--typescript [--tsconfig=path/to/tsconfig.json]] [--resources=ext,ext] [--define=K=V ...] [--package-json] [--next] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.(js|ts|jsx|tsx|css|mdx) ...
 stasis bundle [--deptree] --metro [--metro-resolver] [--babel|--babel-aliases=path/to/aliases.json] --platforms=ios,android [--platforms=web] [--typescript [--tsconfig=path/to/tsconfig.json]] [--resources=ext,ext] [--define=K=V ...] [--package-json] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.(js|ts|jsx|tsx|css) ...
 stasis bundle [--deptree] [--babel] [--metro-resolver] [--flow] [--cargo] [--cargo-target=(triple|host)] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--add] [--format=(br|tgz)] [--output=(path|-)] [entry ...]   # the entries' options from stasis.config.json
 ```
@@ -21,9 +21,10 @@ For Solidity, PHP, Bash, Rust and TEAL, see [Other languages](#other-languages).
 | `--deptree` | Lay out the dependencies from the lockfile, with nothing installed, see [Dependencies from the lockfile](#dependencies-from-the-lockfile---deptree). JS and Solidity. |
 | `--lockfile=path` | Also write a `stasis.lock.json` attesting every bundled file, see [Companion lockfile](#companion-lockfile---lockfile). |
 | `--lockfile-only` | Write only the lockfile, see [Companion lockfile](#companion-lockfile---lockfile). Not with `--output`, `--add`, `--format` or `--brotli-quality`. |
-| `--scope` | `full` (default) or `node_modules`, as for `stasis run`. `--mainFields`/`--metro` are always full scope and refuse any other, given here or by the cwd's [`stasis.config.json`](file-formats.md#stasisconfigjson) (which `--scope=full` overrides). |
+| `--scope` | `full` (default) or `node_modules`, as for `stasis run`. `--mainFields`/`--vite`/`--metro` are always full scope and refuse any other, given here or by the cwd's [`stasis.config.json`](file-formats.md#stasisconfigjson) (which `--scope=full` overrides). |
 | `--conditions=a,b` | Extra `exports`/`imports` resolution conditions, see [Conditions](#conditions). |
 | `--mainFields=a,b` | Legacy package entry fields to honor, in order (`react-native,browser,main`), see [Resolution](#resolution). |
+| `--vite` | Resolve as `vite build`'s client build does: Vite's conditions and `mainFields`, see [Vite](#vite---vite). Not with `--mainFields`, `--metro`, `--next` or `--scope=node_modules`. |
 | `--metro --platforms=ios,android` | Resolve as Metro does and build as its release build does, see [Metro](#metro---metro). |
 | `--metro-resolver` | With `--metro`: resolve through the project's own `metro-resolver` instead of the built-in approximation. |
 | `--babel` | With `--metro`: resolve through the import aliases of the project's `babel.config.*` (`babel-plugin-module-resolver`). See [Metro](#metro---metro). |
@@ -35,7 +36,7 @@ For Solidity, PHP, Bash, Rust and TEAL, see [Other languages](#other-languages).
 | `--resources=png,svg` | Carry reached non-code files as resources instead of failing on them; replaces `stasis.config.json`'s `resources`. See [Resources and manifests](#resources-and-manifests). |
 | `--define=K=V` | A global's value in the build (`__DEV__=false`); repeatable. See [Defines](#defines---define). |
 | `--package-json` | Also bundle each bundled module's `package.json`, see [Resources and manifests](#resources-and-manifests). |
-| `--next` | With a `next.config.*` entry: also carry what `next build` and `next start` read besides the app's imports (Next, its per-platform builds, its configs, what Turbopack resolves of the app), see [Next.js toolchain](#nextjs-toolchain---next). Not with `--metro`, `--mainFields` or `--scope=node_modules`. |
+| `--next` | With a `next.config.*` entry: also carry what `next build` and `next start` read besides the app's imports (Next, its per-platform builds, its configs, what Turbopack resolves of the app), see [Next.js toolchain](#nextjs-toolchain---next). Not with `--metro`, `--mainFields`, `--vite` or `--scope=node_modules`. |
 | `--brotli-quality=0..11` | Compression level, default `6`. |
 
 `stasis.config.json` also sets:
@@ -197,8 +198,8 @@ the command line, and a list (`platforms`, `conditions`, `mainFields`,
 `resources`, `cargo-features`, `define`) also an array of strings. `output`,
 `lockfile`, `lockfile-only`, `brotli-quality`, `add` and `deptree` can only be
 flags. `stasis build` reads an entry's `jsx`, `flow`, `define`,
-`metro`/`platforms`, and `conditions`/`mainFields` where the bundle records
-none for it, from the config a bundle carries (see
+`metro`/`platforms`, and `conditions`/`mainFields`/`vite` where the bundle
+records none for it, from the config a bundle carries (see
 [build](build.md#entry-options-stasisconfigjson)).
 
 - `stasis bundle` with no entries bundles every entry named there; an entry
@@ -217,15 +218,14 @@ none for it, from the config a bundle carries (see
   and merged as `--add` merges; their paths must be relative to the same root.
   An import they resolve apart keeps each resolution, none under `"*"`, which
   every lookup missing its own key falls back to: a bundler's (`--mainFields`,
-  `--metro`) under its conditions and `mainFields`, which
+  `--vite`, `--metro`) under its conditions and `mainFields`, which
   [`stasis build`](build.md) of its entry looks up, and a Node build's under
   Node's conditions, which `stasis run` and `stasis build --platform=node` look
   up, a run under other conditions (`--conditions`, `--no-addons`) included,
   never a bundler's (see [`imports`](file-formats.md#stasiscodebr)). So does
   one a Node build resolves under `require()` and `import()` apart, or misses,
-  where a bundler resolves it. So an app built with
-  `--conditions=browser,production --mainFields=browser,module,main`, as
-  Vite's client build resolves, shares a bundle with a worker built with other
+  where a bundler resolves it. So an app built with [`--vite`](#vite---vite)
+  shares a bundle with a worker built with other
   conditions, and with the services they share code with. The bundle and its
   lockfile record the conditions and `mainFields` of each entry built with any
   (see [`entryOptions`](file-formats.md#stasislockjson)), so
@@ -547,6 +547,7 @@ conditions, `main`, extension and index probing.
 - `--mainFields=react-native,browser,main` honors legacy package entry fields
   in that order, including the `browser` field's object form (file redirection
   and `false` stubs).
+- `--vite` resolves as Vite's client build does, see [Vite](#vite---vite).
 
 A file can import its own package by name (`app/util` from a file of `app`),
 through that package's `exports` alone, before any `node_modules`, as Node,
@@ -575,6 +576,28 @@ only one of a file's `require()` and `import()` leaves the root, the other's
 edge is kept. An import inside the root for one `--platforms` target and
 outside it for another fails the build.
 
+### Vite (`--vite`)
+
+`--vite` (`"vite": true` in an [entry's options](#entry-options-stasisconfigjson))
+resolves as `vite build` resolves an app for the browser, with Vite's own
+defaults (`defaultClientConditions`, `defaultClientMainFields`):
+
+- conditions `module`, `browser` and the mode's, beside `import` or
+  `require` and `default`. The mode is `production`, as `vite build`'s, or
+  `development` where the build's [define](#defines---define) gives
+  `process.env.NODE_ENV` that value, as Vite's dev server does.
+- `mainFields` `browser`, `module`, `jsnext:main`, `jsnext`, then `main`.
+
+So it is `--conditions=browser,production
+--mainFields=browser,module,jsnext:main,jsnext,main`, and is recorded as that
+for [`stasis build`](build.md) (see
+[`entryOptions`](file-formats.md#stasislockjson)). `--conditions` adds to
+Vite's, as a config spreading `defaultClientConditions` into
+`resolve.conditions` does; a config listing its own `resolve.conditions` or
+`resolve.mainFields` instead is built with `--conditions` and `--mainFields`.
+Vite's `resolve.alias` is not read. An SSR build (`vite build --ssr`) leaves
+its dependencies to Node by default, so its entry is built without `--vite`.
+
 ### Resolved and named files
 
 A string literal's `require.resolve('x')` resolves as `require('x')` does, and
@@ -593,6 +616,7 @@ always matches):
 | - | - |
 | Node (default) | `node`, `import` or `require`, `module-sync`, `node-addons`, then `--conditions` |
 | `--mainFields` | `import` or `require`, `module`, then `--conditions` |
+| `--vite` | `import` or `require`, `module`, `browser`, `production` (or `development`), then `--conditions` |
 | `--next`, beside Node's | `import` or `require`, `module`, the mode's, and each Turbopack context's (see [`--next`](#nextjs-toolchain---next)) |
 | `--metro`, `--metro --metro-resolver` | `import` or `require`, `react-native`, and `browser` on `web` |
 
@@ -605,8 +629,8 @@ branch, both `require()`d and `import()`ed) is kept under the resolving one's
 conditions, and misses the other way under `--bundle=load` too (see
 [`imports`](file-formats.md)).
 
-Under `--mainFields` and `--metro`, `import` or `require` follows the importing
-file's format. `uuid` 9, whose `exports` lists `node` first, resolves to its
+Under `--mainFields`, `--vite` and `--metro`, `import` or `require` follows the
+importing file's format. `uuid` 9, whose `exports` lists `node` first, resolves to its
 `browser` target under `--mainFields=browser,module,main --conditions=browser`,
 and under `--metro` to the first of its `react-native`, `default` and, on
 `web`, `browser` targets. `--metro-resolver` is given `react-native` and adds
