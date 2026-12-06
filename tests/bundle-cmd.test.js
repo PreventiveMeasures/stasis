@@ -4690,6 +4690,40 @@ test('buildBundle --metro traces its configs as Node runs them, with all they im
   t.assert.ok(![...bundle.sources.keys()].some((rel) => rel.endsWith('.m')), 'no native walk of a package only a config runs')
 }))
 
+test('buildBundle --metro parses no file the toolchain names by require.resolve() as Node code: Metro bundles those, Flow and all', withTmp(async (t, tmp) => {
+  // React Native's Metro config require.resolve's InitializeCore for Metro to run first, and js-polyfills its polyfills
+  // for Metro to prepend: Flow, which Metro's Babel strips and Node can't parse.
+  jsProject(tmp, {
+    'index.js': 'export default 1\n',
+    'metro.config.js': "const { getDefaultConfig } = require('@react-native/metro-config')\nmodule.exports = getDefaultConfig(__dirname)\n",
+    'aliases.json': '{}',
+  }, { name: 'app', version: '0.0.0' })
+  const INITIALIZE_CORE = 'node_modules/react-native/Libraries/Core/InitializeCore.js'
+  const SET_UP_TIMERS = 'node_modules/react-native/Libraries/Core/setUpTimers.js'
+  const METRO_CONFIG = 'node_modules/@react-native/metro-config/dist/index.js'
+  writeTree(tmp, {
+    'node_modules/@react-native/metro-config/package.json': { name: '@react-native/metro-config', version: '0.82.0', main: 'dist/index.js' },
+    [METRO_CONFIG]: [
+      "const polyfills = require('@react-native/js-polyfills')",
+      "exports.getDefaultConfig = () => ({ serializer: { getModulesRunBeforeMainModule: () => [require.resolve('react-native/Libraries/Core/InitializeCore')], getPolyfills: polyfills } })",
+      '',
+    ].join('\n'),
+    'node_modules/@react-native/js-polyfills/package.json': { name: '@react-native/js-polyfills', version: '0.82.0' },
+    'node_modules/@react-native/js-polyfills/index.js': "module.exports = () => [require.resolve('./error-guard.js')]\n",
+    'node_modules/@react-native/js-polyfills/error-guard.js': '// @flow\nconst guard: {} = {}\nglobal.ErrorUtils = guard\n',
+    'node_modules/react-native/package.json': { name: 'react-native', version: '0.82.0' },
+    [INITIALIZE_CORE]: "'use strict'\nrequire('./setUpTimers')\n",
+    [SET_UP_TIMERS]: '// @flow\nconst timers: Array<mixed> = []\nmodule.exports = timers\n',
+  })
+  const bundle = await buildBundle({ cwd: tmp, entries: ['index.js'], metro: true, platforms: ['ios'], babelAliases: 'aliases.json' })
+  // Node loads the config and React Native's, not what they name for Metro: none of it scanned or carried as Node's.
+  t.assert.equal(bundle.formats.get(METRO_CONFIG), 'commonjs')
+  for (const rel of [INITIALIZE_CORE, SET_UP_TIMERS]) t.assert.equal(bundle.sources.has(rel), false, rel)
+  t.assert.deepStrictEqual(Object.fromEntries(bundle.imports.get('require, node, node-addons, module-sync').get(METRO_CONFIG)), { '@react-native/js-polyfills': 'node_modules/@react-native/js-polyfills/index.js' })
+  // The polyfill Metro prepends, as Metro's.
+  t.assert.equal(bundle.formats.get('node_modules/@react-native/js-polyfills/error-guard.js'), 'generic-javascript')
+}))
+
 test('buildBundle --metro keeps Node\'s edges of a file the configs and the app both reach apart from Metro\'s, as the plugin\'s run records them', withTmp(async (t, tmp) => {
   // The run records the package's edges twice: Metro's under '*', Node's (the config's require of
   // it) under Node's conditions. Folded into Metro's where they agree, Node's would be lost.
