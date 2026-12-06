@@ -4,8 +4,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { diskHost } from '@exodus/stasis-core/host'
 import { classifyFormat, isForbiddenFile, isPathWithin, JS_EXTENSIONS, memoized, splitNodeModulesPath, toPosix } from '@exodus/stasis-core/util'
 import { babelNamedModules, parseModule, readLists, requireFrom, standardizeBabelName } from './cmd/bundle.js'
-import { isNextConfig } from './next-entries.js'
-import { isFile, locatePackage, parseJsonc, readManifest, tsconfigFiles } from './resolve-typescript.js'
+import { WRAPPERS, branchFolder, parseDefine, walkFolded } from './define.js'
+import { isNextConfig, setsOf } from './next-entries.js'
+import { isFile, loadTsconfigCompilerOptions, locatePackage, parseJsonc, readManifest, tsconfigFiles } from './resolve-typescript.js'
 import { getParser, literalSpec, Scan, walkAst } from './scan.js'
 
 // Under `next` (doc/bundle.md#nextjs-toolchain---next): what `next build` and `next start` read of a Next.js app
@@ -185,16 +186,41 @@ function babelNames(label, file, host) {
   return [...namedIn(config, 'plugins').map((name) => standardizeBabelName('plugin', name)), ...namedIn(config, 'presets').map((name) => standardizeBabelName('preset', name))]
 }
 
-// next.config's typescript.tsconfigPath, where it sets one: a string, else refused.
-function tsconfigPathOf(label, configFile, host) {
-  let path = 'tsconfig.json'
-  walkAst(parseModule(configFile, host), (node) => {
-    if (node.type !== 'Property' || node.computed || (node.key.name ?? node.key.value) !== 'tsconfigPath') return
-    const value = literalSpec(node.value)
-    if (value === null) throw new Error(`${label} sets typescript.tsconfigPath other than as a string (at offset ${node.value.start})`)
-    path = value
+// How a tsconfig aliases imports. Order counts only among patterns of one prefix, where the first listed wins.
+const aliasRank = ([key]) => (key.includes('*') ? `${key.split('*')[0]}*` : key)
+function aliasesOf(file, host) {
+  const { paths, pathsBasePath, baseUrl } = loadTsconfigCompilerOptions(file, host)
+  const ranked = Object.entries(paths ?? {}).toSorted((a, b) => (aliasRank(a) < aliasRank(b) ? -1 : aliasRank(a) > aliasRank(b) ? 1 : 0))
+  return JSON.stringify([baseUrl, baseUrl ?? pathsBasePath, ranked]).replaceAll('${configDir}', dirname(file))
+}
+
+// Each tsconfig next.config's typescript.tsconfigPath may name, read as pageExtensions is, with Next's default where no
+// set surely runs. They must alias alike: Next resolves the app's imports by one of them.
+function tsconfigsOf(label, configFile, { host, defines, shown }) {
+  const program = parseModule(configFile, host)
+  const fold = branchFolder(defines, program, { constants: true })
+  const paths = new Set()
+  const take = (value) => {
+    while (WRAPPERS.has(value.type)) value = value.expression
+    if (value.type === 'ConditionalExpression') {
+      for (const side of fold?.(value)?.slice(1) ?? [value.consequent, value.alternate]) take(side)
+      return
+    }
+    const path = literalSpec(value)
+    if (path === null) throw new Error(`${label} sets typescript.tsconfigPath other than as a string (at offset ${value.start})`)
+    paths.add(path)
+  }
+  const surely = walkFolded(fold, program, (node) => {
+    const values = setsOf(node, 'tsconfigPath')
+    for (const value of values) take(value)
+    return values.length > 0
   })
-  return path
+  if (!surely) paths.add('tsconfig.json')
+  const tsconfigs = [...paths].map((path) => join(dirname(configFile), path)).filter((file) => isFile(file, host))
+  if (new Set(tsconfigs.map((file) => aliasesOf(file, host))).size > 1) {
+    throw new Error(`${label} may set typescript.tsconfigPath to ${tsconfigs.map(shown).join(' or ')}, whose baseUrl or paths alias imports differently: define what decides which, or set it once`)
+  }
+  return tsconfigs
 }
 
 // What an extensionless bin script, which the scan takes for a leaf, requires by a literal.
@@ -212,7 +238,8 @@ function binRequires(file, host) {
 // What a Next app needs read besides its imports: `packages` carried whole, `roots` traced as Node code, `files` as
 // they are. `nexts`, each app's Next, whether `next start` compiles its next.config (a next.config.ts) with Next's SWC,
 // and which bundlers `next build` may run (`turbopack`, `webpack`); `started`, the files of `files` `next start` reads.
-export function nextToolchain(name, apps, { host = diskHost, root, shown = (path) => path } = {}) {
+export function nextToolchain(name, apps, { host = diskHost, root, define, shown = (path) => path } = {}) {
+  const defines = parseDefine(name, define)
   const packages = new Set()
   const roots = new Set()
   const files = new Set()
@@ -251,8 +278,8 @@ export function nextToolchain(name, apps, { host = diskHost, root, shown = (path
       if (file === undefined) console.warn(`[stasis] ${shown(from)} names ${plugin}, which isn't installed for it; --next carries nothing of it`)
       else roots.add(file)
     }
-    const tsconfig = join(dir, tsconfigPathOf(label, configFile, host))
-    if (isFile(tsconfig, host)) for (const file of tsconfigFiles(tsconfig, host)) files.add(file)
+    const tsconfigs = tsconfigsOf(label, configFile, { host, defines, shown })
+    for (const tsconfig of tsconfigs) for (const file of tsconfigFiles(tsconfig, host)) files.add(file)
     // Which it compiles next.config.ts by, whatever tsconfigPath says.
     if (compiles && isFile(join(dir, 'tsconfig.json'), host)) {
       for (const file of tsconfigFiles(join(dir, 'tsconfig.json'), host)) {
@@ -261,7 +288,7 @@ export function nextToolchain(name, apps, { host = diskHost, root, shown = (path
       }
     }
     // Next sets TypeScript up for an app with a tsconfig, or TypeScript among its files.
-    if (isFile(tsconfig, host) || entries.some((entry) => TS_FILE.test(entry) && !DECLARATION.test(entry))) {
+    if (tsconfigs.length > 0 || entries.some((entry) => TS_FILE.test(entry) && !DECLARATION.test(entry))) {
       for (const [pkg, names] of TYPESCRIPT_SETUP) {
         const pkgDir = installedDir(host, dir, pkg)
         if (pkgDir !== null) for (const file of existing(host, pkgDir, names)) files.add(file)
@@ -381,9 +408,9 @@ function deployedOf(scanner, { nexts, started, reached, host, packageDir, platfo
 // TypeScript config's loader resolves its imports as TypeScript does); with what's carried whole, closed over the
 // per-platform packages of every package reached, the app's (`reached`) too. `present` drops what excludeModules
 // excludes.
-export function traceNextToolchain(name, entries, { host = diskHost, root, reached = [], excludes = null, typescript = false, typescriptPaths = null, memo = null, shown } = {}) {
+export function traceNextToolchain(name, entries, { host = diskHost, root, define, reached = [], excludes = null, typescript = false, typescriptPaths = null, memo = null, shown } = {}) {
   const apps = entries.filter(isNextConfig).map((configFile) => ({ configFile, entries: entries.filter((entry) => isPathWithin(dirname(configFile), entry)) }))
-  const { packages, roots, files, nexts, started } = nextToolchain(name, apps, { host, root, shown })
+  const { packages, roots, files, nexts, started } = nextToolchain(name, apps, { host, root, define, shown })
   const present = (path) => excludes?.(path, { installed: true }) === undefined
   const manifestOf = memoized((dir) => readManifest(join(dir, 'package.json'), host) ?? {})
   const packageDir = (file) => {

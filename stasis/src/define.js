@@ -271,40 +271,34 @@ function exitOf(statement, fold) {
 const LISTS = { __proto__: null, Program: 'body', BlockStatement: 'body', StaticBlock: 'body', SwitchCase: 'consequent' }
 const hoisted = (statement) => (statement.declaration ?? statement).type === 'FunctionDeclaration'
 
-// A walkAst visitor by `fold` (branchFolder's, or null): what the defines keep from running goes unwalked, and each node
-// walked is given to `visit` with the branch the defines don't decide that it lies in, the outermost; undefined where it
-// surely runs. A branch they decide within one they don't may not run either.
-export function foldedVisitor(fold, visit) {
-  const maybe = new WeakMap()
-  const unrun = new WeakSet()
-  const mark = (child, branch) => {
-    if (Array.isArray(child)) for (const each of child) mark(each, branch)
-    else if (typeof child?.type === 'string') maybe.set(child, branch)
-  }
-  // Past a statement that may exit, the rest of its list may not run; past one that surely does, it never does. A
-  // function declaration, hoisted, is before either.
-  const cut = (list) => {
-    let after
-    for (const statement of list) {
-      if (hoisted(statement)) continue
-      if (after === SURELY) unrun.add(statement)
-      else if (after !== undefined) maybe.set(statement, after)
-      else after = exitOf(statement, fold)
+// Walks `node`, skipping what `fold` (branchFolder's, or null) keeps from running and what follows a sure exit.
+// `visit(node, branch)` tells whether `node` sets what's read, `branch` being the outermost undecided branch around it.
+// Returns whether a set surely runs: outside any branch, or on each side of an `if` or `?:`.
+export function walkFolded(fold, node, visit) {
+  const sets = (at, branch) => {
+    if (Array.isArray(at)) return at.reduce((surely, child) => sets(child, branch) || surely, false)
+    if (typeof at?.type !== 'string') return false
+    const kept = fold?.(at)
+    if (kept !== undefined) return sets(kept, branch)
+    let surely = Boolean(visit(at, branch))
+    const may = mayRun(at, fold)
+    for (const [key, child] of Object.entries(at)) {
+      if (!SKIP_KEYS.has(key) && !may.includes(key)) surely = (key === LISTS[at.type] ? list(child, branch) : sets(child, branch)) || surely
     }
+    const sides = may.map((key) => sets(at[key], branch ?? at))
+    if (at.type === 'IfStatement' || at.type === 'ConditionalExpression') surely ||= sides.every(Boolean)
+    // A function defined in a branch may never be called.
+    return surely && !(FUNCTIONS.has(at.type) && branch !== undefined)
   }
-  return (node) => {
-    if (unrun.has(node)) return []
-    const branch = maybe.get(node)
-    const kept = fold?.(node)
-    if (kept !== undefined) {
-      if (branch !== undefined) mark(kept, branch)
-      return kept
+  const list = (statements, branch) => {
+    let surely = false
+    let exit
+    for (const statement of statements) {
+      if (hoisted(statement) || exit === undefined) surely = sets(statement, branch) || surely
+      else if (exit !== SURELY) sets(statement, branch ?? exit)
+      if (!hoisted(statement)) exit ??= exitOf(statement, fold)
     }
-    if (branch !== undefined) for (const child of Object.values(node)) mark(child, branch)
-    else {
-      for (const key of mayRun(node, fold)) mark(node[key], node)
-      if (node.type in LISTS) cut(node[LISTS[node.type]])
-    }
-    visit(node, branch)
+    return surely
   }
+  return sets(node, undefined)
 }

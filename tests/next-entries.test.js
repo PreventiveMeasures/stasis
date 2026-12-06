@@ -280,6 +280,19 @@ test('nextAppFiles refuses pageExtensions set past an early exit in a branch the
   for (const [what, source] of Object.entries(read)) t.assert.deepStrictEqual(of(join(tmp, what), source), PAGE, what)
 }))
 
+test('nextAppFiles reads pageExtensions set on each side of a branch the build\'s defines don\'t decide', withTmp((t, tmp) => {
+  const of = (dir, source) => {
+    writeTree(dir, { 'app/page.tsx': '', 'app/layout.tsx': '', 'app/page.page.tsx': '', 'next.config.mjs': source })
+    return nextAppFiles('t', join(dir, 'next.config.mjs'))
+  }
+  const SET = "config.pageExtensions = ['page.tsx']"
+  const config = (code) => `const config = {}\n${code}\nexport default config\n`
+  t.assert.deepStrictEqual(of(join(tmp, 'ternary'), "export default process.env.MDX ? { pageExtensions: ['page.tsx'] } : { pageExtensions: ['page.tsx'] }\n"), ['app/page.page.tsx'])
+  t.assert.deepStrictEqual(of(join(tmp, 'else'), config(`if (process.env.MDX) ${SET}\nelse ${SET}`)), ['app/page.page.tsx'])
+  // A function defined in a branch may never be called.
+  t.assert.throws(() => of(join(tmp, 'uncalled'), config(`if (process.env.MDX) { function set() { ${SET} } } else ${SET}`)), /defines don't decide/u)
+}))
+
 test('nextAppFiles follows links as Next lists the app directory', withTmp((t, tmp) => {
   writeTree(tmp, { 'shared/routes/page.tsx': '', 'shared/layout.tsx': '' })
   const app = join(tmp, 'web')

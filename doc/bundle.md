@@ -306,7 +306,8 @@ stasis bundle --typescript --resources=svg,woff2 apps/web/next.config.ts
   `?:`, the right side of `&&`, `||` or `??`, a `switch`, a loop or a `catch`,
   and any branch within one), or after an early exit from one (a `return`,
   `throw`, `break` or `continue`), is refused too, unless a set that surely
-  runs gives the same list: else Next may take its default.
+  runs gives the same list: else Next may take its default. A set on each side
+  of an `if` or `?:` surely runs.
 
   ```js
   const config = {}
@@ -398,11 +399,16 @@ nothing installed:
   `postcss`; a Babel config (`.babelrc*`, `babel.config.*`) and the plugins and
   presets it names; `tailwind.config.*`, `jsconfig.json`; the nearest
   `.browserslistrc` or `browserslist`; and the `tsconfig.json` (or
-  `typescript.tsconfigPath`, which must be a string) with each config it
-  `extends`. A plugin's own imports are followed, as Next's are; one that a
-  config names but isn't installed is warned of and left out. A YAML PostCSS
-  config is refused, its plugins unread: write it as `postcss.config.mjs` or
-  JSON.
+  `typescript.tsconfigPath`) with each config it `extends`. A plugin's own
+  imports are followed, as Next's are; one that a config names but isn't
+  installed is warned of and left out. A YAML PostCSS config is refused, its
+  plugins unread: write it as `postcss.config.mjs` or JSON.
+- **`typescript.tsconfigPath`**, a string or a `?:` of strings, read by the
+  build's defines as `pageExtensions` is (see
+  [Next.js apps](#nextjs-apps-nextconfig)). Where they don't decide it, each
+  side is carried, and `tsconfig.json` where no set surely runs (as after
+  `if (phase !== 'phase-production-build') return {}`), if the tsconfigs alias
+  imports alike (the same `baseUrl` and `paths`); else it is refused.
 - **The root**: each `package.json`, `pnpm-workspace.yaml`, `lerna.json` and
   lockfile from the app's directory up to the bundle's root, which Next finds
   its root by, so no `outputFileTracingRoot` is needed.
