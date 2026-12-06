@@ -172,6 +172,12 @@ export function nextAppFiles(name, configFile, { host = diskHost, define, shown 
   if (other !== undefined) throw new Error(`${name}: ${shown(join(dir, other))} is one of the app's entries by ${shown(configFile)}'s pageExtensions, and no JS/TS, MDX or Markdown file the scan can follow: name the app's entries instead`)
   if (plugins.size > 0) for (const at of [dir, join(dir, 'src')]) for (const file of filesIn(host, at, MDX_COMPONENTS)) add(at, file)
   if (nextra) {
+    // As the scan reads them: `.md` as Markdown, `.mdx` as MDX.
+    walkAst(program, (node) => {
+      for (const format of setsOf(node, 'mdxOptions').flatMap((options) => setsOf(options, 'format'))) {
+        if (literalSpec(format) !== 'detect') throw new Error(`${name}: ${shown(configFile)} sets nextra's mdxOptions.format other than 'detect' (at offset ${format.start}), which stasis doesn't read`)
+      }
+    })
     const contents = NEXTRA_CONTENT.map((sub) => join(dir, sub)).filter((path) => isDir(path, host))
     if (contents.length > 1) throw new Error(`${name}: ${shown(configFile)}: its app has both ${contents.map(shown).join(' and ')}, of which nextra takes one: keep one`)
     for (const content of contents) {

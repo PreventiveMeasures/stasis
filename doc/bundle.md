@@ -315,7 +315,9 @@ stasis bundle --typescript --resources=svg,woff2 apps/web/next.config.ts
   `_meta` files of `content` or `src/content`, and the `_meta` files of `app`
   outside `_…` and `[…]` folders. An image nextra imports from Markdown
   (`![](./shot.png)`) isn't followed: name it in
-  [`extra`](file-formats.md#stasisconfigjson).
+  [`extra`](file-formats.md#stasisconfigjson). An `mdxOptions.format` other
+  than `'detect'` (nextra's default) is refused: stasis reads `.md` as
+  Markdown and `.mdx` as MDX, as `'detect'` does.
 - The config is read by the build's [defines](#defines---define), as the scan
   folds a test: a branch they keep from running sets nothing, and of a `?:`
   they decide, the side taken is the value. The test may read a `const` at the

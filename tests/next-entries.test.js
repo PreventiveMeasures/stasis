@@ -183,7 +183,9 @@ const nextraTree = {
 const NEXTRA_FILES = ['app/_meta.global.ts', 'app/blog/_meta.tsx', 'app/blog/page.mdx', 'app/page.tsx', 'content/guide/_meta.js', 'content/guide/setup.md', 'content/index.mdx', 'mdx-components.tsx', 'src/mdx-components.js']
 
 test('nextAppFiles takes what an MDX plugin compiles: nextra\'s pages, content and _meta files, and mdx-components', withTmp((t, tmp) => {
-  t.assert.deepStrictEqual(filesOf(join(tmp, 'nextra'), { ...nextraTree, 'next.config.mjs': "import nextra from 'nextra'\nexport default nextra({})({ pageExtensions: ['tsx'] })\n" }), NEXTRA_FILES)
+  const config = (options) => `import nextra from 'nextra'\nexport default nextra(${options})({ pageExtensions: ['tsx'] })\n`
+  t.assert.deepStrictEqual(filesOf(join(tmp, 'nextra'), { ...nextraTree, 'next.config.mjs': config("{ mdxOptions: { format: 'detect' } }") }), NEXTRA_FILES)
+  t.assert.throws(() => filesOf(join(tmp, 'nextra'), { 'next.config.mjs': config("{ mdxOptions: { format: 'mdx' } }") }), /^Error: t: .*next\.config\.mjs sets nextra's mdxOptions\.format other than 'detect' \(at offset \d+\), which stasis doesn't read$/u)
   const inSrc = Object.fromEntries(Object.entries(nextraTree).map(([file, content]) => [file.replace(/^content\//u, 'src/content/'), content]))
   const required = { 'next.config.js': "module.exports = require('nextra')({})({})\n" }
   t.assert.deepStrictEqual(filesOf(join(tmp, 'src'), { ...inSrc, ...required }, 'next.config.js'), NEXTRA_FILES.map((file) => file.replace(/^content\//u, 'src/content/')).toSorted())
