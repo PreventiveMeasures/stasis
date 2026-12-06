@@ -1735,9 +1735,8 @@ test('validate: a github-bundle\'s Prisma Client, which its repository doesn\'t 
   t.assert.equal(tampered.status, 'invalid')
   t.assert.deepStrictEqual(tampered.problems, [{ path: 'src/generated/prisma/internal/class.ts', kind: 'differs', of: 'own', reason: 'generated' }])
 
-  // An edge runtime's client, which carries the query compiler of the prisma its lockfile installs (its bindings, and
-  // the `.wasm` it imports as `./query_compiler_fast_bg.wasm?module`, a WASM module, with no `resources`): generated as
-  // copied from there.
+  // An edge runtime's client: its query compiler's bindings and `.wasm` (a WASM module, `?module`, no `resources`),
+  // generated as copied from the prisma its lockfile installs.
   const compiler = 'vendor/prisma/build/query_compiler_fast_bg.postgresql'
   const edge = { ...PRISMA_REPO, 'prisma/schema.prisma': PRISMA_REPO['prisma/schema.prisma'].replace('  output', '  runtime  = "workerd"\n  output'), [`${compiler}.wasm`]: '\0asm stand-in', [`${compiler}.mjs`]: 'export default {}\n',
     'vendor/client/package.json': json({ name: '@prisma/client', version: '7.9.0', exports: { './runtime/client': './runtime/client.js', './runtime/wasm-compiler-edge': './runtime/client.js' } }) }

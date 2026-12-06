@@ -19,9 +19,8 @@ const CJS_FORMATS = new Set(['commonjs', 'commonjs-typescript'])
 
 const WASM = 'wasm'
 const WASM_EXT = '.wasm'
-// Resources resolved to with no format: a `.node`, which Node loads past the hooks (process.dlopen), and a `.wasm`, which
-// code reads by its path or the load hook serves as Node's WASM module.
-const UNSERVED_EXTS = new Set(['.node', WASM_EXT])
+// Resolved with no format: Node dlopens a `.node` past the hooks, and the load hook serves a `.wasm` itself.
+const FORMATLESS_EXTS = new Set(['.node', WASM_EXT])
 
 function assertNodeFormat(format, url) {
   if (NODE_FORMATS.has(format)) return
@@ -294,7 +293,7 @@ function load(url, context, nextLoad) {
   if (state?.config.loadBundle) {
     if (!inScope(state, url)) return nextLoad(url, context)
     const { source, format } = state.getFile(url)
-    // Node's own WASM module, a resource of the bundle's: served as one, which a require() refuses as Node's does.
+    // Served as Node's WASM module; a require() of it fails as it does without stasis.
     if (RESOURCE_FORMATS.has(format) && extname(url) === WASM_EXT) {
       servedFromBundle.add(url)
       return { source: Buffer.from(source), format: WASM, shortCircuit: true }
@@ -321,7 +320,7 @@ function load(url, context, nextLoad) {
   return result
 }
 
-// Node's own WASM module is carried as a resource, its bytes: a load serves it as one again. Its edge names no format.
+// Node's 'wasm' is no bundle format: the module is recorded as a resource, its bytes, and its edges name none.
 const edgeFormat = (format) => (format === WASM ? undefined : format)
 const addLoaded = (url, source, format, isEntry) =>
   recording(() => state.addFile(url, format === WASM ? { source: Buffer.from(source), resource: true } : { source, format, isEntry }))
@@ -408,11 +407,11 @@ function resolve(specifier, context, nextResolve) {
       format = state.getFormat(url)
     }
     assertImportAttributes(importAttributes, url)
-    // Friendlier error here; the load gate is the load-bearing one. Metro's code and native addons are never served.
-    const unserved = GENERIC_FORMATS.has(format) || (RESOURCE_FORMATS.has(format) && UNSERVED_EXTS.has(extname(url)))
-    if (format != null && !unserved) assertNodeFormat(format, url)
+    // Friendlier error here; the load gate is the load-bearing one. Metro's code is never served.
+    const formatless = GENERIC_FORMATS.has(format) || (RESOURCE_FORMATS.has(format) && FORMATLESS_EXTS.has(extname(url)))
+    if (format != null && !formatless) assertNodeFormat(format, url)
     assertInfraMatchesBundle(url)
-    return { url, format: unserved ? undefined : format, importAttributes: undefined, shortCircuit: true }
+    return { url, format: formatless ? undefined : format, importAttributes: undefined, shortCircuit: true }
   }
 
   const res = nextResolve(specifier)

@@ -5883,7 +5883,7 @@ cliTest('CLI: bundle carries the WASM a require.resolve() names, as a native add
   const wasm = 'node_modules/@workflow/swc-plugin/swc_plugin_workflow.wasm'
   t.assert.equal(bundle.formats.get(wasm), 'resource')
   t.assert.deepStrictEqual(Object.fromEntries(bundle.imports.get('*').get('loader.cjs')), { '@workflow/swc-plugin': wasm })
-  // Resolved from the bundle, as a native addon is, though it's no module the hooks serve.
+  // Resolved from the bundle, as a native addon is.
   const loaded = await runCli(['run', '--lock=ignore', '--bundle=load', `--bundle-file=${outPath}`, 'loader.cjs'], { cwd: tmp })
   t.assert.equal(loaded.status, 0, `stderr: ${loaded.stderr}`)
   t.assert.match(loaded.stdout, /^swc_plugin_workflow\.wasm 0061736d$/m)
