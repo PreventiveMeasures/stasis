@@ -249,10 +249,11 @@ const KINDS = {
 // Foundry's scripts (`forge script`) and tests (`forge test`), by name: neither is ever deployed, though each imports
 // what it deploys or tests.
 const SOLIDITY_REASONS = [['.s.sol', 'build'], ['.t.sol', 'test']]
-const solidityReasonOf = (entry) => SOLIDITY_REASONS.find(([suffix]) => entry.endsWith(suffix))?.[1]
+const solidityReasonOf = (file) => SOLIDITY_REASONS.find(([suffix]) => file.endsWith(suffix))?.[1]
 
-// `reason`, an entry's in stasis.config.json, is the whole build's; without one, a script entry's is `build` and a test
-// entry's `test`, so what each reaches is `bundle:build`'s or `bundle:test`'s, and what the other entries reach `bundle`'s.
+// `reason`, an entry's in stasis.config.json, is the whole tree's. Without one, each file is named by its own name and
+// by every file that reaches it: what a script reaches is `bundle:build`'s, what a test reaches `bundle:test`'s, and
+// what any other file reaches `bundle`'s, a script or test too.
 export async function buildSolidityBundle({ cwd = process.cwd(), entries, mappingFile, manifests = false, env = process.env, host = diskHost, reason } = {}) {
   if (!nonEmpty(entries)) throw new Error('buildSolidityBundle: at least one entry .sol file or directory is required')
   const baseDir = resolve(cwd)
@@ -275,23 +276,19 @@ export async function buildSolidityBundle({ cwd = process.cwd(), entries, mappin
     }
   }
   const bundle = codeBundle({ baseDir, entries: expanded, sources: bundled, resolutions, workspaceName: 'solidity-bundle', format: 'solidity', formats, classifyDep, packageOf, host })
-  if (reason !== undefined || expanded.every((entry) => solidityReasonOf(entry) === undefined)) return bundle
+  const byReason = Map.groupBy(sources.keys(), solidityReasonOf)
+  if (reason !== undefined || (byReason.size === 1 && byReason.has(undefined))) return bundle
   const reached = (roots) => {
     const seen = new Set(roots)
     for (const file of seen) for (const target of resolutions.get(file)?.values() ?? []) seen.add(target)
     return [...seen]
   }
-  const byReason = [...Map.groupBy(expanded, solidityReasonOf)].map(([of, roots]) => [of, reached(roots)])
-  const suffixed = byReason.filter(([of]) => of !== undefined).map(([of, files]) => [of, new Set(files)])
-  const own = new Set(byReason.find(([of]) => of === undefined)?.[1])
-  // What no script or test reaches alone is the app's, as without them.
-  const deployed = [...sources.keys()].filter((file) => own.has(file) || !suffixed.some(([, files]) => files.has(file)))
   // A manifest is each consumer's whose file it scopes.
   const withManifests = (files) => [...files, ...[...formats.keys()].filter((manifest) => {
     const dir = posix.dirname(manifest)
     return files.some((file) => dir === '.' || file.startsWith(`${dir}/`))
   })]
-  return reattributed(bundle, [['bundle', withManifests(deployed)], ...suffixed.map(([of, files]) => [`bundle:${of}`, withManifests([...files])])])
+  return reattributed(bundle, [...byReason].map(([of, roots]) => [of === undefined ? 'bundle' : `bundle:${of}`, withManifests(reached(roots))]))
 }
 
 // `bundle` with each of `consumers`' [consumer, files], none of no file, in place of its `reason`: a consumer named

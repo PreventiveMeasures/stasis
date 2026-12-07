@@ -272,8 +272,9 @@ build's own consumer in the bundle's `reason` map takes it as a suffix:
 `bundle:build`, `bundle:tool` or `bundle:test`, and under `metro`,
 `bundle:metro:build`, `bundle:metro:tool` or `bundle:metro:test`, for
 [`stasis audit --reason=build`](audit.md) (which takes every `*:build`),
-`--reason=tool` (every `*:tool`) or `--reason=test` (every `*:test`). A
-[Foundry script or test](#foundry-scripts-and-tests) has one by its name. What a build pulls in of its own keeps its
+`--reason=tool` (every `*:tool`) or `--reason=test` (every `*:test`). Where it
+is unset, a [Foundry script or test](#foundry-scripts-and-tests), and what it
+reaches, has one by its name. What a build pulls in of its own keeps its
 consumer, whatever the entry's `reason`: what a [`--metro`](#metro---metro)
 build's configs and toolchain reach, `bundle:metro:build`; what only
 `next build` runs under [`--next`](#deployed-and-build-only-code),
@@ -1347,19 +1348,25 @@ and a dependency's only other dependencies' files.
 
 #### Foundry scripts and tests
 
-A `.s.sol` entry, a Foundry script (`forge script`), and a `.t.sol` entry, a
-test (`forge test`), are never deployed, though each imports what it deploys or
-tests. Where no [`reason`](#entry-reasons) is set for them, what a script
-reaches is attributed to `bundle:build` and what a test reaches to
-`bundle:test`, as a `"reason": "build"` or `"test"` entry's would be; what the
-other entries reach keeps `bundle`, so a contract a script deploys is both. So
-`stasis bundle src test script` tells the deployed contracts (`bundle`) from
-forge-std's `Script.sol` (`bundle:build` alone) and `Test.sol` (`bundle:test`
-alone). A file only the scripts or tests reach is theirs alone; a manifest
-(`--manifests`) is each consumer's whose file it scopes. A `reason` set in
-[`entries`](#entry-options-stasisconfigjson) is every entry's of its build, the
-scripts' and tests' too: `{ "test": { "reason": "tool" } }` puts the tests'
-under `bundle:tool`.
+A `.s.sol` file, a Foundry script (`forge script`), and a `.t.sol` file, a test
+(`forge test`), are never deployed, though each imports what it deploys or
+tests. Where no [`reason`](#entry-reasons) is set, each file is named by its own
+name and by every file that reaches it, along the imports: what a script
+reaches is `bundle:build`'s and what a test reaches `bundle:test`'s, as a
+`"reason": "build"` or `"test"` entry's would be, and what any other `.sol` file
+reaches is `bundle`'s, a script or test too. So with `script/Deploy.s.sol`
+importing `src/A.sol`, which imports `src/B.sol`, all three are `bundle:build`'s
+and `A.sol` and `B.sol` are `bundle`'s too; were `B.sol` a `B.s.sol`, it would
+be both all the same, as a plain file reaches it. `stasis bundle src test
+script` tells the deployed contracts (`bundle`, and `bundle:build` and
+`bundle:test` where the scripts and tests reach them) from the scripts and tests
+no plain file imports (`bundle:build` or `bundle:test` alone). forge-std's
+`Script.sol` and `Test.sol` are plain files, so they are `bundle`'s too. A
+manifest (`--manifests`) is each consumer's whose file it scopes. A `reason` set
+in [`entries`](#entry-options-stasisconfigjson) is the whole tree's, no file
+being named by its name: `{ "script/Deploy.s.sol": { "reason": "build" } }` puts
+everything the script reaches under `bundle:build` alone, and
+`{ "test": { "reason": "tool" } }` the tests' under `bundle:tool`.
 
 | Flag | Meaning |
 | - | - |

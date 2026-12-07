@@ -518,28 +518,46 @@ test('buildSolidityBundle with manifests carries the build description files', a
   t.assert.equal(parsed.formats.get('lib/openzeppelin-contracts/remappings.txt'), 'resource')
 })
 
-test('buildSolidityBundle names what a script entry reaches bundle:build\'s and a test entry bundle:test\'s, unless a reason is given', withTmp(async (t, tmp) => {
+test('buildSolidityBundle names each file by its name and by every file reaching it: a script\'s bundle:build, a test\'s bundle:test, any other\'s bundle, unless a reason is given', withTmp(async (t, tmp) => {
   const cwd = join(fixtures, 'foundry-project')
   const sorted = (reason) => Object.fromEntries(Object.entries(reason).map(([consumer, files]) => [consumer, files.toSorted()]))
-  // What the scripts deploy and the tests test is the app's too; forge-std's Script.sol and Test.sol are not.
+  // What the script deploys and the test tests.
   const deployed = ['lib/openzeppelin-contracts/contracts/token/ERC20.sol', 'lib/openzeppelin-contracts/contracts/utils/Context.sol', 'lib/openzeppelin-contracts/lib/forge-std/src/Vm.sol', 'lib/solmate/src/tokens/ERC20.sol', 'src/Counter.sol']
-  // A manifest is each consumer's whose file it scopes: forge-std's, the script's and the tests'.
-  const shared = ['.gitmodules', 'foundry.toml', 'lib/openzeppelin-contracts/foundry.toml', 'lib/openzeppelin-contracts/remappings.txt']
+  const forgeScript = ['lib/forge-std/src/Script.sol', 'lib/forge-std/src/Vm.sol']
+  const forgeTest = ['lib/forge-std/lib/ds-test/src/test.sol', 'lib/forge-std/src/Test.sol', 'lib/forge-std/src/Vm.sol']
+  // A manifest is each consumer's whose file it scopes: here, every one's.
+  const manifests = ['.gitmodules', 'foundry.toml', 'lib/forge-std/foundry.toml', 'lib/openzeppelin-contracts/foundry.toml', 'lib/openzeppelin-contracts/remappings.txt']
   const bundle = await buildSolidityBundle({ cwd, entries: ['src', 'test', 'script'], manifests: true, env: {} })
+  // forge-std's Script.sol and Test.sol are plain .sol files, so the app's by name, and what they reach.
   t.assert.deepStrictEqual(sorted(bundle.reason), sorted({
-    'bundle': [...deployed, 'src/Standalone.sol', ...shared],
-    'bundle:build': [...deployed, 'lib/forge-std/src/Script.sol', 'lib/forge-std/src/Vm.sol', 'script/Deploy.s.sol', 'lib/forge-std/foundry.toml', ...shared],
-    'bundle:test': [...deployed, 'lib/forge-std/lib/ds-test/src/test.sol', 'lib/forge-std/src/Test.sol', 'lib/forge-std/src/Vm.sol', 'test/Counter.t.sol', 'lib/forge-std/foundry.toml', ...shared],
+    'bundle': [...new Set([...deployed, ...forgeScript, ...forgeTest]), 'src/Standalone.sol', ...manifests],
+    'bundle:build': [...deployed, ...forgeScript, 'script/Deploy.s.sol', ...manifests],
+    'bundle:test': [...deployed, ...forgeTest, 'test/Counter.t.sol', ...manifests],
   }))
-  // A script alone: none of it is the app's.
-  t.assert.deepStrictEqual(Object.keys((await buildSolidityBundle({ cwd, entries: ['script'], env: {} })).reason), ['bundle:build'])
-  // A reason given is every entry's, the scripts' and tests' too.
-  const given = await buildSolidityBundle({ cwd, entries: ['src', 'test', 'script'], env: {}, reason: 'tool' })
-  t.assert.deepStrictEqual(Object.keys(given.reason), ['bundle'])
+  // A script alone: what it reaches is bundle:build's, and what a plain file reaches the app's too, a script included.
+  const project = join(tmp, 'project')
+  writeProject(project, {
+    'foundry.toml': '[profile.default]\n',
+    'script/Deploy.s.sol': 'import "../src/A.sol";\ncontract Deploy {}\n',
+    'src/A.sol': 'import "./H.s.sol";\ncontract A {}\n',
+    'src/H.s.sol': 'import "./L.sol";\ncontract H {}\n',
+    'src/L.sol': 'contract L {}\n',
+  })
+  const tree = ['script/Deploy.s.sol', 'src/A.sol', 'src/H.s.sol', 'src/L.sol']
+  t.assert.deepStrictEqual(sorted((await buildSolidityBundle({ cwd: project, entries: ['script/Deploy.s.sol'], env: {} })).reason), {
+    'bundle': ['src/A.sol', 'src/H.s.sol', 'src/L.sol'],
+    'bundle:build': tree,
+  })
+  // A reason given is the whole tree's: nothing is named by its name.
+  t.assert.deepStrictEqual(sorted((await buildSolidityBundle({ cwd: project, entries: ['script/Deploy.s.sol'], env: {}, reason: 'build' })).reason), { bundle: tree })
+  await bundleCommand({ cwd: project, output: join(tmp, 'a.br'), builds: [{ entries: ['script/Deploy.s.sol'], reason: 'build' }] })
+  const readReason = (file) => Bundle.parse(brotliDecompressSync(readFileSync(join(tmp, file))).toString('utf8')).reason
+  t.assert.deepStrictEqual(sorted(readReason('a.br')), { 'bundle:build': tree })
+  // Beside a build of none, whose files are named by theirs.
   await bundleCommand({ cwd, output: join(tmp, 'b.br'), builds: [{ entries: ['src', 'script'] }, { entries: ['test'], reason: 'tool' }] })
-  const reason = Bundle.parse(brotliDecompressSync(readFileSync(join(tmp, 'b.br'))).toString('utf8')).reason
+  const reason = readReason('b.br')
   t.assert.deepStrictEqual(Object.keys(reason), ['bundle', 'bundle:build', 'bundle:tool'])
-  t.assert.ok(reason['bundle:tool'].includes('test/Counter.t.sol') && reason['bundle:build'].includes('script/Deploy.s.sol'))
+  t.assert.ok(reason['bundle:tool'].includes('test/Counter.t.sol') && !reason.bundle.includes('test/Counter.t.sol'))
 }))
 
 test('buildSolidityBundle with manifests carries package.json identities as json', withTmp(async (t, tmp) => {
