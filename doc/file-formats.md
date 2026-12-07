@@ -1282,8 +1282,11 @@ package named `x`, else of their dependency `x`; a name matching neither stops
 the build), `--cargo-no-default-features`, `--cargo-all-features`; by default,
 their `default` feature. With `--cargo-workspace` every workspace member is a
 root package, as in `cargo build --workspace`; `cargo metadata` resolves them
-all already. For a `workspace = true` dependency, a member's
-`default-features = false` is ignored unless the workspace entry has it too.
+all already. The members are those the [Cargo tree](github-bundle.md#cargo)
+lays out: a workspace whose members it refuses (a `**` in `members`, say) is
+refused with `--cargo-workspace`, and resolved by the replay without it. For a
+`workspace = true` dependency, a member's `default-features = false` is ignored
+unless the workspace entry has it too.
 
 Rust edge specs:
 
