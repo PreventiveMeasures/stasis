@@ -294,13 +294,13 @@ export async function buildTealBundle({ cwd = process.cwd(), entries } = {}) {
   return codeBundle({ baseDir, entries: normalized, sources, workspaceName: 'teal-bundle', format: 'teal' })
 }
 
-export async function buildRustBundle({ cwd = process.cwd(), entries, cargo = false, cargoFeatures = [], cargoNoDefaultFeatures = false, cargoAllFeatures = false, cargoTarget = null, cargoManifests = false, cargoWorkspace = false, env = process.env, host = diskHost, fromLockfile = false } = {}) {
+export async function buildRustBundle({ cwd = process.cwd(), entries, cargo = false, cargoFeatures = [], cargoNoDefaultFeatures = false, cargoAllFeatures = false, cargoTarget = null, cargoManifests = false, cargoWorkspace = false, env = process.env, host = diskHost, fromLockfile = false, os } = {}) {
   assertEntries('buildRustBundle', entries, 'rust')
   const baseDir = resolve(cwd)
   const normalized = normalizeEntries(entries, cwd)
   // One Cargo context for the walk, the edges and the bucketing, so their crate and feature decisions agree.
   const cargoCtx = createCargoContext(baseDir, {
-    entries: normalized, cargo, features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, target: cargoTarget, files: host, env, fromLockfile, workspace: cargoWorkspace,
+    entries: normalized, cargo, features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, target: cargoTarget, files: host, env, fromLockfile, workspace: cargoWorkspace, os,
   })
   const { sources, formats, tree } = await collectRustBundle(baseDir, normalized, { cargo: cargoCtx, buildScripts: cargoManifests, host })
   if (cargoManifests) {
@@ -2024,7 +2024,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
     if (at !== '.' && !membersOf(root).has(at)) throw new Error(`${name}: ${pkg} is none of the members of the Cargo workspace at ${root}`)
     checkVendorDir(root, at, project)
   }
-  const rustBuilt = (build, args) => builtByRoot(buildRustBundle, build, build.entries, workspaceOf, { ...args, fromLockfile: true })
+  const rustBuilt = (build, args) => builtByRoot(buildRustBundle, build, build.entries, workspaceOf, { ...args, fromLockfile: true, os })
   const laidOut = specs.length > 1 ? 'Laid out the trees' : specs[0].lazy ? 'Laid out the tree' : 'Installed the tree'
   const tree = await debugTimed(laidOut, () => layOutTrees({ ...treeOptions, plans }))
   // The Prisma Clients generated once before any build, so that each of a lazy tree's rounds reads the same project.

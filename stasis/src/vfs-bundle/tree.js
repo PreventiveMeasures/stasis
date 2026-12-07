@@ -5,7 +5,7 @@ import { isValidRepoField } from '@exodus/stasis-core/bundle'
 import { NO_ENTRY, invalidPackageConfig, lexists, packageJSONStat, packageJSONText, parseGithubRepository, readJson, readText } from '@exodus/stasis-core/bundle-util'
 import { byName } from '@exodus/stasis-core/host'
 import { archiveIntegrity, ATTESTED_METADATA, CONFIG_FILE, hasNodeModulesSegment, isPathWithin, isPlainObject, memoized, moduleInfo, posixPathEscapes, tarballIntegrityOf } from '@exodus/stasis-core/util'
-import { buildCargoTree, findCargoMembers } from '@preventive/deptree/cargo.js'
+import { buildCargoTree } from '@preventive/deptree/cargo.js'
 import { buildNpmTree, findNpmWorkspaces } from '@preventive/deptree/npm.js'
 import { buildPnpmTree, findPnpmProjects } from '@preventive/deptree/pnpm.js'
 import { DeptreeError, LockfileError, TomlError, buildSoldeerTree } from '@preventive/deptree/soldeer.js'
@@ -14,8 +14,9 @@ import { parseYarn1Lockfile } from '@preventive/lockfile/yarn1.js'
 import { VfsError } from '@preventive/vfs'
 import { installedMetadata } from '../installed.js'
 import { ancestors } from '../loaders/paths.js'
+import { projectView } from '../project-view.js'
 import { createNodeResolver } from '../resolve-node.js'
-import { VENDOR_DIR } from '../loaders/cargo.js'
+import { VENDOR_DIR, workspaceMembers } from '../loaders/cargo.js'
 import { cargoRoot } from './cargo.js'
 import { electronInstalls, electronReleases } from './electron.js'
 import { globSync, matchesGlob } from './glob.js'
@@ -49,32 +50,12 @@ const renamed = (file, named) => (cause) => {
 }
 const naming = (file, promise, named = [LockfileError, TomlError]) => promise.catch(renamed(file, named))
 
-// As buildCargoTree finds them, and refused as it refuses them, before anything is fetched.
+// Refused as buildCargoTree refuses them, before anything is fetched.
 export function cargoMembers(host, root, os) {
   try {
-    return findCargoMembers({ project: projectView(host, root), os: os ?? process.platform })
+    return workspaceMembers(host, root, os)
   } catch (cause) {
     renamed(join(root, 'Cargo.lock'), [DeptreeError])(cause)
-  }
-}
-
-export function projectView(host, root) {
-  const at = (p) => (p === '/' ? root : join(root, p))
-  const typeOf = (st) => (st.isDirectory() ? 'directory' : st.isFile() ? 'file' : 'other')
-  const stat = (p) => {
-    const st = host.stat(at(p))
-    if (st === null) throw new VfsError('ENOENT', p)
-    return st
-  }
-  return {
-    readdir: (p) => host.readdir(at(p)).map((d) => d.name),
-    lstat(p) {
-      if (host.readlink(at(p)) !== null) return { type: 'symlink', mode: 0o777 }
-      const st = stat(p)
-      return { type: typeOf(st), mode: st.mode & 0o777 }
-    },
-    stat: (p) => ({ type: typeOf(stat(p)) }),
-    readFile: (p) => host.readFile(at(p)),
   }
 }
 

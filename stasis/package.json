@@ -77,6 +77,7 @@
     "src/next-toolchain.js",
     "src/package-rules.js",
     "src/parse.js",
+    "src/project-view.js",
     "src/prune.js",
     "src/resolve-fields.js",
     "src/resolve-node.js",
