@@ -134,6 +134,11 @@ with the `prisma` its lockfile installs. A file in a client's output is:
 - **differs** if the client has another file at its path;
 - **unexpected** if the client has none there.
 
+A client is generated only over an earlier one Prisma wrote, as
+[`stasis github-bundle`](github-bundle.md#prisma) writes it: where the
+repository holds a client of its own at the output, or a link on the way, none
+is, so a bundle carrying one in place of the repository's files differs.
+
 So is the file of a `prisma-pothos-types` generator, Pothos's types, which
 `stasis github-bundle` [writes beside the client](github-bundle.md#prisma):
 its output is that one file, and its table names the Pothos generated as.
