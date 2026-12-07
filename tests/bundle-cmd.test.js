@@ -1988,7 +1988,7 @@ cliTest('CLI: bundle --lockfile locks a .php bundle too, and holds the next buil
   t.assert.deepStrictEqual([[...lock.entries], Object.keys(lock.modules.get('.').files).toSorted(), lock.formats.get('src/B.php')], [['src/A.php'], ['src/A.php', 'src/B.php'], 'php'])
   const again = await bundle('b.br')
   t.assert.equal(again.status, 0, again.stderr)
-  t.assert.match(again.stderr, /\[stasis\] Held 2 files in 1 package from \. to .*php\.lock\.json\n/u)
+  t.assert.match(again.stderr, /^\[stasis\] Held 2 files in 1 package from src to .*php\.lock\.json\n/u)
 }))
 
 cliTest('CLI: bundle (php) exits non-zero and writes no output when there are unresolved includes', withTmp(async (t, tmp) => {
