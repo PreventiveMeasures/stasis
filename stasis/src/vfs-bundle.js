@@ -46,5 +46,5 @@ export async function suggestedEntries({ vfs, cwd = '/', packageManager, conditi
   const trees = lockfiles === undefined && packageManager === undefined ? entriesTrees(name, host, at, { ...resolution, os }) : undefined
   const one = lockfiles === undefined && trees === undefined ? packageManager ?? detectPackageManager(name, host, at, { os }) : undefined
   checkAhead(name, one, resolution)
-  return defaultEntries(name, host, at, trees?.map((tree) => tree.packageManager) ?? (lockfiles === undefined ? [one] : lockfilesManagers(name, lockfiles)), resolution).entries
+  return defaultEntries(name, host, at, trees?.map((tree) => tree.packageManager) ?? (lockfiles === undefined ? [one] : lockfilesManagers(name, lockfiles)), { ...resolution, os }).entries
 }

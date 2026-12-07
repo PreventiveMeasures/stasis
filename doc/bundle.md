@@ -168,7 +168,8 @@ stasis bundle --deptree --lockfile=stasis.lock.json src/index.js
   they run cargo and rustc, so a Rust build's features are the manifests'
   replay, as [`github-bundle`](github-bundle.md#cargo) resolves them.
 - A Rust build is run from its Cargo workspace's root, where `vendor/` is laid
-  out: from a member below it, it is refused.
+  out: from a member below it, it is refused, as is an entry in a package below
+  it that is none of its members.
 
 ## Entry options (`stasis.config.json`)
 
