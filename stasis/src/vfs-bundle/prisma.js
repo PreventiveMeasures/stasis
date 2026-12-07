@@ -396,12 +396,11 @@ function pothosClient(generator, generators, path) {
   return { location: location.startsWith('./') ? `./${joined}` : joined }
 }
 
-// Pothos's types as a release wrote them, formatting and line ends aside: its header first, and its interface.
+// Pothos's earlier output, however reformatted since.
 const isPothosTypes = (text) => /^\uFEFF?\/\* eslint-disable \*\//u.test(text) && /^export default interface PrismaTypes \{/mu.test(text)
 
-// Why Pothos's types at `output` would replace something of the repository's: a link on the way there, which
-// `prisma generate` writes through and stasis's copy of the tree would have in its place; or a file there that is
-// no earlier output of Pothos's, nor empty.
+// Why writing at `output` would replace the repo's own: a link on the way, which `prisma generate` writes through
+// but stasis would replace, or a file there other than Pothos's types or an empty one.
 function replacing(host, output) {
   const names = output.split('/').slice(1)
   for (let i = 1; i <= names.length; i++) {
@@ -410,7 +409,6 @@ function replacing(host, output) {
     try {
       link = host.readlink(at)
     } catch (error) {
-      // Nothing further there to write through.
       if (error.code === 'ENOENT' || error.code === 'ENOTDIR') break
       throw error
     }
@@ -633,7 +631,6 @@ async function generateSchema({ host, dir, path, prisma, say, skip, reasons }) {
     }
     // Another value Pothos writes as JSON from 4.15.0, and before fails to print.
     if (!['undefined', 'string'].includes(typeof generator.config.pluginPath)) throw new Error(`prisma: ${path}: generator ${generator.name}'s pluginPath is no string`)
-    // Over nothing of the repository's but its own earlier types, which `prisma generate` writes over as well.
     const replaced = replacing(host, output)
     if (replaced !== undefined) {
       not(replaced)

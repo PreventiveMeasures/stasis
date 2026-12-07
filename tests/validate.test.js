@@ -1782,11 +1782,10 @@ test("validate: a github-bundle's Pothos types, which its repository doesn't hol
   t.assert.deepStrictEqual(report.generated.map(({ output, generator, pothos }) => [output, generator, pothos]), [['src/generated/pothos-types.ts', 'pothos', '4.17.4'], ['src/generated/prisma', 'client', undefined]])
   t.assert.deepStrictEqual(report.generated[0].files, ['src/generated/pothos-types.ts'])
 
-  // Where the repository holds a file of its own there, which a bundler writing over it would carry in its place: not
-  // generated, as the schema generates nothing over it, and so not as the repository holds it.
+  // The repo's own file at the output: the bundle's types there aren't generated.
   const replaced = await validate(join(tmp, 'pothos.stasis.code.br'), { client: repoClient({ ...repo, 'src/generated/pothos-types.ts': 'export const allowed = () => false\n' }) })
   t.assert.deepStrictEqual([replaced.status, replaced.problems, replaced.generated.map(({ output }) => output)], ['invalid', [{ path: 'src/generated/pothos-types.ts', kind: 'differs', of: 'own' }], ['src/generated/prisma']])
-  // An earlier output of Pothos's, which `prisma generate` writes over: generated.
+  // Pothos's earlier output there: generated.
   const earlier = await validate(join(tmp, 'pothos.stasis.code.br'), { client: repoClient({ ...repo, 'src/generated/pothos-types.ts': '/* eslint-disable */\nexport default interface PrismaTypes {\n}\n' }) })
   t.assert.deepStrictEqual([earlier.status, earlier.generated[0].files], ['valid', ['src/generated/pothos-types.ts']])
 }))
