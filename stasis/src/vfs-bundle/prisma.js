@@ -396,17 +396,6 @@ function pothosClient(generator, generators, path) {
   return { location: location.startsWith('./') ? `./${joined}` : joined }
 }
 
-// Prisma sends a generator's process the schema in a line of JSON, which leaves U+2028 and U+2029 be, and Node's
-// readline, the generator's, ends a line at either: the generator fails, and `prisma generate` with it.
-function refuseSeparators(files, generator) {
-  for (const [file, text] of files) {
-    const at = text.search(/[\u2028\u2029]/u)
-    if (at === -1) continue
-    const char = `U+${text.charCodeAt(at).toString(16).toUpperCase()}`
-    throw new Error(`prisma: ${file}:${text.slice(0, at).split('\n').length} holds ${char}, which ends the line of JSON Prisma sends generator ${generator.name}: it fails, and \`prisma generate\` with it`)
-  }
-}
-
 // TypeScript's printer's string literal, Pothos's before 4.15.0: as JSON's, but for control characters, and with
 // each UTF-16 unit beyond ASCII escaped.
 const PRINTED_ESCAPES = { '\t': '\\t', '\v': '\\v', '\f': '\\f', '\b': '\\b', '\r': '\\r', '\n': '\\n', '\\': '\\\\', '"': '\\"' }
@@ -619,7 +608,6 @@ async function generateSchema({ host, dir, path, prisma, say, skip, reasons }) {
     }
     // Another value Pothos writes as JSON from 4.15.0, and before fails to print.
     if (!['undefined', 'string'].includes(typeof generator.config.pluginPath)) throw new Error(`prisma: ${path}: generator ${generator.name}'s pluginPath is no string`)
-    refuseSeparators(files, generator)
     const types = pothosTypes({ version: pothos.version, dmmf, config: generator.config, location: client.location, output })
     // One file, at its output.
     outputs.push({ dir: output, files: new Map([['', types]]), schema: path, generator: generator.name, prisma: prisma.version, pothos: pothos.version })

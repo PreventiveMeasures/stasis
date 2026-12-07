@@ -395,6 +395,11 @@ test('Pothos\'s types are written as the release installed writes them', async (
   })
   t.assert.ok((await named('4.15.0')).includes('\\"relationName\\":\\"\u00dcber \u{1F600}\\"'))
   t.assert.ok((await named('4.14.3')).includes('\\"relationName\\":\\"\\u00DCber \\uD83D\\uDE00\\"'))
+  // Line and paragraph separators, which JSON leaves be, and the printer escapes as it does all beyond ASCII: written,
+  // as `prisma generate` writes them where Node's readline doesn't end the line Prisma sends the generator there.
+  const separated = (version) => pothosTypes({ version, lines: ['documentation = "true"'], more: '\n/// a\u2028b\u2029c\nmodel Note {\n  id Int @id\n}\n' })
+  t.assert.ok((await separated('4.15.0')).includes('\\"documentation\\":\\"a\u2028b\u2029c\\"'))
+  t.assert.ok((await separated('4.14.3')).includes('\\"documentation\\":\\"a\\u2028b\\u2029c\\"'))
   // Declarations alone, where its output is a .d.ts.
   t.assert.match(await pothosTypes({ output: '../src/pothos-types.d.ts' }), /\n\}\nexport function getDatamodel\(\): PothosPrismaDatamodel;$/u)
 })
@@ -450,11 +455,6 @@ test('the client Pothos\'s types import: clientOutput as given, else the first "
   // Paths given as lists, which Pothos fails at or writes as JSON.
   await t.assert.rejects(from({ lines: ['clientOutput = ["./prisma"]'] }), /^Error: prisma: \/prisma\/schema\.prisma: generator pothos's clientOutput is no string$/u)
   for (const version of ['4.14.3', '4.17.4']) await t.assert.rejects(pothosTypes({ version, lines: ['pluginPath = ["../pothos"]'] }), /^Error: prisma: \/prisma\/schema\.prisma: generator pothos's pluginPath is no string$/u)
-  // A line or paragraph separator anywhere in the schema, at which the line of JSON Prisma sends the generator ends.
-  for (const [char, at] of [['\u2028', 'U+2028'], ['\u2029', 'U+2029']]) {
-    const message = `prisma: /prisma/schema.prisma:${schema().split('\n').length + 1} holds ${at}, which ends the line of JSON Prisma sends generator pothos: it fails, and \`prisma generate\` with it`
-    await t.assert.rejects(pothosTypes({ more: `\n// a${char}comment\n` }), { message })
-  }
 })
 
 test('Pothos\'s types stasis can\'t generate are warned of when asked, and an import of them fails saying why', async (t) => {

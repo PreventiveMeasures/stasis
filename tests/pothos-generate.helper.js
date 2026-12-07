@@ -10,8 +10,7 @@ import { POTHOS_VERSIONS, PRISMA_VERSIONS, TYPESCRIPT_VERSIONS, pothosPrints } f
 // output beside a Prisma's `prisma generate` (fixtures/pothos-generate.json.br, from pothos-generate-truth.manual.js),
 // the case's directory left out of the client's path it imports.
 // A case: { files, outputs (the types' paths, in its generators' order), skipped (the generators stasis doesn't
-// run, which it says so of), fails (where `prisma generate` is expected to, what stasis refuses it with) },
-// `prisma generate` run at its root.
+// run, which it says so of) }, `prisma generate` run at its root.
 
 const CLIENT = 'generator client {\n  provider = "prisma-client"\n  output   = "../src/generated/prisma"\nPREVIEW}\n'
 const client = (preview = '') => CLIENT.replace('PREVIEW', preview && `  previewFeatures = ${JSON.stringify(preview)}\n`)
@@ -195,8 +194,8 @@ const PACKAGE = json({ name: 'case', private: true })
 
 export const cases = {}
 const OUTPUT = 'src/generated/pothos-types.ts'
-const schemaCase = (name, schema, { outputs = [OUTPUT], skipped = [], fails = null } = {}) => {
-  cases[name] = { files: { 'package.json': PACKAGE, 'prisma/schema.prisma': schema }, outputs, skipped, fails }
+const schemaCase = (name, schema, { outputs = [OUTPUT], skipped = [] } = {}) => {
+  cases[name] = { files: { 'package.json': PACKAGE, 'prisma/schema.prisma': schema }, outputs, skipped }
 }
 
 schemaCase('defaults', client() + pothos() + ds('postgresql') + RICH)
@@ -223,9 +222,6 @@ schemaCase('postgres-fts', client(['fullTextSearchPostgres']) + pothos() + ds('p
 schemaCase('preview-on-pothos', client() + pothos(['previewFeatures = ["fullTextSearchPostgres"]']) + ds('postgresql') + RICH)
 schemaCase('keys', client() + pothos(['prismaUtils = true']) + ds('postgresql') + KEYS)
 schemaCase('control', client() + pothos(['documentation = "true"', 'generateDatamodel = "true"']) + ds('postgresql') + CONTROL)
-// Where the schema holds a line or paragraph separator, even in a comment, Pothos's generator fails.
-schemaCase('line-separator', client() + pothos() + ds('postgresql') + '\n// a line\u2028separator\nmodel Note {\n  id Int @id\n}\n', { fails: /^Error: prisma: \/prisma\/schema\.prisma:\d+ holds U\+2028, /u })
-schemaCase('paragraph-separator', client() + pothos() + ds('postgresql') + '\n/// a paragraph\u2029separator\nmodel Note {\n  id Int @id\n}\n', { fails: /^Error: prisma: \/prisma\/schema\.prisma:\d+ holds U\+2029, /u })
 // Line ends as a Windows checkout has them, documentation carried.
 schemaCase('crlf', (client() + pothos(['documentation = "true"']) + ds('postgresql') + RICH).replaceAll('\n', '\r\n'))
 schemaCase('multi-schema', client() + pothos() + ds('postgresql', '  schemas  = ["auth", "shop"]\n') + SCHEMAS)
@@ -245,7 +241,6 @@ cases['multi-file'] = {
   },
   outputs: ['generated/pothos-types.ts'],
   skipped: [],
-  fails: null,
 }
 
 // What's installed for a run, "<pothos> <prisma>[ <typescript>]", TypeScript beside a Pothos that prints with it:
@@ -279,7 +274,7 @@ export function caseVfs(c, versions) {
   return vfs
 }
 
-// { installs: install -> case -> each output's typesHash (null where `prisma generate` failed), texts: typesHash -> text }.
+// { installs: install -> case -> each output's typesHash, texts: typesHash -> text }.
 const fixture = join(import.meta.dirname, 'fixtures/pothos-generate.json.br')
 export const readFixture = () => (existsSync(fixture) ? JSON.parse(brotliDecompressSync(readFileSync(fixture)).toString('utf8')) : { installs: {}, texts: {} })
 export const writeFixture = (held) => writeFileSync(fixture, brotliCompressSync(`${JSON.stringify(held, null, 1)}\n`, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT } }))

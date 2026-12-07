@@ -17,8 +17,8 @@ const reprinted = (install) => installed(install).typescript !== undefined && in
 
 test('the fixture holds each case at each install stasis generates as, and the text of each hash', (t) => {
   t.assert.deepStrictEqual(Object.keys(installs), INSTALLS)
-  const shape = (byCase) => Object.entries(byCase).map(([name, hashes]) => [name, hashes?.length ?? null])
-  for (const install of INSTALLS) t.assert.deepStrictEqual(shape(installs[install]), shape(Object.fromEntries(Object.entries(cases).map(([name, c]) => [name, c.fails ? null : c.outputs]))), install)
+  const shape = (byCase) => Object.entries(byCase).map(([name, hashes]) => [name, hashes.length])
+  for (const install of INSTALLS) t.assert.deepStrictEqual(shape(installs[install]), shape(Object.fromEntries(Object.entries(cases).map(([name, c]) => [name, c.outputs]))), install)
   for (const [hash, text] of Object.entries(texts)) t.assert.equal(typesHash(text), hash)
 })
 
@@ -29,10 +29,6 @@ for (const install of INSTALLS.filter((each) => !reprinted(each))) {
     const warn = t.mock.method(console, 'warn', () => {})
     for (const [name, c] of Object.entries(cases)) {
       const held = installs[install]?.[name]
-      if (held === null) {
-        await t.assert.rejects(generated(c, install), c.fails ?? /^$/u, `${name}, which Pothos ${pothos}'s generator fails at`)
-        continue
-      }
       const types = await generated(c, install)
       t.assert.deepStrictEqual(types.map((output) => [output.dir, output.pothos, [...output.files.keys()]]), c.outputs.map((output) => [posix.join('/', output), pothos, ['']]), name)
       for (const [i, output] of types.entries()) t.assert.equal(output.files.get(''), texts[held?.[i]], `${name}'s ${c.outputs[i]}, as Pothos ${pothos} writes it ${beside}`)

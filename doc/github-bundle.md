@@ -539,10 +539,12 @@ left as installed (said only with `generateDatamodel = "true"`, whose code an
 import may need), those whose `output` is in `node_modules` or named by
 `env()`, those importing a client whose output stasis can't know, and those
 of a Pothos without such a TypeScript. Refused, as `prisma generate` fails on
-them, are a schema whose Pothos has no client to import, a `clientOutput` or
-`pluginPath` that is a list, and a schema holding U+2028 or U+2029 anywhere,
-even in a comment: Prisma sends a generator the schema in a line of JSON,
-which Node's readline, the generator's, ends at either.
+them, are a schema whose Pothos has no client to import, and a `clientOutput`
+or `pluginPath` that is a list. A schema holding U+2028 or U+2029, even in a
+comment, is generated for, though `prisma generate` fails on it under Node 24
+beside `@prisma/generator-helper` 7.2.0 or later, whose readline ends there the
+line of JSON Prisma sends the generator; under Node 22, or an earlier helper,
+it writes what stasis does.
 
 Other generators (`prisma-client-js`, the repo's own, ...) are not run.
 

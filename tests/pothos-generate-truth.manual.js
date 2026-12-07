@@ -6,11 +6,10 @@ import { promisify } from 'node:util'
 
 import { INSTALLS, cases, installed, readFixture, typesHash, writeFixture } from './pothos-generate.helper.js'
 
-// Writes fixtures/pothos-generate.json.br from each install's real `prisma generate` over the corpus (null where it
-// fails, as a case may be expected to), Pothos's generator run from its bin as Prisma runs it, installed from the
-// registry (scripts ignored, no peer installed unasked) with the TypeScript, if any, whose printer Pothos before
-// 4.15.0 writes with. Run by hand, with the network, after changing the corpus, PRISMA_VERSIONS, POTHOS_VERSIONS or
-// TYPESCRIPT_VERSIONS:
+// Writes fixtures/pothos-generate.json.br from each install's real `prisma generate` over the corpus, Pothos's
+// generator run from its bin as Prisma runs it, installed from the registry (scripts ignored, no peer installed
+// unasked) with the TypeScript, if any, whose printer Pothos before 4.15.0 writes with. Run by hand, with the
+// network, after changing the corpus, PRISMA_VERSIONS, POTHOS_VERSIONS or TYPESCRIPT_VERSIONS:
 //   node tests/pothos-generate-truth.manual.js ["<pothos> <prisma>[ <typescript>]" ...]
 
 // stasis writes the client's path from the repo root, POSIX; Windows' would be neither.
@@ -73,12 +72,8 @@ for (const [prisma, ofPrisma] of Map.groupBy(runs.map((run) => ({ run, ...instal
           mkdirSync(dirname(join(dir, rel)), { recursive: true })
           writeFileSync(join(dir, rel), text)
         }
-        // A failure held as none written, where one is expected.
-        const failed = await generate(root, dir).then(() => false, (error) => {
-          if (!c.fails) throw error
-          return true
-        })
-        hashes[name] = failed ? null : c.outputs.map((output) => {
+        await generate(root, dir)
+        hashes[name] = c.outputs.map((output) => {
           const text = readFileSync(join(dir, output), 'utf8').replaceAll(dir, '')
           // The case's directory, however written, is left out of what's held.
           if (text.includes('stasis-pothos-')) throw new Error(`pothos-generate-truth: ${name}'s ${output} names its directory other than as ${dir}`)
@@ -96,5 +91,5 @@ for (const [prisma, ofPrisma] of Map.groupBy(runs.map((run) => ({ run, ...instal
 /* eslint-enable no-await-in-loop */
 
 const installs = Object.fromEntries(INSTALLS.filter((run) => held[run]).map((run) => [run, held[run]]))
-const kept = new Set(Object.values(installs).flatMap((byCase) => Object.values(byCase).flat().filter(Boolean)))
+const kept = new Set(Object.values(installs).flatMap((byCase) => Object.values(byCase).flat()))
 writeFixture({ installs, texts: Object.fromEntries(Object.entries(texts).filter(([hash]) => kept.has(hash)).toSorted(([a], [b]) => a.localeCompare(b))) })
