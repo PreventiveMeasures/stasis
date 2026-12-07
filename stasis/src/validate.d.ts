@@ -166,12 +166,13 @@ export interface PackageReport {
   }
 }
 
-/** `files`: the bundle's files it generates, from the bundle's root. */
+/** `files`: the bundle's files it generates, from the bundle's root. `pothos`: for Pothos's types, the version they're generated as. */
 export interface GeneratedClient {
   output: string
   schema: string
   generator: string
   prisma: string
+  pothos?: string
   files: string[]
 }
 
@@ -282,13 +283,14 @@ export interface ValidateBundleOptions {
   directories?: { tree(dir: string): Promise<Map<string, Uint8Array>>; root: string }
 }
 
-/** `files` from `dir`; `dir` and `schema` from the bundle's root. */
+/** `files` from `dir`; `dir` and `schema` from the bundle's root. Pothos's types (`pothos` the version they're generated as) are one file, `dir`, at ''. */
 export interface PrismaClientOutput {
   dir: string
   files: Map<string, string | Uint8Array>
   schema: string
   generator: string
   prisma: string
+  pothos?: string
 }
 
 type Read =

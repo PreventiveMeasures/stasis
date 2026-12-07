@@ -108,7 +108,7 @@ test('--generate=prisma skips, with a warning, a project it cannot generate for'
   t.assert.match(said().at(-1), /: stasis generates as Prisma 7\.4\.0 to 7\.10\.0 do, and none is installed$/u)
   // Another generator is the repo's own code (or Prisma's older client), which stasis doesn't run.
   await failing(workspace({ files: { 'packages/b/prisma/schema.prisma': schema({ provider: 'prisma-client-js' }) } }))
-  t.assert.match(said().at(-1), /^\[stasis\] prisma: not generating \/packages\/b\/prisma\/schema\.prisma's generator client: stasis generates the "prisma-client" provider's alone$/u)
+  t.assert.match(said().at(-1), /^\[stasis\] prisma: not generating \/packages\/b\/prisma\/schema\.prisma's generator client: stasis generates the "prisma-client" and "prisma-pothos-types" providers' alone$/u)
   // A project with no schema is no Prisma project, and says nothing.
   const quiet = said().length
   const { 'packages/b/prisma/schema.prisma': _, ...none } = workspace({ files: { 'packages/b/src/index.ts': 'export {}\n' } })
@@ -118,51 +118,39 @@ test('--generate=prisma skips, with a warning, a project it cannot generate for'
 
 // --- what isn't generated ---
 
-const SKIPPED = 'stasis generates the "prisma-client" provider\'s alone'
+const SKIPPED = 'stasis generates the "prisma-client" and "prisma-pothos-types" providers\' alone'
 // The warning that b's schema's generator `name` isn't generated: skipped, and where `committed`, taken as committed.
 const notGenerating = (name, committed) => `[stasis] prisma: not generating /packages/b/prisma/schema.prisma's generator ${name}: ${SKIPPED}${committed === undefined ? '' : `, and takes its output, ${committed}, as committed`}`
-// The workspace with Pothos's types beside b's client, as its docs lay them out for the `prisma-client` generator:
-// its `output` (none where null) and `extra` lines, b's source `index` where given, and `files` besides.
-const withPothos = ({ output = '../src/generated/pothos-types.ts', extra = '', index, files = {} } = {}) => workspace({ files: {
-  'packages/b/prisma/schema.prisma': `${schema()}\ngenerator pothos {\n  provider = "prisma-pothos-types"${output === null ? '' : `\n  output   = "${output}"`}${extra}\n}\n`,
+// The workspace with types beside b's client that a generator of the repo's own writes, which stasis doesn't run:
+// its `output` and `extra` lines, b's source `index` where given, and `files` besides.
+const withTypes = ({ output = '../src/generated/types.ts', extra = '', index, files = {} } = {}) => workspace({ files: {
+  'packages/b/prisma/schema.prisma': `${schema()}\ngenerator types {\n  provider = "node ./types-generator.mjs"${output === null ? '' : `\n  output   = "${output}"`}${extra}\n}\n`,
   ...(index === undefined ? {} : { 'packages/b/src/index.ts': index }),
   ...files,
 } })
-const WRITES_POTHOS = `/packages/b/prisma/schema.prisma's generator pothos would write it, but ${SKIPPED}`
+const WRITES_TYPES = `/packages/b/prisma/schema.prisma's generator types would write it, but ${SKIPPED}`
 const CLIENT_EXPORT = "export { PrismaClient } from './generated/prisma/client.ts'\n"
-const LOAD_POTHOS = `${CLIENT_EXPORT}export const load = () => import('./generated/pothos-types.ts')\n`
-const COMMITTED_POTHOS = { 'packages/b/src/generated/pothos-types.ts': 'export function getDatamodel() { return {} }\n' }
+const LOAD_TYPES = `${CLIENT_EXPORT}export const load = () => import('./generated/types.ts')\n`
+const COMMITTED_TYPES = { 'packages/b/src/generated/types.ts': 'export function types() { return {} }\n' }
 const OFF = 'generation is off: generate is [] (--no-generate)'
 
 test('--generate=prisma says where it takes another generator\'s output as committed', async (t) => {
   const said = warnings(t)
   const about = (name) => said().findLast((warning) => warning.includes(`generator ${name}:`))
   // Not in the tree: nothing is taken.
-  await build(project(withPothos()), { generate: ['prisma'] })
-  t.assert.equal(about('pothos'), notGenerating('pothos'))
+  await build(project(withTypes()), { generate: ['prisma'] })
+  t.assert.equal(about('types'), notGenerating('types'))
   // Committed: the bundle carries it as it is, which may be stale, and the warning names it.
-  const { bundle } = await build(project(withPothos({ index: `${CLIENT_EXPORT}export { getDatamodel } from './generated/pothos-types.ts'\n`, files: COMMITTED_POTHOS })), { generate: ['prisma'] })
-  t.assert.equal(text(bundle, 'packages/b/src/generated/pothos-types.ts'), COMMITTED_POTHOS['packages/b/src/generated/pothos-types.ts'])
-  t.assert.equal(about('pothos'), notGenerating('pothos', '/packages/b/src/generated/pothos-types.ts'))
+  const { bundle } = await build(project(withTypes({ index: `${CLIENT_EXPORT}export { types } from './generated/types.ts'\n`, files: COMMITTED_TYPES })), { generate: ['prisma'] })
+  t.assert.equal(text(bundle, 'packages/b/src/generated/types.ts'), COMMITTED_TYPES['packages/b/src/generated/types.ts'])
+  t.assert.equal(about('types'), notGenerating('types', '/packages/b/src/generated/types.ts'))
   // A directory output, Prisma's older client's, likewise.
   const legacy = '\ngenerator legacy {\n  provider = "prisma-client-js"\n  output   = "../src/generated/legacy"\n}\n'
   await build(project(workspace({ files: { 'packages/b/prisma/schema.prisma': schema() + legacy, 'packages/b/src/generated/legacy/index.js': 'module.exports = {}\n' } })), { generate: ['prisma'] })
   t.assert.equal(about('legacy'), notGenerating('legacy', '/packages/b/src/generated/legacy'))
   // One in node_modules is the lockfile's, not the repo's: nothing is said of it.
-  await build(project(withPothos({ output: '../node_modules/prisma/package.json' })), { generate: ['prisma'] })
-  t.assert.equal(about('pothos'), notGenerating('pothos'))
-})
-
-test('--generate=prisma says nothing of Pothos\'s generator with no output: types alone, in its own package', async (t) => {
-  const said = warnings(t)
-  const about = () => said().filter((warning) => warning.includes('generator pothos'))
-  const { bundle } = await build(project(withPothos({ output: null })), { generate: ['prisma'] })
-  t.assert.ok(bundle.sources.has(`${CLIENT}/client.ts`), 'the client is generated all the same')
-  await build(project(withPothos({ output: null, extra: '\n  generateDatamodel = "false"' })), { generate: ['prisma'] })
-  t.assert.deepStrictEqual(about(), [])
-  // generateDatamodel writes getDatamodel() there too, code the bundle may run: still said.
-  await build(project(withPothos({ output: null, extra: '\n  generateDatamodel = "true"' })), { generate: ['prisma'] })
-  t.assert.deepStrictEqual(about(), [notGenerating('pothos')])
+  await build(project(withTypes({ output: '../node_modules/prisma/package.json' })), { generate: ['prisma'] })
+  t.assert.equal(about('types'), notGenerating('types'))
 })
 
 test('given no generate, a JS build of a Vfs writes the client of each project its entries reach, as asked', async (t) => {
@@ -228,77 +216,77 @@ test('two generators writing one output are refused, given generate or not', asy
 
 test('what stasis cannot generate is silent given no generate, but an import of it fails however it is reached, saying why', async (t) => {
   const said = warnings(t)
-  const broken = (spec, from = '/packages/b/src/index.ts', why = WRITES_POTHOS, kind = 'dynamic-import') => ({ message: `JS bundle would be broken at load time:\n  unresolved ${kind} ${spec} from ${from} (MODULE_NOT_FOUND): ${why}` })
+  const broken = (spec, from = '/packages/b/src/index.ts', why = WRITES_TYPES, kind = 'dynamic-import') => ({ message: `JS bundle would be broken at load time:\n  unresolved ${kind} ${spec} from ${from} (MODULE_NOT_FOUND): ${why}` })
   // Reached by none: built, and nothing said.
-  await build(project(withPothos({ index: CLIENT_EXPORT })))
+  await build(project(withTypes({ index: CLIENT_EXPORT })))
   t.assert.deepStrictEqual(said(), [])
   // By import() (or require()), which would fail at run time; or statically, by a file reached that way.
-  await t.assert.rejects(build(project(withPothos({ index: LOAD_POTHOS }))), broken('./generated/pothos-types.ts'))
-  await t.assert.rejects(build(project(withPothos({ index: `${CLIENT_EXPORT}export const load = () => import('./schema-builder.ts')\n`, files: { 'packages/b/src/schema-builder.ts': "export { getDatamodel } from './generated/pothos-types'\n" } }))),
-    broken('./generated/pothos-types', '/packages/b/src/schema-builder.ts', WRITES_POTHOS, 'export-from'))
+  await t.assert.rejects(build(project(withTypes({ index: LOAD_TYPES }))), broken('./generated/types.ts'))
+  await t.assert.rejects(build(project(withTypes({ index: `${CLIENT_EXPORT}export const load = () => import('./schema-builder.ts')\n`, files: { 'packages/b/src/schema-builder.ts': "export { types } from './generated/types'\n" } }))),
+    broken('./generated/types', '/packages/b/src/schema-builder.ts', WRITES_TYPES, 'export-from'))
   // Through a package's exports (b's, which a imports), or under --typescript a tsconfig alias.
-  const exporting = { name: 'b', version: '1.0.0', type: 'module', exports: { '.': './src/index.ts', './pothos': './src/generated/pothos-types.ts' }, dependencies: { '@prisma/client': 'link:../../vendor/client' }, devDependencies: { prisma: 'link:../../vendor/prisma' } }
-  await t.assert.rejects(build(project(withPothos({ index: CLIENT_EXPORT, files: { 'packages/b/package.json': json(exporting), 'packages/a/index.ts': "export { PrismaClient } from 'b'\nexport const load = () => import('b/pothos')\n" } }))), broken('b/pothos', 'index.ts'))
+  const exporting = { name: 'b', version: '1.0.0', type: 'module', exports: { '.': './src/index.ts', './types': './src/generated/types.ts' }, dependencies: { '@prisma/client': 'link:../../vendor/client' }, devDependencies: { prisma: 'link:../../vendor/prisma' } }
+  await t.assert.rejects(build(project(withTypes({ index: CLIENT_EXPORT, files: { 'packages/b/package.json': json(exporting), 'packages/a/index.ts': "export { PrismaClient } from 'b'\nexport const load = () => import('b/types')\n" } }))), broken('b/types', 'index.ts'))
   const tsconfig = { 'packages/b/tsconfig.json': json({ compilerOptions: { paths: { '@/*': ['./src/*'] } } }) }
-  const aliasing = withPothos({ index: `${CLIENT_EXPORT}export const load = () => import('@/generated/pothos-types')\n`, files: tsconfig })
-  await t.assert.rejects(build(project(aliasing), { typescript: true }), broken('@/generated/pothos-types'))
+  const aliasing = withTypes({ index: `${CLIENT_EXPORT}export const load = () => import('@/generated/types')\n`, files: tsconfig })
+  await t.assert.rejects(build(project(aliasing), { typescript: true }), broken('@/generated/types'))
   // And under --mainFields, by the field resolver's own alias fallback.
   await t.assert.rejects(build(project(aliasing), { cwd: '/', entries: ['packages/b/src/index.ts'], typescript: true, mainFields: ['module', 'main'] }),
-    { message: broken('@/generated/pothos-types', 'packages/b/src/index.ts').message.replace('load time:', 'load time (mainFields):') })
+    { message: broken('@/generated/types', 'packages/b/src/index.ts').message.replace('load time:', 'load time (mainFields):') })
   // Under --mainFields, through a `browser` field's redirect, by what the field resolver tried.
-  const redirecting = { ...exporting, exports: undefined, main: './src/index.ts', browser: { './src/optional.js': './src/generated/pothos-types.ts' } }
-  await t.assert.rejects(build(project(withPothos({ index: `${CLIENT_EXPORT}export const load = () => import('./optional.js')\n`, files: { 'packages/b/package.json': json(redirecting) } })), { cwd: '/', entries: ['packages/b/src/index.ts'], mainFields: ['browser', 'module', 'main'] }),
+  const redirecting = { ...exporting, exports: undefined, main: './src/index.ts', browser: { './src/optional.js': './src/generated/types.ts' } }
+  await t.assert.rejects(build(project(withTypes({ index: `${CLIENT_EXPORT}export const load = () => import('./optional.js')\n`, files: { 'packages/b/package.json': json(redirecting) } })), { cwd: '/', entries: ['packages/b/src/index.ts'], mainFields: ['browser', 'module', 'main'] }),
     { message: broken('./optional.js', 'packages/b/src/index.ts').message.replace('load time:', 'load time (mainFields):') })
   // A subpath of a package without `exports`, b's, by default and under --mainFields.
-  const plain = { files: { 'packages/b/package.json': json({ ...exporting, exports: undefined, main: './src/index.ts' }), 'packages/a/index.ts': "export const load = () => import('b/src/generated/pothos-types.ts')\n" } }
-  await t.assert.rejects(build(project(withPothos(plain))), broken('b/src/generated/pothos-types.ts', 'index.ts'))
-  await t.assert.rejects(build(project(withPothos(plain)), { cwd: '/', entries: ['packages/a/index.ts'], mainFields: ['module', 'main'] }),
-    { message: broken('b/src/generated/pothos-types.ts', 'packages/a/index.ts').message.replace('load time:', 'load time (mainFields):') })
+  const plain = { files: { 'packages/b/package.json': json({ ...exporting, exports: undefined, main: './src/index.ts' }), 'packages/a/index.ts': "export const load = () => import('b/src/generated/types.ts')\n" } }
+  await t.assert.rejects(build(project(withTypes(plain))), broken('b/src/generated/types.ts', 'index.ts'))
+  await t.assert.rejects(build(project(withTypes(plain)), { cwd: '/', entries: ['packages/a/index.ts'], mainFields: ['module', 'main'] }),
+    { message: broken('b/src/generated/types.ts', 'packages/a/index.ts').message.replace('load time:', 'load time (mainFields):') })
   // A directory whose index the output is, by default and under --typescript.
-  const indexed = withPothos({ output: '../src/types/index.ts', index: `${CLIENT_EXPORT}export const load = () => import('./types')\n` })
+  const indexed = withTypes({ output: '../src/types/index.ts', index: `${CLIENT_EXPORT}export const load = () => import('./types')\n` })
   for (const typescript of [false, true]) await t.assert.rejects(build(project(indexed), { typescript }), broken('./types'))
   // And through a package's `main`, which a import()s.
-  const mained = { ...exporting, exports: undefined, main: './src/generated/pothos-types.ts' }
-  await t.assert.rejects(build(project(withPothos({ files: { 'packages/b/package.json': json(mained), 'packages/a/index.ts': "export const load = () => import('b')\n" } })), { cwd: '/', entries: ['packages/a/index.ts'], mainFields: ['module', 'main'] }),
+  const mained = { ...exporting, exports: undefined, main: './src/generated/types.ts' }
+  await t.assert.rejects(build(project(withTypes({ files: { 'packages/b/package.json': json(mained), 'packages/a/index.ts': "export const load = () => import('b')\n" } })), { cwd: '/', entries: ['packages/a/index.ts'], mainFields: ['module', 'main'] }),
     { message: broken('b', 'packages/a/index.ts').message.replace('load time:', 'load time (mainFields):') })
   t.assert.deepStrictEqual(said(), [])
   // One into a client stasis generated is no output's it lacks (the client's own `?module` imports, say): the scan's, as before.
-  await build(project(withPothos({ index: `${CLIENT_EXPORT}export const edge = () => import('./generated/prisma/edge.ts')\n` })))
+  await build(project(withTypes({ index: `${CLIENT_EXPORT}export const edge = () => import('./generated/prisma/edge.ts')\n` })))
   t.assert.match(said().at(-1), /they will fall through at load time:\n {2}dynamic-import \.\/generated\/prisma\/edge\.ts from \/packages\/b\/src\/index\.ts \(MODULE_NOT_FOUND\)$/u)
   // An alias to anything else is no generator's: warned of as falling through at run time, as before.
-  await build(project(withPothos({ index: `${CLIENT_EXPORT}export const load = () => import('@/elsewhere')\n`, files: tsconfig })), { typescript: true })
+  await build(project(withTypes({ index: `${CLIENT_EXPORT}export const load = () => import('@/elsewhere')\n`, files: tsconfig })), { typescript: true })
   t.assert.match(said().at(-1), /unresolved import\(s\); they will fall through at load time:\n {2}dynamic-import @\/elsewhere from \/packages\/b\/src\/index\.ts \(MODULE_NOT_FOUND\)$/u)
   // Asked for, the same, and said beforehand.
-  await t.assert.rejects(build(project(withPothos({ index: LOAD_POTHOS })), { generate: ['prisma'] }), broken('./generated/pothos-types.ts'))
-  t.assert.equal(said().at(-1), notGenerating('pothos'))
+  await t.assert.rejects(build(project(withTypes({ index: LOAD_TYPES })), { generate: ['prisma'] }), broken('./generated/types.ts'))
+  t.assert.equal(said().at(-1), notGenerating('types'))
 })
 
 test('what a generator would write is read from the schema the Prisma installed takes', async (t) => {
-  // 7.10.0 alone takes prisma7.config.*: as 7.9.0, the one installed, prisma/schema.prisma, whose Pothos isn't generated.
+  // 7.10.0 alone takes prisma7.config.*: as 7.9.0, the one installed, prisma/schema.prisma, whose types aren't generated.
   const configs = { 'packages/b/prisma7.config.ts': "export default { schema: 'db/schema.prisma' }\n", 'packages/b/prisma.config.ts': 'export default {}\n', 'packages/b/db/schema.prisma': schema() }
-  const message = `JS bundle would be broken at load time:\n  unresolved dynamic-import ./generated/pothos-types.ts from /packages/b/src/index.ts (MODULE_NOT_FOUND): ${WRITES_POTHOS}`
-  await t.assert.rejects(build(project(withPothos({ index: LOAD_POTHOS, files: configs }))), { message })
+  const message = `JS bundle would be broken at load time:\n  unresolved dynamic-import ./generated/types.ts from /packages/b/src/index.ts (MODULE_NOT_FOUND): ${WRITES_TYPES}`
+  await t.assert.rejects(build(project(withTypes({ index: LOAD_TYPES, files: configs }))), { message })
   // With generation off, no Prisma is read: each schema one stasis generates as would take.
-  await t.assert.rejects(build(project(withPothos({ index: LOAD_POTHOS, files: configs })), { generate: [] }), /unresolved dynamic-import \.\/generated\/pothos-types\.ts from \/packages\/b\/src\/index\.ts \(MODULE_NOT_FOUND\): \/packages\/b\/prisma\/schema\.prisma's generator pothos would write it, but generation is off/u)
+  await t.assert.rejects(build(project(withTypes({ index: LOAD_TYPES, files: configs })), { generate: [] }), /unresolved dynamic-import \.\/generated\/types\.ts from \/packages\/b\/src\/index\.ts \(MODULE_NOT_FOUND\): \/packages\/b\/prisma\/schema\.prisma's generator types would write it, but generation is off/u)
 })
 
 test('with generation off, an import of a file a generator would write still fails however it is reached', async (t) => {
   const said = warnings(t)
-  await t.assert.rejects(build(project(withPothos({ index: LOAD_POTHOS })), { generate: [] }),
-    { message: `JS bundle would be broken at load time:\n  unresolved export-from ./generated/prisma/client.ts from /packages/b/src/index.ts (MODULE_NOT_FOUND): /packages/b/prisma/schema.prisma's generator client would write it, but ${OFF}\n  unresolved dynamic-import ./generated/pothos-types.ts from /packages/b/src/index.ts (MODULE_NOT_FOUND): /packages/b/prisma/schema.prisma's generator pothos would write it, but ${OFF}` })
+  await t.assert.rejects(build(project(withTypes({ index: LOAD_TYPES })), { generate: [] }),
+    { message: `JS bundle would be broken at load time:\n  unresolved export-from ./generated/prisma/client.ts from /packages/b/src/index.ts (MODULE_NOT_FOUND): /packages/b/prisma/schema.prisma's generator client would write it, but ${OFF}\n  unresolved dynamic-import ./generated/types.ts from /packages/b/src/index.ts (MODULE_NOT_FOUND): /packages/b/prisma/schema.prisma's generator types would write it, but ${OFF}` })
   // Committed, they are taken as they are, and nothing is said.
-  const committed = { ...COMMITTED_POTHOS, 'packages/b/src/generated/prisma/client.ts': 'export class PrismaClient {}\n' }
-  t.assert.ok((await build(project(withPothos({ index: LOAD_POTHOS, files: committed })), { generate: [] })).bundle.sources.has('packages/b/src/generated/pothos-types.ts'))
+  const committed = { ...COMMITTED_TYPES, 'packages/b/src/generated/prisma/client.ts': 'export class PrismaClient {}\n' }
+  t.assert.ok((await build(project(withTypes({ index: LOAD_TYPES, files: committed })), { generate: [] })).bundle.sources.has('packages/b/src/generated/types.ts'))
   t.assert.deepStrictEqual(said(), [])
 })
 
 test('given no generate, a committed output of a generator stasis does not run is said only where the bundle carries it', async (t) => {
   const said = warnings(t)
-  await build(project(withPothos({ index: CLIENT_EXPORT, files: COMMITTED_POTHOS })))
+  await build(project(withTypes({ index: CLIENT_EXPORT, files: COMMITTED_TYPES })))
   t.assert.deepStrictEqual(said(), [])
-  const { bundle } = await build(project(withPothos({ index: `${CLIENT_EXPORT}export { getDatamodel } from './generated/pothos-types.ts'\n`, files: COMMITTED_POTHOS })))
-  t.assert.ok(bundle.sources.has('packages/b/src/generated/pothos-types.ts'))
-  t.assert.deepStrictEqual(said(), [notGenerating('pothos', '/packages/b/src/generated/pothos-types.ts')])
+  const { bundle } = await build(project(withTypes({ index: `${CLIENT_EXPORT}export { types } from './generated/types.ts'\n`, files: COMMITTED_TYPES })))
+  t.assert.ok(bundle.sources.has('packages/b/src/generated/types.ts'))
+  t.assert.deepStrictEqual(said(), [notGenerating('types', '/packages/b/src/generated/types.ts')])
 })
 
 test('given no generate, a project stasis cannot generate for is silent, and what reaches its output fails saying why', async (t) => {
@@ -315,6 +303,204 @@ test('given no generate, a project stasis cannot generate for is silent, and wha
   } })
   await t.assert.rejects(build(project(legacy)), new RegExp(`unresolved require \\.prisma/client/default from /vendor/client/default\\.js \\(MODULE_NOT_FOUND\\): ${RegExp.escape(`/packages/b/prisma/schema.prisma's generator legacy would write it, but ${SKIPPED}`)}$`, 'u'))
   t.assert.deepStrictEqual(said(), [])
+})
+
+// --- Pothos's types ---
+
+const POTHOS_LINK = ["      '@pothos/plugin-prisma':", '        specifier: link:../../vendor/pothos', '        version: link:../../vendor/pothos', ''].join('\n')
+// The workspace with Pothos's types beside b's client, as its docs lay them out for the `prisma-client` generator,
+// and Pothos `version` linked into b from vendor/ (none where null): the generator's `output` (none where null) and
+// `extra` lines, b's source `index` where given, and `files` besides.
+const withPothos = ({ version = '4.17.4', output = '../src/generated/pothos-types.ts', extra = '', index, files = {} } = {}) => workspace({ files: {
+  ...(version === null ? {} : {
+    'pnpm-lock.yaml': LOCKFILE.replace("      '@prisma/client':\n", `${POTHOS_LINK}      '@prisma/client':\n`),
+    'vendor/pothos/package.json': json({ name: '@pothos/plugin-prisma', version }),
+    'packages/b/package.json': json({ ...JSON.parse(workspace()['packages/b/package.json']), dependencies: { '@pothos/plugin-prisma': 'link:../../vendor/pothos', '@prisma/client': 'link:../../vendor/client' } }),
+  }),
+  'packages/b/prisma/schema.prisma': `${schema()}\ngenerator pothos {\n  provider = "prisma-pothos-types"${output === null ? '' : `\n  output   = "${output}"`}${extra}\n}\n`,
+  ...(index === undefined ? {} : { 'packages/b/src/index.ts': index }),
+  ...files,
+} })
+const POTHOS_TYPES = 'packages/b/src/generated/pothos-types.ts'
+const LOAD_POTHOS = `${CLIENT_EXPORT}export const load = () => import('./generated/pothos-types.ts')\n`
+// The warning that b's schema's generator pothos isn't generated, `why`, and where `committed`, taken as committed.
+const notPothos = (why, committed) => `[stasis] prisma: not generating /packages/b/prisma/schema.prisma's generator pothos: ${why}${committed === undefined ? '' : `, and takes its output, ${committed}, as committed`}`
+const POTHOS_RANGE = 'stasis generates as Pothos 4.9.1 to 4.17.4 do'
+const IN_PACKAGE = 'with no output, it writes into @pothos/plugin-prisma, which stasis leaves as installed'
+// Mocks console.warn; returns a function taking its messages since last called.
+const warningsSince = (t) => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  return () => {
+    const said = warn.mock.calls.map((call) => call.arguments[0])
+    warn.mock.resetCalls()
+    return said
+  }
+}
+
+test('given no generate, Pothos\'s types are written beside the client, as `prisma generate` runs its generator, however reached', async (t) => {
+  const said = warnings(t)
+  for (const generate of [undefined, ['prisma']]) {
+    const vfs = project(withPothos({ index: LOAD_POTHOS }))
+    const { bundle } = await build(vfs, { generate })
+    // Importing the client's types from its output in the tree, the absolute path Prisma hands Pothos.
+    t.assert.match(text(bundle, POTHOS_TYPES), /^\/\* eslint-disable \*\/\nimport type \{ Prisma, User \} from "\/packages\/b\/src\/generated\/prisma\/client\.js";\nimport type \{ PothosPrismaDatamodel \} from "@pothos\/plugin-prisma";\nexport default interface PrismaTypes \{\n {4}User: \{\n {8}Name: "User";\n/u)
+    t.assert.match(text(bundle, POTHOS_TYPES), /\n\}\nexport function getDatamodel\(\): PothosPrismaDatamodel \{ return JSON\.parse\("\{\\"datamodel\\":\{\\"models\\":\{\\"User\\":\{\\"fields\\":\[.*\]\}\}\}\}"\); \}$/u)
+    t.assert.ok(bundle.sources.has(`${CLIENT}/client.ts`))
+    t.assert.equal(vfs.isFile(`/${POTHOS_TYPES}`), false, "the project's Vfs is only read")
+  }
+  // Through a package's exports: a workspace package's types, which its dependent imports.
+  const b = { ...JSON.parse(withPothos()['packages/b/package.json']), exports: { '.': './src/index.ts', './pothos-types': './src/generated/pothos-types.ts' } }
+  const { bundle } = await build(project(withPothos({ index: CLIENT_EXPORT, files: { 'packages/b/package.json': json(b), 'packages/a/index.ts': "export { PrismaClient } from 'b'\nexport { getDatamodel } from 'b/pothos-types'\n" } })))
+  t.assert.ok(bundle.sources.has(POTHOS_TYPES))
+  t.assert.deepStrictEqual(said(), [])
+})
+
+// generatePrismaClients over one project, Prisma 7.10.0, Pothos `version` and TypeScript `typescript` (none where
+// null) installed, and `files` besides: the pothos generator's `lines` after the schema `before` it (the client's,
+// whose generator has the `preview` features), and `more` -> its types.
+const pothosTypes = async ({ version = '4.17.4', typescript = '5.9.3', files = {}, lines = [], output = '../src/pothos-types.ts', preview = '', before = schema({ extra: preview && `\n  previewFeatures = ${JSON.stringify(preview)}` }), more = '' } = {}) => {
+  const generator = `generator pothos {\n  provider = "prisma-pothos-types"\n  output   = "${output}"\n${lines.map((line) => `  ${line}\n`).join('')}}\n`
+  const { outputs } = await generatePrismaClients({
+    host: createVfsHost(project({
+      'node_modules/prisma/package.json': json({ name: 'prisma', version: '7.10.0' }),
+      ...(version === null ? {} : { 'node_modules/@pothos/plugin-prisma/package.json': json({ name: '@pothos/plugin-prisma', version }) }),
+      ...(typescript === null ? {} : { 'node_modules/typescript/package.json': json({ name: 'typescript', version: typescript }) }),
+      'prisma/schema.prisma': `${before}${more}\n${generator}`,
+      ...files,
+    })),
+    root: '/',
+    projects: new Set(['.']),
+  })
+  return outputs.find((each) => each.pothos !== undefined)?.files.get('')
+}
+const GET_DATAMODEL = '\nexport function getDatamodel(): PothosPrismaDatamodel { return JSON.parse('
+
+test('Pothos\'s types are written as the release installed writes them', async (t) => {
+  // getDatamodel() by default from 4.12.0, where generateDatamodel isn't "false"; before, only where it is "true".
+  for (const [version, lines, has] of [['4.12.0', [], true], ['4.11.0', [], false], ['4.11.0', ['generateDatamodel = "true"'], true], ['4.17.4', ['generateDatamodel = "false"'], false]]) {
+    const types = await pothosTypes({ version, lines })
+    t.assert.equal(types.includes(GET_DATAMODEL), has, `${version} ${lines}`)
+    t.assert.equal(types.includes('import type { PothosPrismaDatamodel } from "@pothos/plugin-prisma";\n'), has, `${version} ${lines}`)
+  }
+  // With prismaUtils, a view's update input, which it has none of: none from 4.14.0.
+  const view = { preview: ['views'], more: '\nview Stats {\n  id Int @unique\n}\n', lines: ['prismaUtils = true'] }
+  t.assert.match(await pothosTypes({ ...view, version: '4.14.0' }), /\n {4}Stats: \{\n(?: {8}.*\n)* {8}Create: \{\};\n {8}Update: \{\};\n/u)
+  t.assert.match(await pothosTypes({ ...view, version: '4.13.0' }), /\n {4}Stats: \{\n(?: {8}.*\n)* {8}Create: \{\};\n {8}Update: Prisma\.StatsUpdateInput;\n/u)
+  t.assert.match(await pothosTypes({ ...view, version: '4.13.0' }), /\n {8}Create: Prisma\.UserCreateInput;\n {8}Update: Prisma\.UserUpdateInput;\n/u)
+  // Beyond ASCII: as JSON writes it from 4.15.0; before, as TypeScript's printer does, each UTF-16 unit escaped.
+  const named = (version) => pothosTypes({
+    version,
+    before: schema().replace('  email String @unique\n', '  email String @unique\n  posts Post[] @relation("\u00dcber \u{1F600}")\n'),
+    more: '\nmodel Post {\n  id       Int  @id\n  author   User @relation("\u00dcber \u{1F600}", fields: [authorId], references: [id])\n  authorId Int\n}\n',
+  })
+  t.assert.ok((await named('4.15.0')).includes('\\"relationName\\":\\"\u00dcber \u{1F600}\\"'))
+  t.assert.ok((await named('4.14.3')).includes('\\"relationName\\":\\"\\u00DCber \\uD83D\\uDE00\\"'))
+  // Line and paragraph separators, which JSON leaves be, and the printer escapes as it does all beyond ASCII: written,
+  // as `prisma generate` writes them where Node's readline doesn't end the line Prisma sends the generator there.
+  const separated = (version) => pothosTypes({ version, lines: ['documentation = "true"'], more: '\n/// a\u2028b\u2029c\nmodel Note {\n  id Int @id\n}\n' })
+  t.assert.ok((await separated('4.15.0')).includes('\\"documentation\\":\\"a\u2028b\u2029c\\"'))
+  t.assert.ok((await separated('4.14.3')).includes('\\"documentation\\":\\"a\\u2028b\\u2029c\\"'))
+  // Declarations alone, where its output is a .d.ts.
+  t.assert.match(await pothosTypes({ output: '../src/pothos-types.d.ts' }), /\n\}\nexport function getDatamodel\(\): PothosPrismaDatamodel;$/u)
+})
+
+test('before 4.15.0, Pothos\'s types are written beside a TypeScript whose printer stasis prints as, the one its generator requires', async (t) => {
+  const said = warningsSince(t)
+  const not = (why) => `[stasis] prisma: not generating /prisma/schema.prisma's generator pothos: Pothos 4.14.3 writes with TypeScript's printer, stasis as TypeScript 4.8.2 to 6.0.3 print, and ${why}`
+  // None, for its generator to require; one with no printer; one that fails at getDatamodel().
+  for (const [typescript, why] of [[null, 'none is installed'], ['7.0.2', '/node_modules/typescript/package.json is 7.0.2'], ['4.7.4', '/node_modules/typescript/package.json is 4.7.4']]) {
+    t.assert.equal(await pothosTypes({ version: '4.14.3', typescript }), undefined, typescript)
+    t.assert.deepStrictEqual(said(), [not(why)])
+  }
+  for (const typescript of ['4.8.2', '6.0.3']) t.assert.match(await pothosTypes({ version: '4.14.3', typescript }), /^\/\* eslint-disable \*\/\n/u, typescript)
+  // From 4.15.0, none is required.
+  t.assert.match(await pothosTypes({ version: '4.15.0', typescript: null }), /^\/\* eslint-disable \*\/\n/u)
+  t.assert.deepStrictEqual(said(), [])
+  // Required from where the package is: its own, else beside it, where pnpm links it from its store.
+  const nested = { 'node_modules/@pothos/plugin-prisma/node_modules/typescript/package.json': json({ name: 'typescript', version: '5.9.3' }) }
+  t.assert.match(await pothosTypes({ version: '4.14.3', typescript: '7.0.2', files: nested }), /^\/\* eslint-disable \*\/\n/u)
+  const store = 'node_modules/.pnpm/@pothos+plugin-prisma@4.14.3_typescript@5.9.3/node_modules'
+  const linked = project({
+    'node_modules/prisma/package.json': json({ name: 'prisma', version: '7.10.0' }),
+    'node_modules/typescript/package.json': json({ name: 'typescript', version: '7.0.2' }),
+    [`${store}/@pothos/plugin-prisma/package.json`]: json({ name: '@pothos/plugin-prisma', version: '4.14.3' }),
+    [`${store}/typescript/package.json`]: json({ name: 'typescript', version: '5.9.3' }),
+    'prisma/schema.prisma': `${schema()}\ngenerator pothos {\n  provider = "prisma-pothos-types"\n  output   = "../src/pothos-types.ts"\n}\n`,
+  })
+  linked.mkdir('/node_modules/@pothos', { recursive: true })
+  linked.symlink(`../${store.slice('node_modules/'.length)}/@pothos/plugin-prisma`, '/node_modules/@pothos/plugin-prisma')
+  const { outputs } = await generatePrismaClients({ host: createVfsHost(linked), root: '/', projects: new Set(['.']) })
+  t.assert.deepStrictEqual(outputs.map((output) => output.pothos), [undefined, '4.14.3'])
+  t.assert.deepStrictEqual(said(), [])
+})
+
+test('the client Pothos\'s types import: clientOutput as given, else the first "prisma-client" (or "prisma-client-js") generator\'s output', async (t) => {
+  const from = async (options) => (await pothosTypes(options))?.match(/^import type \{ Prisma, User \} from (".*");$/mu)?.[1]
+  for (const [clientOutput, imported] of [['./prisma', './prisma/client.js'], ['../db', '../db/client.js'], ['@db/client', '@db/client'], ['../db/client.mts', '../db/client.mts']]) {
+    t.assert.equal(await from({ lines: [`clientOutput = "${clientOutput}"`] }), JSON.stringify(imported), clientOutput)
+  }
+  const generator = (name, provider, output) => `generator ${name} {\n  provider = "${provider}"${output === undefined ? '' : `\n  output   = ${output}`}\n}\n`
+  const only = (...generators) => ({ before: `${generators.join('')}\ndatasource db {\n  provider = "postgresql"\n}\n\nmodel User {\n  id Int @id\n}\n` })
+  const said = warnings(t)
+  // Without a "prisma-client" generator, the older client's index.js; with one, its client.js, whichever comes first.
+  t.assert.equal(await from(only(generator('legacy', 'prisma-client-js', '"../src/legacy"'))), '"/src/legacy/index.js"')
+  t.assert.equal(await from(only(generator('legacy', 'prisma-client-js', '"../src/legacy"'), generator('client', 'prisma-client', '"../src/client"'))), '"/src/client/client.js"')
+  // One whose output stasis can't know: not generated.
+  t.assert.equal(await from(only(generator('legacy', 'prisma-client-js'))), undefined)
+  t.assert.equal(said().at(-1), "[stasis] prisma: not generating /prisma/schema.prisma's generator pothos: it imports generator legacy's client, whose default output stasis doesn't resolve")
+  t.assert.equal(await from(only(generator('client', 'prisma-client', 'env("CLIENT")'))), undefined)
+  t.assert.equal(said().at(-1), "[stasis] prisma: not generating /prisma/schema.prisma's generator pothos: it imports generator client's client, whose output is env(\"CLIENT\"), which stasis doesn't read")
+  // None at all: Pothos's generator fails, and `prisma generate` with it.
+  await t.assert.rejects(from(only('')), /^Error: prisma: \/prisma\/schema\.prisma: generator pothos names no clientOutput, and no "prisma-client" or "prisma-client-js" generator beside it has a client to import$/u)
+  // Paths given as lists, which Pothos fails at or writes as JSON.
+  await t.assert.rejects(from({ lines: ['clientOutput = ["./prisma"]'] }), /^Error: prisma: \/prisma\/schema\.prisma: generator pothos's clientOutput is no string$/u)
+  for (const version of ['4.14.3', '4.17.4']) await t.assert.rejects(pothosTypes({ version, lines: ['pluginPath = ["../pothos"]'] }), /^Error: prisma: \/prisma\/schema\.prisma: generator pothos's pluginPath is no string$/u)
+})
+
+test('Pothos\'s types stasis can\'t generate are warned of when asked, and an import of them fails saying why', async (t) => {
+  const said = warningsSince(t)
+  const broken = (why) => ({ message: `JS bundle would be broken at load time:\n  unresolved dynamic-import ./generated/pothos-types.ts from /packages/b/src/index.ts (MODULE_NOT_FOUND): /packages/b/prisma/schema.prisma's generator pothos would write it, but ${why}` })
+  for (const [files, why] of [
+    [withPothos({ version: null, index: LOAD_POTHOS }), `${POTHOS_RANGE}, and none is installed`],
+    [withPothos({ version: '4.9.0', index: LOAD_POTHOS }), `${POTHOS_RANGE}, and /packages/b/node_modules/@pothos/plugin-prisma/package.json is 4.9.0`],
+    [withPothos({ version: '4.18.0', index: LOAD_POTHOS }), `${POTHOS_RANGE}, and /packages/b/node_modules/@pothos/plugin-prisma/package.json is 4.18.0`],
+  ]) {
+    await t.assert.rejects(build(project(files)), broken(why))
+    t.assert.deepStrictEqual(said(), [], 'given no generate, silent')
+    await t.assert.rejects(build(project(files), { generate: ['prisma'] }), broken(why))
+    t.assert.deepStrictEqual(said(), [notPothos(why)])
+  }
+  // Committed, it is taken as it is, which may be stale, and the warning names it.
+  const committed = { [POTHOS_TYPES]: 'export function getDatamodel() { return {} }\n' }
+  const { bundle } = await build(project(withPothos({ version: null, index: LOAD_POTHOS, files: committed })), { generate: ['prisma'] })
+  t.assert.equal(text(bundle, POTHOS_TYPES), committed[POTHOS_TYPES])
+  t.assert.deepStrictEqual(said(), [notPothos(`${POTHOS_RANGE}, and none is installed`, `/${POTHOS_TYPES}`)])
+  // Into node_modules, or to an output named by env(): not written.
+  await build(project(withPothos({ output: '../node_modules/pothos-types.ts' })), { generate: ['prisma'] })
+  t.assert.deepStrictEqual(said(), [notPothos('its output /packages/b/node_modules/pothos-types.ts is in node_modules, which stasis leaves as installed')])
+  await build(project(withPothos({ output: null, extra: '\n  output   = env("POTHOS")' })), { generate: ['prisma'] })
+  t.assert.deepStrictEqual(said(), [notPothos('its output is env("POTHOS"), which stasis doesn\'t read')])
+})
+
+test('with no output, Pothos\'s generator writes into its own package, which stasis leaves as installed: said only of code there', async (t) => {
+  const said = warnings(t)
+  for (const extra of ['', '\n  generateDatamodel = "false"']) {
+    const { bundle } = await build(project(withPothos({ output: null, extra })), { generate: ['prisma'] })
+    t.assert.ok(bundle.sources.has(`${CLIENT}/client.ts`), 'the client is generated all the same')
+  }
+  t.assert.deepStrictEqual(said(), [])
+  // generateDatamodel writes getDatamodel() there too, code the bundle may run: said, and an import of it fails saying why.
+  const datamodel = withPothos({ output: null, extra: '\n  generateDatamodel = "true"', index: `${CLIENT_EXPORT}export const load = () => import('@pothos/plugin-prisma/generated')\n` })
+  await t.assert.rejects(build(project(datamodel), { generate: ['prisma'] }), new RegExp(`\\(MODULE_NOT_FOUND\\): /packages/b/prisma/schema\\.prisma's generator pothos would write it, but ${RegExp.escape(IN_PACKAGE)}$`, 'u'))
+  t.assert.deepStrictEqual(said(), [notPothos(IN_PACKAGE)])
+})
+
+test('Pothos\'s types are written over what the tree holds at their output, as its generator does; a directory there is refused', async (t) => {
+  const { bundle } = await build(project(withPothos({ index: LOAD_POTHOS, files: { [POTHOS_TYPES]: 'stale\n' } })))
+  t.assert.match(text(bundle, POTHOS_TYPES), /^\/\* eslint-disable \*\/\n/u)
+  await t.assert.rejects(build(project(withPothos({ index: LOAD_POTHOS, files: { [`${POTHOS_TYPES}/index.ts`]: 'export {}\n' } }))), /^Error: prisma: \/packages\/b\/src\/generated\/pothos-types\.ts is a directory, where Pothos's generator writes a file$/u)
+  // Nor may it write into the client's.
+  await t.assert.rejects(build(project(withPothos({ output: '../src/generated/prisma' }))), /^Error: prisma: \/packages\/b\/src\/generated\/prisma is the output of more than one generator$/u)
 })
 
 test('generatedMiss: an import whose resolution landed in a generator\'s output, or one into a default output by its specifier', (t) => {
@@ -585,7 +771,7 @@ for (const packageManager of ['pnpm', 'npm']) {
     t.assert.equal(lazy.bundle.serialize(), full.bundle.serialize())
     t.assert.equal(lazy.lockfile.serialize(), full.lockfile.serialize())
     // Not the round that read no prisma yet.
-    t.assert.deepStrictEqual(lazy.said, ["[stasis] prisma: not generating /prisma/schema.prisma's generator js: stasis generates the \"prisma-client\" provider's alone"])
+    t.assert.deepStrictEqual(lazy.said, ["[stasis] prisma: not generating /prisma/schema.prisma's generator js: stasis generates the \"prisma-client\" and \"prisma-pothos-types\" providers' alone"])
     t.assert.deepStrictEqual(lazy.said, full.said)
     t.assert.deepStrictEqual(lazy.asked, ['@prisma/client@7.9.0', 'prisma@7.9.0'])
   })

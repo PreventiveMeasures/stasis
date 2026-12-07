@@ -52,7 +52,7 @@ export const FILE_REASONS = {
   listed: 'the repository\'s tree was listed, not read, and a lockfile records its integrity alone',
 }
 
-export const generatedBy = (client) => `${client.schema}'s ${client.generator} (Prisma ${client.prisma})`
+export const generatedBy = (client) => `${client.schema}'s ${client.generator} (${client.pothos ? `Pothos ${client.pothos}` : `Prisma ${client.prisma}`})`
 
 export const LOCKFILE_ERRORS = {
   'no-lockfile': 'no lockfile of its repository locks them',
