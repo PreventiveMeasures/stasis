@@ -1241,9 +1241,10 @@ export class State {
       const files = [...claims.get(who)].filter((file) => contents.has(file))
       if (files.length > 0) reason[who] = sortedByPath(files)
     }
-    // A lone `run` is left out; a lone `run:build` is not, or the bundle would lose its reason.
-    const consumers = Object.keys(reason)
-    return consumers.length > 1 || (this.#runReason !== 'run' && consumers[0] === this.#runReason) ? reason : undefined
+    // A lone consumer is left out, but one of an entry's reason (`run:build`, this run's or the bundle's), else its
+    // files would lose that reason.
+    const [lone, ...more] = Object.keys(reason)
+    return more.length > 0 || (lone !== undefined && consumerBase(lone) !== lone) ? reason : undefined
   }
 
   // this.formats less a 'stat:*' the unified attestation upgraded, else the bundle fails its lockfile check at load.

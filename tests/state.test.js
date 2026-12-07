@@ -1079,6 +1079,13 @@ test('a run is named by its main script\'s entry reason in stasis.config.json: r
     })
     // A State given no main (a build's) records `run`.
     t.assert.deepStrictEqual(Object.keys(reasonOf(undefined, 'tools/gen.js', (s) => s.addFile(url('app.js'), { format: 'commonjs', reason: 'metro' }))), ['metro', 'run'])
+    // A run of another reason adding nothing keeps the reason a bundle holds.
+    const bundleFile = join(dir, 'reasoned.br')
+    const gen = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', bundleFile, main: join(dir, 'tools/gen.js'), claim: false })
+    gen.addFile(url('tools/gen.js'), { format: 'commonjs', isEntry: true })
+    gen.write()
+    const app = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', bundleFile, main: join(dir, 'app.js'), claim: false })
+    t.assert.deepStrictEqual(JSON.parse(app.sourceBundle.serialize()).reason, { 'run:build': ['tools/gen.js'] })
     config({ 'app.js': { reason: 'runtime' } })
     t.assert.throws(() => new State(dir, { scope: 'full', lock: 'none', bundle: 'add', main: join(dir, 'app.js') }), {
       message: 'stasis.config.json: entries "app.js": reason must be "build", "tool" or "test", got "runtime"',
