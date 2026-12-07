@@ -538,13 +538,19 @@ written are Pothos's types with no `output`, which go into its own package,
 left as installed (said only with `generateDatamodel = "true"`, whose code an
 import may need), those whose `output` is in `node_modules` or named by
 `env()`, those importing a client whose output stasis can't know, and those
-of a Pothos without such a TypeScript. Refused, as `prisma generate` fails on
-them, are a schema whose Pothos has no client to import, and a `clientOutput`
-or `pluginPath` that is a list. A schema holding U+2028 or U+2029, even in a
-comment, is generated for, though `prisma generate` fails on it under Node 24
-beside `@prisma/generator-helper` 7.2.0 or later, whose readline ends there the
-line of JSON Prisma sends the generator; under Node 22, or an earlier helper,
-it writes what stasis does.
+of a Pothos without such a TypeScript. Nor are Pothos's types written over
+anything of the repo's but its earlier output, which `prisma generate` writes
+over too: a file at the `output` must be Pothos's types (headed
+`/* eslint-disable */` and declaring `export default interface PrismaTypes`,
+however formatted since) or empty, and no link may lie on the way there, which
+`prisma generate` writes through and stasis would replace. The repo's own file
+is bundled as committed instead, and the warning names it. Refused, as
+`prisma generate` fails on them, are a schema whose Pothos has no client to
+import, and a `clientOutput` or `pluginPath` that is a list. A schema holding
+U+2028 or U+2029, even in a comment, is generated for, though
+`prisma generate` fails on it under Node 24 beside `@prisma/generator-helper`
+7.2.0 or later, whose readline ends there the line of JSON Prisma sends the
+generator; under Node 22, or an earlier helper, it writes what stasis does.
 
 Other generators (`prisma-client-js`, the repo's own, ...) are not run.
 

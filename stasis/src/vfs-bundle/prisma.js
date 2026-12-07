@@ -396,6 +396,29 @@ function pothosClient(generator, generators, path) {
   return { location: location.startsWith('./') ? `./${joined}` : joined }
 }
 
+// Pothos's earlier output, however reformatted since.
+const isPothosTypes = (text) => /^\uFEFF?\/\* eslint-disable \*\//u.test(text) && /^export default interface PrismaTypes \{/mu.test(text)
+
+// Why writing at `output` would replace the repo's own: a link on the way, which `prisma generate` writes through
+// but stasis would replace, or a file there other than Pothos's types or an empty one.
+function replacing(host, output) {
+  const names = output.split('/').slice(1)
+  for (let i = 1; i <= names.length; i++) {
+    const at = `/${names.slice(0, i).join('/')}`
+    let link
+    try {
+      link = host.readlink(at)
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') break
+      throw error
+    }
+    if (link !== null) return `its output ${output} runs through the link ${at}, which stasis doesn't write through`
+  }
+  if (!isFile(output, host)) return undefined
+  const text = host.readFile(output).toString('utf8')
+  return text.trim() === '' || isPothosTypes(text) ? undefined : `its output ${output} holds a file that isn't Pothos's types, which stasis doesn't write over`
+}
+
 // TypeScript's printer's string literal, Pothos's before 4.15.0: as JSON's, but for control characters, and with
 // each UTF-16 unit beyond ASCII escaped.
 const PRINTED_ESCAPES = { '\t': '\\t', '\v': '\\v', '\f': '\\f', '\b': '\\b', '\r': '\\r', '\n': '\\n', '\\': '\\\\', '"': '\\"' }
@@ -608,6 +631,11 @@ async function generateSchema({ host, dir, path, prisma, say, skip, reasons }) {
     }
     // Another value Pothos writes as JSON from 4.15.0, and before fails to print.
     if (!['undefined', 'string'].includes(typeof generator.config.pluginPath)) throw new Error(`prisma: ${path}: generator ${generator.name}'s pluginPath is no string`)
+    const replaced = replacing(host, output)
+    if (replaced !== undefined) {
+      not(replaced)
+      continue
+    }
     const types = pothosTypes({ version: pothos.version, dmmf, config: generator.config, location: client.location, output })
     // One file, at its output.
     outputs.push({ dir: output, files: new Map([['', types]]), schema: path, generator: generator.name, prisma: prisma.version, pothos: pothos.version })

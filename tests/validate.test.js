@@ -1781,6 +1781,13 @@ test("validate: a github-bundle's Pothos types, which its repository doesn't hol
   t.assert.deepStrictEqual([report.status, report.problems, report.generatedError], ['valid', [], undefined])
   t.assert.deepStrictEqual(report.generated.map(({ output, generator, pothos }) => [output, generator, pothos]), [['src/generated/pothos-types.ts', 'pothos', '4.17.4'], ['src/generated/prisma', 'client', undefined]])
   t.assert.deepStrictEqual(report.generated[0].files, ['src/generated/pothos-types.ts'])
+
+  // The repo's own file at the output: the bundle's types there aren't generated.
+  const replaced = await validate(join(tmp, 'pothos.stasis.code.br'), { client: repoClient({ ...repo, 'src/generated/pothos-types.ts': 'export const allowed = () => false\n' }) })
+  t.assert.deepStrictEqual([replaced.status, replaced.problems, replaced.generated.map(({ output }) => output)], ['invalid', [{ path: 'src/generated/pothos-types.ts', kind: 'differs', of: 'own' }], ['src/generated/prisma']])
+  // Pothos's earlier output there: generated.
+  const earlier = await validate(join(tmp, 'pothos.stasis.code.br'), { client: repoClient({ ...repo, 'src/generated/pothos-types.ts': '/* eslint-disable */\nexport default interface PrismaTypes {\n}\n' }) })
+  t.assert.deepStrictEqual([earlier.status, earlier.generated[0].files], ['valid', ['src/generated/pothos-types.ts']])
 }))
 
 test("validate: a github-bundle of the tree its stasis.config.json's entry is installed by, no lockfile installing the root, generates its Prisma Client from that tree", withTmp(async (t, tmp) => {
