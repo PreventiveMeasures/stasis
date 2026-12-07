@@ -525,16 +525,24 @@ Beside the client, a `prisma-pothos-types` generator's file is written as the
 `@pothos/plugin-prisma` the project installs (4.9.1 to 4.17.4) writes it, byte
 for byte, from the same schema: from 4.15.0 with its strings as JSON writes
 them, before as TypeScript's printer does (each UTF-16 unit beyond ASCII as
-`\uXXXX`). Nothing of Pothos runs either, and no `typescript` is needed. The
-types import the client's from the generator's `clientOutput`, else from the
-first `prisma-client` (or else `prisma-client-js`) generator's output, which
-`prisma generate` hands Pothos as an absolute path: the client's path in the
-tree, from the repo's root. Not written are Pothos's types with no `output`,
-which go into its own package, left as installed (said only with
-`generateDatamodel = "true"`, whose code an import may need), those whose
-`output` is in `node_modules` or named by `env()`, and those importing a client
-whose output stasis can't know. A schema whose Pothos has no client to import
-is refused, as `prisma generate` fails on it.
+`\uXXXX`). Nothing of Pothos or TypeScript runs either. Before 4.15.0, though,
+Pothos's generator writes with the printer of the `typescript` it requires, a
+peer npm installs at its latest, so one must be installed where it would find
+it (from Pothos's real path, as pnpm links it): 4.8.2 to 6.0.3, which print
+alike. TypeScript 7 has no printer, and before 4.8.2 the generator fails at
+`getDatamodel()`. The types import the client's from the generator's
+`clientOutput`, else from the first `prisma-client` (or else
+`prisma-client-js`) generator's output, which `prisma generate` hands Pothos as
+an absolute path: the client's path in the tree, from the repo's root. Not
+written are Pothos's types with no `output`, which go into its own package,
+left as installed (said only with `generateDatamodel = "true"`, whose code an
+import may need), those whose `output` is in `node_modules` or named by
+`env()`, those importing a client whose output stasis can't know, and those
+of a Pothos without such a TypeScript. Refused, as `prisma generate` fails on
+them, are a schema whose Pothos has no client to import, a `clientOutput` or
+`pluginPath` that is a list, and a schema holding U+2028 or U+2029 anywhere,
+even in a comment: Prisma sends a generator the schema in a line of JSON,
+which Node's readline, the generator's, ends at either.
 
 Other generators (`prisma-client-js`, the repo's own, ...) are not run.
 
@@ -547,9 +555,9 @@ Which projects, and what is reported:
 
 - **By default**, the projects the entries are in, and the workspace packages
   they depend on (by name, in any dependency field), transitively. What can't
-  be generated (a generator stasis doesn't run, a Prisma or Pothos version it
-  doesn't generate as, a schema it can't take, the optional peer missing) is
-  silent, unless the bundle reaches it.
+  be generated (a generator stasis doesn't run, a Prisma, Pothos or TypeScript
+  version it doesn't generate as, a schema it can't take, the optional peer
+  missing) is silent, unless the bundle reaches it.
 - **`--generate=prisma`**: every project the lockfile installs. A project or
   generator it can't generate for is warned of, and a schema it can't take is
   refused.

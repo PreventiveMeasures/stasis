@@ -355,15 +355,18 @@ test('given no generate, Pothos\'s types are written beside the client, as `pris
   t.assert.deepStrictEqual(said(), [])
 })
 
-// generatePrismaClients over one project, Prisma 7.10.0 and Pothos `version` installed: the pothos generator's
-// `lines` after the schema `before` it (the client's, whose generator has the `preview` features), and `more` -> its types.
-const pothosTypes = async ({ version = '4.17.4', lines = [], output = '../src/pothos-types.ts', preview = '', before = schema({ extra: preview && `\n  previewFeatures = ${JSON.stringify(preview)}` }), more = '' } = {}) => {
+// generatePrismaClients over one project, Prisma 7.10.0, Pothos `version` and TypeScript `typescript` (none where
+// null) installed, and `files` besides: the pothos generator's `lines` after the schema `before` it (the client's,
+// whose generator has the `preview` features), and `more` -> its types.
+const pothosTypes = async ({ version = '4.17.4', typescript = '5.9.3', files = {}, lines = [], output = '../src/pothos-types.ts', preview = '', before = schema({ extra: preview && `\n  previewFeatures = ${JSON.stringify(preview)}` }), more = '' } = {}) => {
   const generator = `generator pothos {\n  provider = "prisma-pothos-types"\n  output   = "${output}"\n${lines.map((line) => `  ${line}\n`).join('')}}\n`
   const { outputs } = await generatePrismaClients({
     host: createVfsHost(project({
       'node_modules/prisma/package.json': json({ name: 'prisma', version: '7.10.0' }),
-      'node_modules/@pothos/plugin-prisma/package.json': json({ name: '@pothos/plugin-prisma', version }),
+      ...(version === null ? {} : { 'node_modules/@pothos/plugin-prisma/package.json': json({ name: '@pothos/plugin-prisma', version }) }),
+      ...(typescript === null ? {} : { 'node_modules/typescript/package.json': json({ name: 'typescript', version: typescript }) }),
       'prisma/schema.prisma': `${before}${more}\n${generator}`,
+      ...files,
     })),
     root: '/',
     projects: new Set(['.']),
@@ -396,6 +399,36 @@ test('Pothos\'s types are written as the release installed writes them', async (
   t.assert.match(await pothosTypes({ output: '../src/pothos-types.d.ts' }), /\n\}\nexport function getDatamodel\(\): PothosPrismaDatamodel;$/u)
 })
 
+test('before 4.15.0, Pothos\'s types are written beside a TypeScript whose printer stasis prints as, the one its generator requires', async (t) => {
+  const said = warningsSince(t)
+  const not = (why) => `[stasis] prisma: not generating /prisma/schema.prisma's generator pothos: Pothos 4.14.3 writes with TypeScript's printer, stasis as TypeScript 4.8.2 to 6.0.3 print, and ${why}`
+  // None, for its generator to require; one with no printer; one that fails at getDatamodel().
+  for (const [typescript, why] of [[null, 'none is installed'], ['7.0.2', '/node_modules/typescript/package.json is 7.0.2'], ['4.7.4', '/node_modules/typescript/package.json is 4.7.4']]) {
+    t.assert.equal(await pothosTypes({ version: '4.14.3', typescript }), undefined, typescript)
+    t.assert.deepStrictEqual(said(), [not(why)])
+  }
+  for (const typescript of ['4.8.2', '6.0.3']) t.assert.match(await pothosTypes({ version: '4.14.3', typescript }), /^\/\* eslint-disable \*\/\n/u, typescript)
+  // From 4.15.0, none is required.
+  t.assert.match(await pothosTypes({ version: '4.15.0', typescript: null }), /^\/\* eslint-disable \*\/\n/u)
+  t.assert.deepStrictEqual(said(), [])
+  // Required from where the package is: its own, else beside it, where pnpm links it from its store.
+  const nested = { 'node_modules/@pothos/plugin-prisma/node_modules/typescript/package.json': json({ name: 'typescript', version: '5.9.3' }) }
+  t.assert.match(await pothosTypes({ version: '4.14.3', typescript: '7.0.2', files: nested }), /^\/\* eslint-disable \*\/\n/u)
+  const store = 'node_modules/.pnpm/@pothos+plugin-prisma@4.14.3_typescript@5.9.3/node_modules'
+  const linked = project({
+    'node_modules/prisma/package.json': json({ name: 'prisma', version: '7.10.0' }),
+    'node_modules/typescript/package.json': json({ name: 'typescript', version: '7.0.2' }),
+    [`${store}/@pothos/plugin-prisma/package.json`]: json({ name: '@pothos/plugin-prisma', version: '4.14.3' }),
+    [`${store}/typescript/package.json`]: json({ name: 'typescript', version: '5.9.3' }),
+    'prisma/schema.prisma': `${schema()}\ngenerator pothos {\n  provider = "prisma-pothos-types"\n  output   = "../src/pothos-types.ts"\n}\n`,
+  })
+  linked.mkdir('/node_modules/@pothos', { recursive: true })
+  linked.symlink(`../${store.slice('node_modules/'.length)}/@pothos/plugin-prisma`, '/node_modules/@pothos/plugin-prisma')
+  const { outputs } = await generatePrismaClients({ host: createVfsHost(linked), root: '/', projects: new Set(['.']) })
+  t.assert.deepStrictEqual(outputs.map((output) => output.pothos), [undefined, '4.14.3'])
+  t.assert.deepStrictEqual(said(), [])
+})
+
 test('the client Pothos\'s types import: clientOutput as given, else the first "prisma-client" (or "prisma-client-js") generator\'s output', async (t) => {
   const from = async (options) => (await pothosTypes(options))?.match(/^import type \{ Prisma, User \} from (".*");$/mu)?.[1]
   for (const [clientOutput, imported] of [['./prisma', './prisma/client.js'], ['../db', '../db/client.js'], ['@db/client', '@db/client'], ['../db/client.mts', '../db/client.mts']]) {
@@ -414,6 +447,14 @@ test('the client Pothos\'s types import: clientOutput as given, else the first "
   t.assert.equal(said().at(-1), "[stasis] prisma: not generating /prisma/schema.prisma's generator pothos: it imports generator client's client, whose output is env(\"CLIENT\"), which stasis doesn't read")
   // None at all: Pothos's generator fails, and `prisma generate` with it.
   await t.assert.rejects(from(only('')), /^Error: prisma: \/prisma\/schema\.prisma: generator pothos names no clientOutput, and no "prisma-client" or "prisma-client-js" generator beside it has a client to import$/u)
+  // Paths given as lists, which Pothos fails at or writes as JSON.
+  await t.assert.rejects(from({ lines: ['clientOutput = ["./prisma"]'] }), /^Error: prisma: \/prisma\/schema\.prisma: generator pothos's clientOutput is no string$/u)
+  for (const version of ['4.14.3', '4.17.4']) await t.assert.rejects(pothosTypes({ version, lines: ['pluginPath = ["../pothos"]'] }), /^Error: prisma: \/prisma\/schema\.prisma: generator pothos's pluginPath is no string$/u)
+  // A line or paragraph separator anywhere in the schema, at which the line of JSON Prisma sends the generator ends.
+  for (const [char, at] of [['\u2028', 'U+2028'], ['\u2029', 'U+2029']]) {
+    const message = `prisma: /prisma/schema.prisma:${schema().split('\n').length + 1} holds ${at}, which ends the line of JSON Prisma sends generator pothos: it fails, and \`prisma generate\` with it`
+    await t.assert.rejects(pothosTypes({ more: `\n// a${char}comment\n` }), { message })
+  }
 })
 
 test('Pothos\'s types stasis can\'t generate are warned of when asked, and an import of them fails saying why', async (t) => {

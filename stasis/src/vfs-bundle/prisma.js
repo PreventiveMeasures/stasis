@@ -360,6 +360,13 @@ const POTHOS = 'prisma-pothos-types'
 const POTHOS_PACKAGE = '@pothos/plugin-prisma'
 export const POTHOS_VERSIONS = ['4.17.4', '4.17.3', '4.17.2', '4.17.1', '4.17.0', '4.16.0', '4.15.0', '4.14.3', '4.14.2', '4.14.1', '4.14.0', '4.13.0', '4.12.0', '4.11.0', '4.10.0', '4.9.1']
 const pothosSince = (version, since) => POTHOS_VERSIONS.indexOf(version) <= POTHOS_VERSIONS.indexOf(since)
+// Before 4.15.0, Pothos's generator writes with the printer of the `typescript` it requires, a peer npm installs
+// at its latest. These print alike, newest first: 7.0.2 has no printer, and before 4.8.2 it fails at getDatamodel().
+export const pothosPrints = (version) => !pothosSince(version, '4.15.0')
+export const TYPESCRIPT_VERSIONS = [
+  '6.0.3', '6.0.2', '5.9.3', '5.9.2', '5.8.3', '5.8.2', '5.7.3', '5.7.2', '5.6.3', '5.6.2', '5.5.4', '5.5.3', '5.5.2', '5.4.5', '5.4.4', '5.4.3',
+  '5.4.2', '5.3.3', '5.3.2', '5.2.2', '5.1.6', '5.1.5', '5.1.3', '5.0.4', '5.0.3', '5.0.2', '4.9.5', '4.9.4', '4.9.3', '4.8.4', '4.8.3', '4.8.2',
+]
 
 const ours = (generator) => [PROVIDER, POTHOS].includes(generator.provider.value) && generator.provider.fromEnvVar === null
 const SKIPPED = `stasis generates the ${JSON.stringify(PROVIDER)} and ${JSON.stringify(POTHOS)} providers' alone`
@@ -389,6 +396,17 @@ function pothosClient(generator, generators, path) {
   return { location: location.startsWith('./') ? `./${joined}` : joined }
 }
 
+// Prisma sends a generator's process the schema in a line of JSON, which leaves U+2028 and U+2029 be, and Node's
+// readline, the generator's, ends a line at either: the generator fails, and `prisma generate` with it.
+function refuseSeparators(files, generator) {
+  for (const [file, text] of files) {
+    const at = text.search(/[\u2028\u2029]/u)
+    if (at === -1) continue
+    const char = `U+${text.charCodeAt(at).toString(16).toUpperCase()}`
+    throw new Error(`prisma: ${file}:${text.slice(0, at).split('\n').length} holds ${char}, which ends the line of JSON Prisma sends generator ${generator.name}: it fails, and \`prisma generate\` with it`)
+  }
+}
+
 // TypeScript's printer's string literal, Pothos's before 4.15.0: as JSON's, but for control characters, and with
 // each UTF-16 unit beyond ASCII escaped.
 const PRINTED_ESCAPES = { '\t': '\\t', '\v': '\\v', '\f': '\\f', '\b': '\\b', '\r': '\\r', '\n': '\\n', '\\': '\\\\', '"': '\\"' }
@@ -400,7 +418,7 @@ const printedString = (text) => {
 }
 
 function pothosTypes({ version, dmmf, config, location, output }) {
-  const string = pothosSince(version, '4.15.0') ? JSON.stringify : printedString
+  const string = pothosPrints(version) ? printedString : JSON.stringify
   const { models } = dmmf.datamodel
   const inputs = dmmf.schema.inputObjectTypes.prisma
   const has = (name) => inputs?.some((input) => input.name === name)
@@ -587,11 +605,21 @@ async function generateSchema({ host, dir, path, prisma, say, skip, reasons }) {
       not(`stasis generates as Pothos ${POTHOS_VERSIONS.at(-1)} to ${POTHOS_VERSIONS[0]} do, and ${pothos === null ? 'none is installed' : `${pothos.file} is ${pothos.version}`}`)
       continue
     }
+    // As its generator requires it, from where the package really is.
+    const typescript = pothosPrints(pothos.version) ? installedPackage(host, host.realpath(posix.dirname(pothos.file)), 'typescript') : undefined
+    if (typescript !== undefined && !TYPESCRIPT_VERSIONS.includes(typescript?.version)) {
+      const range = `TypeScript ${TYPESCRIPT_VERSIONS.at(-1)} to ${TYPESCRIPT_VERSIONS[0]}`
+      not(`Pothos ${pothos.version} writes with TypeScript's printer, stasis as ${range} print, and ${typescript === null ? 'none is installed' : `${typescript.file} is ${typescript.version}`}`)
+      continue
+    }
     const client = pothosClient(generator, config.generators, path)
     if (client.why !== undefined) {
       not(client.why)
       continue
     }
+    // Another value Pothos writes as JSON from 4.15.0, and before fails to print.
+    if (!['undefined', 'string'].includes(typeof generator.config.pluginPath)) throw new Error(`prisma: ${path}: generator ${generator.name}'s pluginPath is no string`)
+    refuseSeparators(files, generator)
     const types = pothosTypes({ version: pothos.version, dmmf, config: generator.config, location: client.location, output })
     // One file, at its output.
     outputs.push({ dir: output, files: new Map([['', types]]), schema: path, generator: generator.name, prisma: prisma.version, pothos: pothos.version })
