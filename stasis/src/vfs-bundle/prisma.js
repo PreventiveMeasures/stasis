@@ -12,6 +12,7 @@ import { projectView } from '../project-view.js'
 import { holding, nearest } from './tree.js'
 
 // Runs nothing of the repo. GENERATOR builds 7.10.0's client in memory; an older version's is that rewritten (DOWN).
+// Pothos's types are written from the same schema engine's DMMF, as the release installed writes them (pothosTypes).
 
 const GENERATOR = '@prisma/client-generator-ts'
 const GENERATOR_VERSION = '7.10.0'
@@ -153,12 +154,14 @@ const nearestFile = (host, dir, name) => {
   return at === null ? null : posix.join(at, name)
 }
 
+const installedPackage = (host, from, name) => {
+  const file = nearestFile(host, from, `node_modules/${name}/package.json`)
+  return file === null ? null : { file, version: readJson(file, host)?.version }
+}
+
 // Where the `prisma` Node resolves is unsupported (Prisma 8, say), the one `@prisma/prisma7` runs as `prisma7`.
 function installedPrisma(host, dir) {
-  const installed = (from) => {
-    const file = nearestFile(host, from, 'node_modules/prisma/package.json')
-    return file === null ? null : { file, version: readJson(file, host)?.version }
-  }
+  const installed = (from) => installedPackage(host, from, 'prisma')
   const prisma = installed(dir)
   const prisma7 = PRISMA_VERSIONS.includes(prisma?.version) ? null : nearestFile(host, dir, 'node_modules/@prisma/prisma7/package.json')
   const beside = prisma7 && installed(host.realpath(posix.dirname(prisma7)))
@@ -351,16 +354,109 @@ function committedOutput(host, generator, path) {
   return !hasNodeModulesSegment(output) && (isFile(output, host) || isDir(output, host)) ? output : undefined
 }
 
-const ours = (generator) => generator.provider.value === PROVIDER && generator.provider.fromEnvVar === null
-const SKIPPED = `stasis generates the ${JSON.stringify(PROVIDER)} provider's alone`
+// The types of Pothos's Prisma plugin, as each release its project installs writes them: those that import a
+// `prisma-client` generator's client.js, newest first.
+const POTHOS = 'prisma-pothos-types'
+const POTHOS_PACKAGE = '@pothos/plugin-prisma'
+export const POTHOS_VERSIONS = ['4.17.4', '4.17.3', '4.17.2', '4.17.1', '4.17.0', '4.16.0', '4.15.0', '4.14.3', '4.14.2', '4.14.1', '4.14.0', '4.13.0', '4.12.0', '4.11.0', '4.10.0', '4.9.1']
+const pothosSince = (version, since) => POTHOS_VERSIONS.indexOf(version) <= POTHOS_VERSIONS.indexOf(since)
+
+const ours = (generator) => [PROVIDER, POTHOS].includes(generator.provider.value) && generator.provider.fromEnvVar === null
+const SKIPPED = `stasis generates the ${JSON.stringify(PROVIDER)} and ${JSON.stringify(POTHOS)} providers' alone`
 const notGenerating = (writer, why, committed) => `not generating ${writer}: ${why}${committed === undefined ? '' : `, and takes its output, ${committed}, as committed`}`
 
-// Not warned of: with no `output` it writes types alone into its package, but with `generateDatamodel = "true"` code.
-const POTHOS = 'prisma-pothos-types'
-const needsNoOutput = (generator) => generator.provider.value === POTHOS && generator.provider.fromEnvVar === null &&
-  generator.output === null && generator.config.generateDatamodel !== 'true'
+// Not warned of but with `generateDatamodel = "true"`: types alone, which nothing bundled reads.
+const IN_PACKAGE = `with no output, it writes into ${POTHOS_PACKAGE}, which stasis leaves as installed`
 
-const DEFAULT_OUTPUTS = { __proto__: null, 'prisma-client-js': '.prisma/client', [POTHOS]: '@pothos/plugin-prisma/generated' }
+const DEFAULT_OUTPUTS = { __proto__: null, 'prisma-client-js': '.prisma/client', [POTHOS]: `${POTHOS_PACKAGE}/generated` }
+
+// Where the types import the client from: `clientOutput` as given, else the first `prisma-client` generator's
+// output (or else `prisma-client-js`'s), resolved as `prisma generate` hands it over, an absolute path.
+function pothosClient(generator, generators, path) {
+  const others = generators.filter((other) => other !== generator)
+  const of = (provider) => others.find((other) => other.provider.value === provider)
+  let location = generator.config.clientOutput
+  if (location === undefined) {
+    const client = of(PROVIDER) ?? of('prisma-client-js')
+    if (client === undefined) throw new Error(`prisma: ${path}: generator ${generator.name} names no clientOutput, and no "prisma-client" or "prisma-client-js" generator beside it has a client to import`)
+    if (client.output === null) return { why: `it imports generator ${client.name}'s client, whose default output stasis doesn't resolve` }
+    if (client.output.fromEnvVar !== null) return { why: `it imports generator ${client.name}'s client, whose output is env("${client.output.fromEnvVar}"), which stasis doesn't read` }
+    location = outputOf(client, path)
+  }
+  if (typeof location !== 'string') throw new Error(`prisma: ${path}: generator ${generator.name}'s clientOutput is no string`)
+  if (location.startsWith('@') || ['.js', '.ts', '.cjs', '.mjs', '.cts', '.mts'].some((ext) => location.endsWith(ext))) return { location }
+  const joined = posix.join(location, of(PROVIDER) === undefined ? 'index.js' : 'client.js')
+  return { location: location.startsWith('./') ? `./${joined}` : joined }
+}
+
+// TypeScript's printer's string literal, Pothos's before 4.15.0: as JSON's, but for control characters, and with
+// each UTF-16 unit beyond ASCII escaped.
+const PRINTED_ESCAPES = { '\t': '\\t', '\v': '\\v', '\f': '\\f', '\b': '\\b', '\r': '\\r', '\n': '\\n', '\\': '\\\\', '"': '\\"' }
+const unitEscapes = (text) => Array.from({ length: text.length }, (_, i) => `\\u${text.charCodeAt(i).toString(16).toUpperCase().padStart(4, '0')}`).join('')
+const printedString = (text) => {
+  // eslint-disable-next-line no-control-regex -- those are what the printer escapes
+  const escaped = text.replaceAll(/[\\"\0-\x1f]/gu, (char, at) => PRINTED_ESCAPES[char] ?? (char !== '\0' ? unitEscapes(char) : /\d/u.test(text[at + 1] ?? '') ? '\\x00' : '\\0'))
+  return `"${escaped.replaceAll(/\P{ASCII}+/gu, unitEscapes)}"`
+}
+
+function pothosTypes({ version, dmmf, config, location, output }) {
+  const string = pothosSince(version, '4.15.0') ? JSON.stringify : printedString
+  const { models } = dmmf.datamodel
+  const inputs = dmmf.schema.inputObjectTypes.prisma
+  const has = (name) => inputs?.some((input) => input.name === name)
+  const orderBy = (model) => {
+    const names = [`${model}OrderByWithRelationInput`, `${model}OrderByWithRelationAndSearchRelevanceInput`]
+    return inputs?.find((input) => names.includes(input.name))?.name ?? names[0]
+  }
+  const union = (fields) => (fields.length > 0 ? fields.map((field) => string(field.name)).join(' | ') : 'never')
+  const utils = config.prismaUtils === 'true'
+  const types = models.map(({ name, fields }) => {
+    const relations = fields.filter((field) => !!field.relationName)
+    const shapes = relations.map((field) => [
+      `            ${field.name}: {`,
+      `                Shape: ${field.isList ? `${field.type}[]` : field.isRequired ? field.type : `${field.type} | null`};`,
+      `                Name: ${string(field.type)};`,
+      `                Nullable: ${!field.isRequired};`,
+      '            };',
+    ].join('\n'))
+    return [
+      `    ${name}: {`,
+      `        Name: ${string(name)};`,
+      `        Shape: ${name};`,
+      `        Include: ${relations.length > 0 ? `Prisma.${name}Include` : 'never'};`,
+      `        Select: Prisma.${name}Select;`,
+      `        OrderBy: Prisma.${orderBy(name)};`,
+      `        WhereUnique: Prisma.${name}WhereUniqueInput;`,
+      `        Where: Prisma.${name}WhereInput;`,
+      `        Create: ${utils && has(`${name}CreateInput`) ? `Prisma.${name}CreateInput` : '{}'};`,
+      // A view has no update input: from 4.14.0, none is named.
+      `        Update: ${utils && (has(`${name}UpdateInput`) || !pothosSince(version, '4.14.0')) ? `Prisma.${name}UpdateInput` : '{}'};`,
+      `        RelationName: ${union(relations)};`,
+      `        ListRelations: ${union(relations.filter((field) => field.isList))};`,
+      shapes.length > 0 ? `        Relations: {\n${shapes.join('\n')}\n        };` : '        Relations: {};',
+      '    };',
+    ].join('\n')
+  })
+  const documented = config.documentation === 'true'
+  const datamodel = { datamodel: { models: Object.fromEntries(models.map((model) => [model.name, {
+    fields: model.fields.map((field) => ({
+      type: field.type, kind: field.kind, name: field.name, isRequired: field.isRequired, isList: field.isList, hasDefaultValue: field.hasDefaultValue, isUnique: field.isUnique,
+      isId: field.isId, relationName: field.relationName, relationFromFields: field.relationFromFields, isUpdatedAt: field.isUpdatedAt, documentation: documented ? field.documentation : undefined,
+    })),
+    primaryKey: model.primaryKey ? { name: model.primaryKey.name, fields: model.primaryKey.fields } : null,
+    uniqueIndexes: model.uniqueIndexes.map((index) => ({ name: index.name, fields: index.fields })),
+    documentation: documented ? model.documentation : undefined,
+  }])) } }
+  const statements = [
+    `import type { ${['Prisma', ...models.map((model) => model.name)].join(', ')} } from ${string(location)};`,
+    `import type { PothosPrismaDatamodel } from ${string(config.pluginPath ?? POTHOS_PACKAGE)};`,
+    ['export default interface PrismaTypes {', ...types, '}'].join('\n'),
+    `export function getDatamodel(): PothosPrismaDatamodel${output.endsWith('.d.ts') ? ';' : ` { return JSON.parse(${string(JSON.stringify(datamodel))}); }`}`,
+  ]
+  // Before 4.12.0, getDatamodel() only where asked for.
+  const withDatamodel = pothosSince(version, '4.12.0') ? config.generateDatamodel !== 'false' : config.generateDatamodel === 'true'
+  return `/* eslint-disable */\n${(withDatamodel ? statements : [statements[0], statements[2]]).join('\n')}`
+}
 
 // A directory of .prisma files is walked as Prisma's loader walks it: through links, by real path.
 function schemaTexts(host, path) {
@@ -402,7 +498,7 @@ export async function generatePrismaClients({ host, root, projects, strict = tru
   const reasons = new Map()
   const schemas = new Map()
   const say = strict ? (message) => { console.warn(`[stasis] prisma: ${message}`) } : undefined
-  const skip = (what, why) => say?.(notGenerating(what, why))
+  const skip = (what, why, committed) => say?.(notGenerating(what, why, committed))
   for (const project of [...projects].toSorted()) {
     const dir = posix.join(root, project)
     const prisma = installedPrisma(host, dir)
@@ -417,7 +513,7 @@ export async function generatePrismaClients({ host, root, projects, strict = tru
       continue
     }
     try {
-      outputs.push(...await generateSchema({ host, path, prisma, say, skip }))
+      outputs.push(...await generateSchema({ host, dir, path, prisma, say, skip, reasons }))
     } catch (error) {
       if (strict) throw error
       reasons.set(path, error.message.replace(/^prisma: /u, ''))
@@ -430,20 +526,22 @@ export async function generatePrismaClients({ host, root, projects, strict = tru
 }
 /* eslint-enable no-await-in-loop */
 
-async function generateSchema({ host, path, prisma, say, skip }) {
+// Each client, then each Pothos's types, so that `outputs` lists them; why one isn't generated in `reasons` by its output.
+async function generateSchema({ host, dir, path, prisma, say, skip, reasons }) {
   const files = await readingSchema(path, () => schemaFilesAt(host, path))
   const engine = loadGenerator().schemaEngine()
   const config = await readingSchema(path, () => engine.getConfig(files))
   const generators = config.generators.filter(ours)
-  for (const other of config.generators.filter((generator) => !ours(generator) && !needsNoOutput(generator))) say?.(notGenerating(`${path}'s generator ${other.name}`, SKIPPED, committedOutput(host, other, path)))
+  for (const other of config.generators.filter((generator) => !ours(generator))) say?.(notGenerating(`${path}'s generator ${other.name}`, SKIPPED, committedOutput(host, other, path)))
   if (generators.length === 0) return []
   for (const warning of config.warnings) say?.(warning)
   if (config.datasources.length === 0) throw new Error(`prisma: ${path} defines no datasource`)
   const dmmf = await readingSchema(path, () => engine.getDMMF(files))
-  const datamodel = await readingSchema(path, () => engine.mergeSchemas(files))
+  const clients = generators.filter((generator) => generator.provider.value === PROVIDER)
+  const datamodel = clients.length === 0 ? undefined : await readingSchema(path, () => engine.mergeSchemas(files))
   const { datasources } = config
   const outputs = []
-  for (const generator of generators) {
+  for (const generator of clients) {
     if (generator.output === null) throw new Error(`prisma: ${path}: generator ${generator.name} names no output`)
     if (generator.output.fromEnvVar !== null) {
       skip(`${path}'s generator ${generator.name}`, `its output is env("${generator.output.fromEnvVar}"), which stasis doesn't read`)
@@ -464,6 +562,40 @@ async function generateSchema({ host, path, prisma, say, skip }) {
     const generated = new Map(flatFiles(built.fileMap).map(([file, content]) => [file, asVersion(content, file, prisma.version, options.generatedFileExtension)]))
     outputs.push({ dir: outputDir, files: generated, schema: path, generator: generator.name, prisma: prisma.version })
   }
+  for (const generator of generators.filter((each) => each.provider.value === POTHOS)) {
+    const writer = `${path}'s generator ${generator.name}`
+    if (generator.output === null) {
+      if (generator.config.generateDatamodel === 'true') skip(writer, IN_PACKAGE)
+      continue
+    }
+    if (generator.output.fromEnvVar !== null) {
+      skip(writer, `its output is env("${generator.output.fromEnvVar}"), which stasis doesn't read`)
+      continue
+    }
+    const output = outputOf(generator, path)
+    const not = (why) => {
+      reasons.set(output, why)
+      skip(writer, why, committedOutput(host, generator, path))
+    }
+    if (hasNodeModulesSegment(output)) {
+      not(`its output ${output} is in node_modules, which stasis leaves as installed`)
+      continue
+    }
+    // As `prisma generate` finds its bin, beside the project's `prisma`.
+    const pothos = installedPackage(host, dir, POTHOS_PACKAGE)
+    if (!POTHOS_VERSIONS.includes(pothos?.version)) {
+      not(`stasis generates as Pothos ${POTHOS_VERSIONS.at(-1)} to ${POTHOS_VERSIONS[0]} do, and ${pothos === null ? 'none is installed' : `${pothos.file} is ${pothos.version}`}`)
+      continue
+    }
+    const client = pothosClient(generator, config.generators, path)
+    if (client.why !== undefined) {
+      not(client.why)
+      continue
+    }
+    const types = pothosTypes({ version: pothos.version, dmmf, config: generator.config, location: client.location, output })
+    // One file, at its output.
+    outputs.push({ dir: output, files: new Map([['', types]]), schema: path, generator: generator.name, prisma: prisma.version, pothos: pothos.version })
+  }
   return outputs
 }
 
@@ -483,12 +615,12 @@ export function expectedOutputs({ host, root, projects, outputs = [], reasons = 
       const writer = `${path}'s generator ${generator.name}`
       if (generator.output === null) {
         const specifier = generator.provider.fromEnvVar === null ? DEFAULT_OUTPUTS[generator.provider.value] : undefined
-        return specifier === undefined ? [] : [{ specifier, writer, why: off ?? SKIPPED }]
+        return specifier === undefined ? [] : [{ specifier, writer, why: off ?? (ours(generator) ? IN_PACKAGE : SKIPPED) }]
       }
       if (generator.output.fromEnvVar !== null) return []
       const output = outputOf(generator, path)
       if (generated.has(output)) return []
-      return [{ path: output, writer, why: off ?? (!ours(generator) ? SKIPPED : reasons.get(path) ?? "stasis didn't generate it") }]
+      return [{ path: output, writer, why: off ?? (!ours(generator) ? SKIPPED : reasons.get(path) ?? reasons.get(output) ?? "stasis didn't generate it") }]
     }))
   })
 }
@@ -541,8 +673,10 @@ const CLIENT_FILES = ['client.ts', 'client.mts', 'client.cts', 'client.d.ts']
 export function withPrismaClients(vfs, outputs) {
   const out = createVfs()
   out.mount(vfs, '/')
-  for (const { dir, files } of outputs) {
-    if (out.isDirectory(dir)) {
+  for (const { dir, files, pothos } of outputs) {
+    if (pothos !== undefined) {
+      if (out.isDirectory(dir)) throw new Error(`prisma: ${dir} is a directory, where Pothos's generator writes a file`)
+    } else if (out.isDirectory(dir)) {
       const names = out.readdir(dir)
       if (names.length > 0 && !CLIENT_FILES.some((name) => names.includes(name))) throw new Error(`prisma: ${dir} exists and is not empty but doesn't look like a generated Prisma Client`)
       for (const { type, path } of out.walk(dir).toArray()) if (type === 'file' && isStale(posix.relative(dir, path))) out.unlink(path)

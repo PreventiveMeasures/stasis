@@ -670,7 +670,8 @@ export async function validateBundle(plan, own, { fetch = fetchPackage, locked: 
 }
 
 const bytesOf = (content) => (typeof content === 'string' ? utf8.encode(content) : content)
-const relIn = (dir, path) => (dir === '' ? path : path.startsWith(`${dir}/`) ? path.slice(dir.length + 1) : undefined)
+// A Pothos output is the one file at `dir`, at ''.
+const relIn = (dir, path) => (dir === '' ? path : path === dir ? '' : path.startsWith(`${dir}/`) ? path.slice(dir.length + 1) : undefined)
 
 function heldToClients(unmatched, clients, verdict) {
   const listed = new Map()
@@ -680,7 +681,7 @@ function heldToClients(unmatched, clients, verdict) {
     const by = generating.find(({ client, rel }) => isFile(file, bytesOf(client.files.get(rel))))?.client
     if (by) {
       verdict(file, 'matched')
-      upsert(listed, by, () => ({ output: by.dir, schema: by.schema, generator: by.generator, prisma: by.prisma, files: [] })).files.push(file.path)
+      upsert(listed, by, () => ({ output: by.dir, schema: by.schema, generator: by.generator, prisma: by.prisma, ...(by.pothos && { pothos: by.pothos }), files: [] })).files.push(file.path)
     } else if (generating.length > 0 && kind !== 'unverified') verdict(file, 'differs', 'generated')
     else verdict(file, kind, reason ?? (outputs.length > 0 && kind === 'unexpected' ? 'not-generated' : undefined))
   }
