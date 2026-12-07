@@ -246,7 +246,14 @@ const KINDS = {
   teal: { what: '.teal file', is: (e) => e.endsWith('.teal'), build: buildTealBundle },
 }
 
-export async function buildSolidityBundle({ cwd = process.cwd(), entries, mappingFile, manifests = false, env = process.env, host = diskHost } = {}) {
+// Foundry's scripts (`forge script`) and tests (`forge test`), by name: neither is ever deployed, though each imports
+// what it deploys or tests.
+const SOLIDITY_REASONS = [['.s.sol', 'build'], ['.t.sol', 'test']]
+const solidityReasonOf = (entry) => SOLIDITY_REASONS.find(([suffix]) => entry.endsWith(suffix))?.[1]
+
+// `reason`, an entry's in stasis.config.json, is the whole build's; without one, a script entry's is `build` and a test
+// entry's `test`, so what each reaches is `bundle:build`'s or `bundle:test`'s, and what the other entries reach `bundle`'s.
+export async function buildSolidityBundle({ cwd = process.cwd(), entries, mappingFile, manifests = false, env = process.env, host = diskHost, reason } = {}) {
   if (!nonEmpty(entries)) throw new Error('buildSolidityBundle: at least one entry .sol file or directory is required')
   const baseDir = resolve(cwd)
   const normalized = normalizeEntries(entries, cwd)
@@ -267,7 +274,32 @@ export async function buildSolidityBundle({ cwd = process.cwd(), entries, mappin
       formats.set(path, posix.basename(path) === 'package.json' ? 'json' : 'resource')
     }
   }
-  return codeBundle({ baseDir, entries: expanded, sources: bundled, resolutions, workspaceName: 'solidity-bundle', format: 'solidity', formats, classifyDep, packageOf, host })
+  const bundle = codeBundle({ baseDir, entries: expanded, sources: bundled, resolutions, workspaceName: 'solidity-bundle', format: 'solidity', formats, classifyDep, packageOf, host })
+  if (reason !== undefined || expanded.every((entry) => solidityReasonOf(entry) === undefined)) return bundle
+  const reached = (roots) => {
+    const seen = new Set(roots)
+    for (const file of seen) for (const target of resolutions.get(file)?.values() ?? []) seen.add(target)
+    return [...seen]
+  }
+  const byReason = [...Map.groupBy(expanded, solidityReasonOf)].map(([of, roots]) => [of, reached(roots)])
+  const suffixed = byReason.filter(([of]) => of !== undefined).map(([of, files]) => [of, new Set(files)])
+  const own = new Set(byReason.find(([of]) => of === undefined)?.[1])
+  // What no script or test reaches alone is the app's, as without them.
+  const deployed = [...sources.keys()].filter((file) => own.has(file) || !suffixed.some(([, files]) => files.has(file)))
+  // A manifest is each consumer's whose file it scopes.
+  const withManifests = (files) => [...files, ...[...formats.keys()].filter((manifest) => {
+    const dir = posix.dirname(manifest)
+    return files.some((file) => dir === '.' || file.startsWith(`${dir}/`))
+  })]
+  return reattributed(bundle, [['bundle', withManifests(deployed)], ...suffixed.map(([of, files]) => [`bundle:${of}`, withManifests([...files])])])
+}
+
+// `bundle` with each of `consumers`' [consumer, files], none of no file, in place of its `reason`: a consumer named
+// twice takes both's.
+function reattributed(bundle, consumers) {
+  let out = new Bundle({ ...bundle, reason: undefined, repo: bundle.repo, package: bundle.package })
+  for (const [consumer, files] of consumers) if (files.length > 0) out = out.withReason(consumer, files)
+  return out
 }
 
 export async function buildBashBundle({ cwd = process.cwd(), entries } = {}) {
@@ -1699,9 +1731,7 @@ const OWN_CONSUMERS = new Set(['bundle', 'bundle:metro'])
 function withEntryReason(built, reason) {
   const { bundle } = built
   if (reason === undefined || bundle.reason === undefined) return built
-  let named = new Bundle({ ...bundle, reason: undefined, repo: bundle.repo, package: bundle.package })
-  for (const [consumer, files] of Object.entries(bundle.reason)) named = named.withReason(OWN_CONSUMERS.has(consumer) ? `${consumer}:${reason}` : consumer, files)
-  return { ...built, bundle: named }
+  return { ...built, bundle: reattributed(bundle, Object.entries(bundle.reason).map(([consumer, files]) => [OWN_CONSUMERS.has(consumer) ? `${consumer}:${reason}` : consumer, files])) }
 }
 
 function archiveAccounts(modules, root) {

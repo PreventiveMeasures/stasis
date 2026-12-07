@@ -265,13 +265,15 @@ stasis bundle --metro-resolver --output=app.br index.js
 
 ### Entry reasons
 
-An entry's `reason`, `"build"` or `"tool"`, tells the code that builds the app,
-or a tool run beside it, from the code the app runs (`reason` unset). It is set
-in `entries` alone, never by a flag. Its build's own consumer in the bundle's
-`reason` map takes it as a suffix: `bundle:build` or `bundle:tool`, and under
-`metro`, `bundle:metro:build` or `bundle:metro:tool`, for
-[`stasis audit --reason=build`](audit.md) (which takes every `*:build`) or
-`--reason=tool` (every `*:tool`). What a build pulls in of its own keeps its
+An entry's `reason`, `"build"`, `"tool"` or `"test"`, tells the code that
+builds or deploys the app, a tool run beside it, or its tests, from the code the
+app runs (`reason` unset). It is set in `entries` alone, never by a flag. Its
+build's own consumer in the bundle's `reason` map takes it as a suffix:
+`bundle:build`, `bundle:tool` or `bundle:test`, and under `metro`,
+`bundle:metro:build`, `bundle:metro:tool` or `bundle:metro:test`, for
+[`stasis audit --reason=build`](audit.md) (which takes every `*:build`),
+`--reason=tool` (every `*:tool`) or `--reason=test` (every `*:test`). A
+[Foundry script or test](#foundry-scripts-and-tests) has one by its name. What a build pulls in of its own keeps its
 consumer, whatever the entry's `reason`: what a [`--metro`](#metro---metro)
 build's configs and toolchain reach, `bundle:metro:build`; what only
 `next build` runs under [`--next`](#deployed-and-build-only-code),
@@ -295,7 +297,7 @@ would be `bundle:metro:tool`'s beside `bundle:metro:build`; with
 `"reason": "build"`, all of them `bundle:metro:build`'s.
 
 [`stasis run`](run.md) of an entry with a `reason` names its own consumer alike:
-`run:build` or `run:tool`, not `run`.
+`run:build`, `run:tool` or `run:test`, not `run`.
 
 ### Entry patterns
 
@@ -557,7 +559,7 @@ runs what `next start` loads, and what `next build` writes into the app's output
 (`.next`): the server's routes and the browser's chunks are compiled from the
 app's code and from Next's, polyfills and all. What a deployment runs is
 attributed to `bundle`, as the app's own graph is (or, by the entry's
-[`reason`](#entry-reasons), `bundle:build` or `bundle:tool`); the rest `--next`
+[`reason`](#entry-reasons), `bundle:build`, `bundle:tool` or `bundle:test`); the rest `--next`
 carries, whatever that `reason`, to `bundle:next:build` (`stasis audit --reason=bundle:next:build`, or
 `--reason=build`), as a [`--metro`](#metro---metro) build's own dependencies go
 to `bundle:metro:build`. Unlike `--metro`'s `bundle:metro` sources, deployed
@@ -825,7 +827,7 @@ repeatable and comma-separated (`web` too). Not with `--conditions` or
 
 - Its files are attributed to the `bundle:metro` consumer in the bundle's
   `reason` map (`stasis audit --reason=bundle:metro`; other builds use
-  `bundle`), or to `bundle:metro:tool` or `bundle:metro:build` by the entry's
+  `bundle`), or to `bundle:metro:build`, `bundle:metro:tool` or `bundle:metro:test` by the entry's
   [`reason`](#entry-reasons); what only the project's configs and Metro's
   toolchain reach (below), the Metro build's own dependencies, to
   `bundle:metro:build` whatever its `reason`
@@ -1342,6 +1344,22 @@ A Solidity directory entry stands for every `.sol` file under it
 remappings `forge build` uses, else a root `remappings.txt`, then
 `node_modules` by file path; they must reach a `.sol` file inside the project,
 and a dependency's only other dependencies' files.
+
+#### Foundry scripts and tests
+
+A `.s.sol` entry, a Foundry script (`forge script`), and a `.t.sol` entry, a
+test (`forge test`), are never deployed, though each imports what it deploys or
+tests. Where no [`reason`](#entry-reasons) is set for them, what a script
+reaches is attributed to `bundle:build` and what a test reaches to
+`bundle:test`, as a `"reason": "build"` or `"test"` entry's would be; what the
+other entries reach keeps `bundle`, so a contract a script deploys is both. So
+`stasis bundle src test script` tells the deployed contracts (`bundle`) from
+forge-std's `Script.sol` (`bundle:build` alone) and `Test.sol` (`bundle:test`
+alone). A file only the scripts or tests reach is theirs alone; a manifest
+(`--manifests`) is each consumer's whose file it scopes. A `reason` set in
+[`entries`](#entry-options-stasisconfigjson) is every entry's of its build, the
+scripts' and tests' too: `{ "test": { "reason": "tool" } }` puts the tests'
+under `bundle:tool`.
 
 | Flag | Meaning |
 | - | - |

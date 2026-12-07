@@ -53,9 +53,9 @@ stasis run --lock=add --bundle=add --mock app.js  # build without the app's side
 - [`excludeModules`](file-formats.md#excluded-modules): dependencies treated as
   not installed (`MODULE_NOT_FOUND`), never recorded.
 - The [`reason`](bundle.md#entry-reasons) of the entry run, of `entries`: the
-  run's own consumer in the bundle's `reason` map is `run:build` or
-  `run:tool`, not `run`, for [`stasis audit`](audit.md) `--reason=build` or
-  `--reason=tool`. The entry is the script given, named by its path from the
+  run's own consumer in the bundle's `reason` map is `run:build`, `run:tool`
+  or `run:test`, not `run`, for [`stasis audit`](audit.md) `--reason=build`,
+  `--reason=tool` or `--reason=test`. The entry is the script given, named by its path from the
   config's directory, or where a link leads (`node_modules/.bin/tool`), else by
   a pattern, which matches nothing in a `node_modules` directory. What a child
   process records is the run's own too; a bundler plugin's consumer (`metro`)

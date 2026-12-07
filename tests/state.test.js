@@ -1084,7 +1084,7 @@ test('a run is named by its main script\'s entry reason in stasis.config.json: r
     t.assert.deepStrictEqual(Object.keys(JSON.parse(unnamed.sourceBundle.serialize()).reason), ['metro', 'run'])
     config({ 'app.js': { reason: 'runtime' } })
     t.assert.throws(() => new State(dir, { scope: 'full', lock: 'none', bundle: 'add', main: join(dir, 'app.js') }), {
-      message: 'stasis.config.json: entries "app.js": reason must be "build" or "tool", got "runtime"',
+      message: 'stasis.config.json: entries "app.js": reason must be "build", "tool" or "test", got "runtime"',
     })
   } finally {
     rmSync(dir, { recursive: true, force: true })

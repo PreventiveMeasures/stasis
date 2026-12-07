@@ -659,12 +659,15 @@ test('an entry\'s reason suffixes its own consumer; what its build pulls in keep
   t.assert.deepStrictEqual(await bundled('build.br', { 'index.js': { ...metro, reason: 'build' }, 'cli.js': { reason: 'tool' } }), {
     'bundle:metro:build': ['a.ios.js', 'index.js', ...configs], 'bundle:tool': ['b.js', 'cli.js'],
   })
+  t.assert.deepStrictEqual(await bundled('test.br', { 'index.js': { ...metro, reason: 'test' }, 'cli.js': { reason: 'test' } }), {
+    'bundle:metro:build': configs, 'bundle:metro:test': ['a.ios.js', 'index.js'], 'bundle:test': ['b.js', 'cli.js'],
+  })
   // Entries of another reason are built apart, as entries of other options are.
   writeTree(tmp, { 'stasis.config.json': { entries: { 'index.js': { reason: 'build' }, 'cli.js': {} } } })
   const config = readConfigEntries(tmp)
   t.assert.deepStrictEqual(bundlePlan({ cwd: tmp, entries: configEntries(config), values: {}, config }).builds.map((build) => [build.entries, build.reason]), [[['index.js'], 'build'], [['cli.js'], undefined]])
   writeTree(tmp, { 'stasis.config.json': { entries: { 'cli.js': { reason: 'runtime' } } } })
-  t.assert.throws(() => readConfigEntries(tmp), { message: 'stasis.config.json: entries "cli.js": reason must be "build" or "tool", got "runtime"' })
+  t.assert.throws(() => readConfigEntries(tmp), { message: 'stasis.config.json: entries "cli.js": reason must be "build", "tool" or "test", got "runtime"' })
   // The config's alone: no flag gives it.
   writeTree(tmp, { 'stasis.config.json': {} })
   const refused = await runCli(['bundle', '--reason=build', 'cli.js'], tmp)

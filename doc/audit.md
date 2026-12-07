@@ -19,7 +19,7 @@ printed only if it fails. Its consumers are `bundle`, `metro` (for `bundle:metro
 `bundle:metro:build` (what a `--metro` build's configs and toolchain reach),
 `bundle:next:build` (what only `next build` or `next dev` runs, under
 [`--next`](bundle.md#deployed-and-build-only-code)), those of entries with a
-[`reason`](bundle.md#entry-reasons) (`bundle:build`, `bundle:metro:tool`, ...)
+[`reason`](bundle.md#entry-reasons) (`bundle:build`, `bundle:metro:tool`, `bundle:test`, ...)
 and `extra` (the config's `extra` files). The package manager's lockfile is also checked, for
 [malware only](#malware-in-any-dependency).
 
@@ -28,7 +28,7 @@ and `extra` (the config's `extra` files). The package manager's lockfile is also
 | `--why` | Per advisory, the cross-module import chains that pull the package in. See [Import chains](#import-chains---why). |
 | `--why-deep` | Like `--why`, but also keeps chains whose tail is already listed. |
 | `--why-full` | Spell every chain out, with no `...` collapse. With `--why-deep`, the complete raw listing. |
-| `--reason=consumer` | Audit only the packages that consumer (`run`, `metro`, `bundle:metro`, ...) recorded; `--reason=build`, those `build` or any `*:build` consumer (`bundle:metro:build`, `bundle:next:build`, `run:build`) recorded, and `--reason=tool`, those `tool` or any `*:tool` consumer (`bundle:tool`, `run:tool`) recorded: no other is scanned, counted, listed as not audited, or sent to OSV or a repository, and `--why` shows only its chains. npm's [malware advisories](#malware-in-any-dependency) for other npm dependencies are still reported. A consumer no input records is refused before any query, naming those recorded; a lockfile records none. |
+| `--reason=consumer` | Audit only the packages that consumer (`run`, `metro`, `bundle:metro`, ...) recorded; `--reason=build`, those `build` or any `*:build` consumer (`bundle:metro:build`, `bundle:next:build`, `run:build`) recorded, `--reason=tool`, those `tool` or any `*:tool` consumer (`bundle:tool`, `run:tool`) recorded, and `--reason=test`, those `test` or any `*:test` consumer (`bundle:test`, a [Foundry test's](bundle.md#foundry-scripts-and-tests)) recorded: no other is scanned, counted, listed as not audited, or sent to OSV or a repository, and `--why` shows only its chains. npm's [malware advisories](#malware-in-any-dependency) for other npm dependencies are still reported. A consumer no input records is refused before any query, naming those recorded; a lockfile records none. |
 | `--no-repo-advisories` | Don't query each package's GitHub repository for advisories (the default when `GITHUB_TOKEN` is set). See [Repository advisories](#repository-advisories). |
 | `--repo-advisories` | Query them, as by default, but fail without `GITHUB_TOKEN` instead of continuing without them. |
 
@@ -64,8 +64,9 @@ Scanned 42 packages: 3 alerts (1 critical, 1 low, 1 unrated)
   bundles, `bundle:metro:build` for what its configs and toolchain reach,
   `bundle:next:build` for what `stasis bundle --next` carries that a
   deployment doesn't run, and the consumer an entry's
-  [`reason`](bundle.md#entry-reasons) names: `bundle:build`, `bundle:tool`,
-  `bundle:metro:tool`, `run:build`, `run:tool`), and with `--why`, how. Where no input records
+  [`reason`](bundle.md#entry-reasons) names, or a Foundry script's or test's:
+  `bundle:build`, `bundle:tool`, `bundle:test`, `bundle:metro:tool`,
+  `run:build`, `run:tool`, `run:test`), and with `--why`, how. Where no input records
   `metro` (a build Metro ran), `bundle:metro` is shown as `metro` throughout,
   and `--reason` takes either name.
 - `severity` is `malware`, above critical whatever the source rates it, for an
@@ -76,7 +77,7 @@ Scanned 42 packages: 3 alerts (1 critical, 1 low, 1 unrated)
   (`Scanned 12 packages recorded by run: ...`), and the `reason` column and
   `--why`'s chains leave out the consumer it names. Under `--reason=build`, a
   `*:build` consumer is still named (`bundle:metro:build: metro -> ...`), and
-  under `--reason=tool`, a `*:tool` one.
+  under `--reason=tool` or `--reason=test`, a `*:tool` or `*:test` one.
 
 In a terminal the table is fitted to its width, and each id is preceded by its
 source's icon, a sixel image where the terminal draws them, else an emoji:
@@ -89,6 +90,7 @@ stasis audit stasis.lock.json
 stasis audit --why app.stasis.code.br
 stasis audit --reason=metro   # the Metro build of stasis.config.json's entries
 stasis audit --reason=tool    # what the entries of "reason": "tool" reach
+stasis audit --reason=test    # what the tests reach (*.t.sol, "reason": "test")
 stasis audit --reason=run --why app.stasis.code.br
 GITHUB_TOKEN=... stasis audit stasis.lock.json   # with each repository's advisories too
 stasis audit --no-repo-advisories stasis.lock.json
