@@ -1,6 +1,6 @@
 {
   "name": "@exodus/stasis-core",
-  "version": "1.0.0-rc.18",
+  "version": "1.0.0-rc.19",
   "description": "Zero-dependency stasis runtime",
   "type": "module",
   "exports": {
