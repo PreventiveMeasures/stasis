@@ -1086,6 +1086,14 @@ test('a run is named by its main script\'s entry reason in stasis.config.json: r
     gen.write()
     const app = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', bundleFile, main: join(dir, 'app.js'), claim: false })
     t.assert.deepStrictEqual(JSON.parse(app.sourceBundle.serialize()).reason, { 'run:build': ['tools/gen.js'] })
+    // A bundle of no map is a lone `run`'s, and stays `run`'s beside a run of a reason.
+    const plainFile = join(dir, 'plain.br')
+    const plain = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', bundleFile: plainFile, main: join(dir, 'app.js'), claim: false })
+    plain.addFile(url('app.js'), { format: 'commonjs', isEntry: true })
+    plain.write()
+    const lint = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', bundleFile: plainFile, main: join(dir, 'tools/lint.js'), claim: false })
+    lint.addFile(url('tools/lint.js'), { format: 'commonjs', isEntry: true })
+    t.assert.deepStrictEqual(JSON.parse(lint.sourceBundle.serialize()).reason, { 'run': ['app.js'], 'run:tool': ['tools/lint.js'] })
     config({ 'app.js': { reason: 'runtime' } })
     t.assert.throws(() => new State(dir, { scope: 'full', lock: 'none', bundle: 'add', main: join(dir, 'app.js') }), {
       message: 'stasis.config.json: entries "app.js": reason must be "build", "tool" or "test", got "runtime"',

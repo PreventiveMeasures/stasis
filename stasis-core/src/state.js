@@ -370,9 +370,10 @@ export class State {
     if (half === 'code') this.imports = bundle.imports
     for (const file of bundle.executable) this.executable.add(file)
     this.#absorbedRepos.set(half, bundle.repo)
-    // So a bundle=add re-run preserves other consumers' attribution.
-    if (!this.config.writeBundle || bundle.reason === undefined) return
-    for (const [consumer, files] of Object.entries(bundle.reason)) {
+    // So a bundle=add re-run preserves other consumers' attribution. A bundle of no map is a lone `run`'s, as
+    // #bundleReason leaves it out.
+    if (!this.config.writeBundle) return
+    for (const [consumer, files] of Object.entries(bundle.reason ?? { run: [...bundle.sources.keys()] })) {
       for (const file of files) this.#recordReason(consumer, file)
     }
   }
