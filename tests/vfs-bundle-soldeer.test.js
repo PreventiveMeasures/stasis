@@ -120,7 +120,8 @@ test('buildVfsBundle builds, from soldeer.lock alone, the byte-identical bundle 
   // Its zip's integrity, the checksum soldeer.lock locks, as a build from disk records it too.
   const checksum = /checksum = "([\da-f]{64})"/u.exec(files['soldeer.lock'])[1]
   t.assert.equal(built.bundle.modules.get('dependencies/stasis-sol-lib-1.0.0').integrity, `sha256-${Buffer.from(checksum, 'hex').toString('base64')}`)
-  t.assert.equal(built.lockfile, undefined, 'a Solidity bundle has no lockfile')
+  const attested = (artifact) => [...artifact.modules].map(([dir, info]) => [dir, Object.keys(info.files).toSorted(), info.integrity])
+  t.assert.deepStrictEqual(attested(built.lockfile), attested(built.bundle), 'its lockfile attests each file and dependency it carries')
   t.assert.deepStrictEqual(built.stats, { dependencies: 1, files: 6, bytes: 637, links: 0, unpacked: 1 })
   t.assert.equal((await build({ manifests: true })).bundle.serialize(), oracles.manifests, 'with the manifests too')
 })

@@ -8,7 +8,9 @@ import { delimiter, dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliDecompressSync } from 'node:zlib'
 
+import { Lockfile } from '@exodus/stasis-core/lockfile'
 import { buildRustBundle, bundleCommand } from '../stasis/src/cmd/bundle.js'
+import { githubBundleCommand } from '../stasis/src/cmd/github-bundle.js'
 import { buildGitHubBundle, buildVfsBundle, setCacheDir, suggestedEntries } from '../stasis/src/vfs-bundle.js'
 import { cargoRoot } from '../stasis/src/vfs-bundle/cargo.js'
 import { loadTree, vfsHost } from '../stasis/src/vfs-bundle/tree.js'
@@ -111,7 +113,8 @@ test('buildVfsBundle builds, from Cargo.lock alone, the byte-identical bundle a 
   t.assert.equal(built.bundle.serialize(), oracles.plain)
   const checksum = /name = "cfg-if"\n.*\n.*\nchecksum = "([\da-f]{64})"/u.exec(files['Cargo.lock'])[1]
   t.assert.equal(built.bundle.modules.get('vendor/cfg-if').integrity, `sha256-${Buffer.from(checksum, 'hex').toString('base64')}`)
-  t.assert.equal(built.lockfile, undefined, 'a Rust bundle has no lockfile')
+  const attested = (artifact) => [...artifact.modules].map(([dir, info]) => [dir, Object.keys(info.files).toSorted(), info.integrity])
+  t.assert.deepStrictEqual(attested(built.lockfile), attested(built.bundle), 'its lockfile attests each file and dependency it carries')
   t.assert.equal(built.packageManager, 'cargo')
   t.assert.deepStrictEqual(built.stats, { packages: 6, installed: 4, files: 53, bytes: 155_555, unpacked: 4 })
   t.assert.equal((await build({ cargoManifests: true })).bundle.serialize(), oracles.manifests, 'with the manifests too')
@@ -401,6 +404,22 @@ test("buildGitHubBundle builds a Cargo workspace below a JS project's root, of t
     t.assert.deepStrictEqual({ name: moved.name, version: moved.version, integrity: moved.integrity }, { name, version, integrity }, bucket)
   }
   t.assert.deepStrictEqual({ ...built.bundle.repo }, { github: GITHUB, directory: '', commit: SHA })
+})
+
+test('stasis github-bundle --lockfile-only locks a Cargo workspace beside a JS project, and holds the bundle built later to it', async (t) => {
+  t.mock.method(console, 'warn', () => {})
+  const tmp = await mkdtemp(join(tmpdir(), 'stasis-vfs-bundle-cargo-lock-'))
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  const config = { lockfiles: ['pnpm-lock.yaml', 'programs/app/Cargo.lock'], entries: { 'app/index.js': {}, 'programs/app/src/main.rs': {}, 'programs/app/crates/util/src/lib.rs': {} } }
+  const bundle = (extra, options) => githubBundleCommand({ cwd: tmp, github: GITHUB, sha: SHA, client: fakeClient(monorepo({ 'stasis.config.json': json(config), ...extra })), lockfile: 'app.lock.json', ...options })
+  await bundle({}, { lockfileOnly: true })
+  const lock = Lockfile.parse(await readFile(join(tmp, 'app.lock.json'), 'utf8'))
+  t.assert.deepStrictEqual([...lock.entries].toSorted(), ['app/index.js', 'programs/app/crates/util/src/lib.rs', 'programs/app/src/main.rs'])
+  // Each vendored crate attested, as each package of a JS tree is.
+  t.assert.ok([...lock.modules].some(([dir, info]) => dir.startsWith('programs/app/vendor/') && Object.keys(info.files).length > 0))
+  await bundle({}, { output: 'app.br' })
+  const main = 'programs/app/src/main.rs'
+  await t.assert.rejects(bundle({ [main]: `${files['src/main.rs']}// changed\n` }, { output: 'x.br' }), { message: `app.lock.json: content mismatch for '${main}'` })
 })
 
 test('buildGitHubBundle builds a .rs path from its Cargo workspace, the directory holding its Cargo.lock', async (t) => {

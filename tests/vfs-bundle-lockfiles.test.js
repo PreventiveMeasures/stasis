@@ -190,10 +190,13 @@ test("buildVfsBundle builds JS and Solidity entries together of a pnpm tree and 
   t.assert.ok(built.bundle.sources.has('node_modules/.pnpm/used@1.0.0/node_modules/used/index.js'))
   t.assert.ok(built.bundle.sources.has('lib/dep/D.sol'), 'by the remapping at the root')
   t.assert.deepStrictEqual(built.packageManagers, ['pnpm', 'soldeer'])
-  // No lockfile, a Solidity build having none, whichever build comes first.
-  t.assert.equal(built.lockfile, undefined)
+  // A lockfile of both builds, whichever comes first.
+  const attested = ({ lockfile }) => [[...lockfile.entries].toSorted(), [...lockfile.modules].flatMap(([dir, info]) => Object.keys(info.files).map((file) => posix.join(dir, file))).toSorted()]
+  const both = attested(built)
+  t.assert.deepStrictEqual(both[0], ['src/A.sol', 'src/a.js'])
+  t.assert.ok(['lib/dep/D.sol', 'node_modules/.pnpm/used@1.0.0/node_modules/used/index.js'].every((file) => both[1].includes(file)), both[1].join(', '))
   const reversed = Object.fromEntries(Object.entries(entries).toReversed())
-  t.assert.equal((await build({ lockfiles, entries: reversed })).lockfile, undefined)
+  t.assert.deepStrictEqual(attested(await build({ lockfiles, entries: reversed })), both)
   // Without entries, none are taken: which kind is not the lockfiles' to say.
   t.assert.deepStrictEqual(await suggestedEntries({ vfs: vfsOf(configured(files, { lockfiles })) }), [])
   t.assert.deepStrictEqual(await suggestedEntries({ vfs: vfsOf(configured(files, { lockfiles, entries })) }), ['src/a.js', 'src/A.sol'])

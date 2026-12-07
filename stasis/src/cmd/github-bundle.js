@@ -42,8 +42,8 @@ export async function githubBundleCommand({ cwd = process.cwd(), env = process.e
   const fetched = (tree) => {
     if (stamps(existsSync(resolve(cwd, lockAt(tree))))) pending = askedPublic(client, options.github)
   }
-  // buildGitHubBundle reads only whether a lockfile is asked for, refusing one but of a JS bundle; it writes none.
-  const built = await withNpmToken(home, () => buildGitHubBundle({ ...options, lockfile: locks ? lockfile ?? LOCK_FILE : undefined, lock: env.EXODUS_STASIS_LOCK || undefined, client }, { fetched }))
+  // Every bundle has a lockfile, built only when read; buildGitHubBundle writes none.
+  const built = await withNpmToken(home, () => buildGitHubBundle({ ...options, lock: env.EXODUS_STASIS_LOCK || undefined, client }, { fetched }))
   const { directory, bundle } = built
   const { format: configured, bundleFile } = built.configured ?? {}
   const format = lockfileOnly ? undefined : bundleFormat('githubBundleCommand: ', { format: asked, configured, configuredBy: `the repo's ${CONFIG_FILE} format`, output, brotliQuality, bundleFile })

@@ -1978,11 +1978,18 @@ cliTest('CLI: bundle rejects --scope when entries are .php', async (t) => {
   t.assert.match(r.stderr, /--scope is only valid for JS bundles/)
 })
 
-cliTest('CLI: bundle rejects --lockfile when entries are .php', async (t) => {
-  const r = await runCli(['bundle', '--lockfile=stasis.lock.json', 'a.php'])
-  t.assert.equal(r.status, 1)
-  t.assert.match(r.stderr, /--lockfile is only valid for JS bundles/)
-})
+cliTest('CLI: bundle --lockfile locks a .php bundle too, and holds the next build to it', withTmp(async (t, tmp) => {
+  const cwd = join(phpFixtures, 'basic')
+  const lockPath = join(tmp, 'php.lock.json')
+  const bundle = (output) => runCli(['bundle', `--lockfile=${lockPath}`, '-o', join(tmp, output), 'src/A.php'], { cwd })
+  const first = await bundle('a.br')
+  t.assert.equal(first.status, 0, first.stderr)
+  const lock = Lockfile.parse(readFileSync(lockPath, 'utf8'))
+  t.assert.deepStrictEqual([[...lock.entries], Object.keys(lock.modules.get('.').files).toSorted(), lock.formats.get('src/B.php')], [['src/A.php'], ['src/A.php', 'src/B.php'], 'php'])
+  const again = await bundle('b.br')
+  t.assert.equal(again.status, 0, again.stderr)
+  t.assert.match(again.stderr, /\[stasis\] Held 2 files in 1 package from \. to .*php\.lock\.json\n/u)
+}))
 
 cliTest('CLI: bundle (php) exits non-zero and writes no output when there are unresolved includes', withTmp(async (t, tmp) => {
   const outPath = join(tmp, 'out.stasis.code.br')

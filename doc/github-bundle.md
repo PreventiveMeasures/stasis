@@ -28,7 +28,7 @@ stasis github-bundle (owner/name[/path]|--github=owner/name [--directory=path]) 
 | `--package-manager-version` | With `--package-manager` only: the version whose layout to reproduce. Otherwise the root `package.json`'s `packageManager` pin, else pnpm 10.33.4, yarn 1.22.22, npm 11.21.0 (never pinned by `packageManager`), Soldeer 0.12.0 or cargo 1.99.0 (never pinned: a `rust-toolchain` pins the compiler, and cargo 1.94 to 1.99 vendor alike). |
 | `--no-lazy` | Fetch and unpack every package the tree installs before the build. Without it, a pnpm or npm tree is lazy, see [Lazy](#lazy---no-lazy). |
 | `--generate=prisma` / `--no-generate` | Generate every project's Prisma Client first, warning of what can't be generated; or none. Without either, those of the projects the entries reach are generated, silently. See [Prisma](#prisma). |
-| `--lockfile=path` | The [local lockfile](#local-lockfile) of a JS bundle, instead of the default name. Written if missing, as by [`stasis bundle --lockfile`](bundle.md#companion-lockfile---lockfile). |
+| `--lockfile=path` | The [local lockfile](#local-lockfile), instead of the default name. Written if missing, as by [`stasis bundle --lockfile`](bundle.md#companion-lockfile---lockfile). |
 | `--lockfile-only` | Write only the [local lockfile](#local-lockfile), as [`stasis bundle --lockfile-only`](bundle.md#companion-lockfile---lockfile) does. Not with `--output` or `--brotli-quality`; refused before anything is fetched. |
 | `--output` / `-o` | Where to write. Default: a name after the repo and commit, see [Output](#output). `-` streams to stdout. |
 | `--format=(br\|tgz)` | Write a `stasis.code.br` (`br`) or a [`.stasis.tgz`](file-formats.md#stasistgz) (`tgz`). Default: the repo's `stasis.config.json` `format`, else from `--output`'s name (`tgz` for `stasis.tgz` or `<name>.stasis.tgz`), else that of the repo's `bundleFile`, else `br`. Refused if it disagrees with the repo's `format` or `--output`'s name, with `--brotli-quality` for a tgz, or with `--lockfile-only`. |
@@ -433,10 +433,12 @@ On stderr it reports what it unpacked and fetched, then what it bundled:
 [stasis] Bundled 6591 files in 346 packages from owner/name@0123456789abcdef0123456789abcdef01234567 to owner-name.0123456.stasis.code.br
 ```
 
-A JS build is checked against the repository root's `stasis.lock.json` by its
-lock mode, as by [`stasis bundle`](bundle.md#companion-lockfile---lockfile)
-(`frozen` if present, unless `EXODUS_STASIS_LOCK` gives another), and against
-the [local lockfile](#local-lockfile).
+A build of JS entries alone is checked against the repository root's
+`stasis.lock.json` by its lock mode, as by
+[`stasis bundle`](bundle.md#companion-lockfile---lockfile) (`frozen` if
+present, unless `EXODUS_STASIS_LOCK` gives another); one with a `.sol` or `.rs`
+entry isn't, that lockfile being a JS build's. A build of any language is
+checked against the [local lockfile](#local-lockfile).
 
 ## Local lockfile
 
@@ -446,9 +448,11 @@ with `.stasis.lock.json` for `.stasis.code.br`, whatever `--output` says:
 directory. Its name carries the commit, so a build of another commit isn't
 checked against it.
 
-If it's missing, `--lockfile` and `--lockfile-only` write it; without either,
-nothing is written. If present, a JS build is checked against it by the lock
-mode `EXODUS_STASIS_LOCK` gives, `frozen` by default:
+If it's missing, `--lockfile` and `--lockfile-only` write it, for a bundle of
+any language: a Solidity or Rust bundle's attests its files and crates as a JS
+bundle's does its packages. Without either, nothing is written. If present, the
+build is checked against it by the lock mode `EXODUS_STASIS_LOCK` gives,
+`frozen` by default:
 
 | Mode | Behavior |
 | - | - |
@@ -605,8 +609,8 @@ To generate none for a repo, whoever bundles it:
   version document names. It installs every package, lays out no
   [Electron](#electron), and detects the one lockfile, taking no `lockfiles`.
 - `buildGitHubBundle` and `buildVfsBundle` do as the command does: they add
-  the [`extra`](#extra-files) files; check the build against the project's
-  `stasis.lock.json` by the lock mode `lock`, as the command by
+  the [`extra`](#extra-files) files; check a build of JS entries alone against
+  the project's `stasis.lock.json` by the lock mode `lock`, as the command by
   `EXODUS_STASIS_LOCK` (see [Output](#output)); generate the
   [Prisma](#prisma) Clients, `generate: ['prisma']` as `--generate=prisma`,
   `generate: []` as `--no-generate`, and without `generate`, those of the

@@ -84,14 +84,44 @@ test('stasis bundle with no lock mode given holds the build to a stasis.lock.jso
   await build(dir, { entries: ['more.js'], lockfile: 'stasis.lock.json', add: true })
   t.assert.deepStrictEqual(Object.keys(readJson(lockPath).sources['.'].files).toSorted(), ['index.js', 'more.js'])
   await only({ entries: ['index.js', 'more.js'], lock: 'add' })
-  // EXODUS_STASIS_LOCK_FILE's, as a run finds it; none of a bundle with no lockfile, nor in ignore or none.
+  // EXODUS_STASIS_LOCK_FILE's, as a run finds it; none in ignore or none.
   rmSync(lockPath)
   await bundleCommand({ cwd: dir, entries: ['index.js'], lockfileOnly: true, env: { ...env, EXODUS_STASIS_LOCK_FILE: join(dir, 'locks', 'app.lock.json') } })
   t.assert.ok(existsSync(join(dir, 'locks', 'app.lock.json')))
   t.assert.ok(!existsSync(lockPath))
-  writeFileSync(join(dir, 'run.sh'), 'echo 1\n')
-  await t.assert.rejects(only({ entries: ['run.sh'] }), /^Error: bundleCommand: --lockfile is only valid for JS bundles$/u)
   for (const lock of ['ignore', 'none']) await t.assert.rejects(only({ lock }), { message: `bundleCommand: --lockfile-only: lock = ${lock} writes no lockfile` }) // eslint-disable-line no-await-in-loop -- one project
+}))
+
+test('stasis bundle --lockfile and --lockfile-only lock a bundle of any language, held to it as a JS one is; without either, only a JS build is held to the stasis.lock.json there', withTmp(async (t, dir) => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  // What each build says.
+  let seen = 0
+  const said = () => warn.mock.calls.slice(seen, (seen = warn.mock.callCount())).map((call) => call.arguments[0])
+  writeFileSync(join(dir, 'A.sol'), 'pragma solidity ^0.8.0;\nimport "./B.sol";\ncontract A {}\n')
+  writeFileSync(join(dir, 'B.sol'), 'pragma solidity ^0.8.0;\ncontract B {}\n')
+  const sol = (options) => bundleCommand({ cwd: dir, entries: ['A.sol'], env, ...options })
+  const lockPath = join(dir, 'stasis.lock.json')
+  await sol({ lockfileOnly: true })
+  t.assert.deepStrictEqual(said(), ['[stasis] Locked 2 files in 1 package from . to stasis.lock.json'])
+  const written = readFileSync(lockPath, 'utf8')
+  const lock = JSON.parse(written)
+  t.assert.deepStrictEqual([lock.entries, Object.keys(lock.sources['.'].files), lock.formats], [['A.sol'], ['A.sol', 'B.sol'], { 'A.sol': 'solidity', 'B.sol': 'solidity' }])
+  // Frozen, as it is there: held to it and left as it is, a file changed since refused.
+  await sol({ output: 'out.br', lockfile: 'stasis.lock.json' })
+  t.assert.deepStrictEqual(said(), ['[stasis] Held 2 files in 1 package from . to stasis.lock.json', '[stasis] Bundled 2 files in 1 package from . to out.br'])
+  t.assert.equal(readFileSync(lockPath, 'utf8'), written)
+  writeFileSync(join(dir, 'B.sol'), 'pragma solidity ^0.8.0;\ncontract B { uint x; }\n')
+  await t.assert.rejects(sol({ lockfileOnly: true }), /^Error: stasis\.lock\.json: content mismatch for 'B\.sol'$/u)
+  // Asked for neither, held to none: the stasis.lock.json a run reads is a JS build's.
+  await sol({ output: 'out.br' })
+  t.assert.deepStrictEqual(said(), ['[stasis] Bundled 2 files in 1 package from . to out.br'])
+  t.assert.deepStrictEqual([...(await buildBundle({ cwd: dir, entries: ['A.sol'], env })).entries], ['A.sol'])
+  // A Bash bundle's at --lockfile's path, beside the bundle.
+  writeFileSync(join(dir, 'run.sh'), 'source ./lib.sh\n')
+  writeFileSync(join(dir, 'lib.sh'), 'echo 1\n')
+  await bundleCommand({ cwd: dir, entries: ['run.sh'], output: 'sh.br', lockfile: 'sh.lock.json', env })
+  const sh = readJson(join(dir, 'sh.lock.json'))
+  t.assert.deepStrictEqual([sh.entries, Object.keys(sh.sources['.'].files).toSorted()], [['run.sh'], ['lib.sh', 'run.sh']])
 }))
 
 test('stasis bundle in lock = ignore leaves stasis.lock.json alone, in replace rewrites it, in none refuses one: as a run takes them', withTmp(async (t, dir) => {
@@ -245,4 +275,20 @@ test('stasis bundle --deptree holds its build to the stasis.lock.json there', wi
   lock.sources['.'].files['index.js'] = OTHER
   writeJson(lockPath, lock)
   await t.assert.rejects(build(dir, { deptree: true }), /content mismatch for 'index\.js'/u)
+}))
+
+test('stasis bundle --deptree --lockfile locks a Solidity build too, held to it as a JS one is, and to none without', withTmp(async (t, dir) => {
+  // A soldeer.lock of no dependency: nothing is fetched.
+  writeFileSync(join(dir, 'foundry.toml'), '[profile.default]\nlibs = ["dependencies"]\n\n[dependencies]\n')
+  writeFileSync(join(dir, 'soldeer.lock'), 'dependencies = []\n')
+  writeFileSync(join(dir, 'A.sol'), 'pragma solidity ^0.8.0;\ncontract A {}\n')
+  t.mock.method(console, 'warn', () => {})
+  const sol = (options) => bundleCommand({ cwd: dir, entries: ['A.sol'], deptree: true, output: 'out.br', env, ...options })
+  await sol({ lockfile: 'sol.lock.json' })
+  t.assert.deepStrictEqual(Object.keys(readJson(join(dir, 'sol.lock.json')).sources['.'].files), ['A.sol'])
+  writeFileSync(join(dir, 'A.sol'), 'pragma solidity ^0.8.0;\ncontract A { uint x; }\n')
+  await t.assert.rejects(sol({ lockfile: 'sol.lock.json' }), /^Error: sol\.lock\.json: content mismatch for 'A\.sol'$/u)
+  // Not the stasis.lock.json a run reads, which is a JS build's.
+  writeFileSync(join(dir, 'stasis.lock.json'), readFileSync(join(dir, 'sol.lock.json')))
+  await sol()
 }))

@@ -63,7 +63,7 @@ export const OPTION_FLAGS = {
 export const LANGUAGE_FLAGS = [
   ['sol', '.sol', ['mapping', 'manifests']],
   ['rust', 'Rust', ['cargo', 'cargo-features', 'cargo-no-default-features', 'cargo-all-features', 'cargo-workspace', 'cargo-target', 'cargo-manifests']],
-  ['js', 'JS', ['scope', 'lockfile', 'conditions', 'flow', 'typescript', 'mainFields', 'metro', 'vite', 'jsx', 'package-json', 'next', 'resources', 'define']],
+  ['js', 'JS', ['scope', 'conditions', 'flow', 'typescript', 'mainFields', 'metro', 'vite', 'jsx', 'package-json', 'next', 'resources', 'define']],
 ]
 const flagText = (name, value) => (value === true ? `--${name}` : `--${name}=${value}`)
 const isStrings = (value) => typeof value === 'string' || (Array.isArray(value) && value.every((v) => typeof v === 'string'))
@@ -181,7 +181,6 @@ function buildOptions(values, lang) {
 }
 
 function outputOptions(values, { js, sol, rust, jsAndSol }) {
-  if ((values.lockfile || values['lockfile-only']) && !js) throw new Error(`--${values.lockfile ? 'lockfile' : 'lockfile-only'} is only valid for JS bundles`)
   const deptree = Boolean(values.deptree)
   if (deptree && !js && !sol && !rust && !jsAndSol) throw new Error('--deptree is only valid for JS, .sol and .rs bundles')
   // Each runs a program on the disk, where --deptree installs nothing.

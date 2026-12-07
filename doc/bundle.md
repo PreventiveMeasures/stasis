@@ -85,22 +85,25 @@ naming the path at the root to write it at instead.
 ## Companion lockfile (`--lockfile`)
 
 `--lockfile=stasis.lock.json` also writes a lockfile of the same graph, with
-integrities instead of content. With `--conditions` it attests the
-conditions-selected graph, so a plain `stasis run --lock=frozen` fails closed:
-pair it with `--bundle=load`, or replay the conditions. Under `--add` it is
-merged like the bundle, and refused if none is there (write it from the first
-build, or drop it).
+integrities instead of content, for a bundle of any language. With
+`--conditions` it attests the conditions-selected graph, so a plain
+`stasis run --lock=frozen` fails closed: pair it with `--bundle=load`, or
+replay the conditions. Under `--add` it is merged like the bundle, and refused
+if none is there (write it from the first build, or drop it).
 
-A JS build, with or without `--lockfile`, is checked against the lockfile at
-the `--lockfile` path, else the project's (`EXODUS_STASIS_LOCK_FILE`, else the
-root's), in the project's run mode (`EXODUS_STASIS_LOCK`, or `frozen` where
-`stasis.config.json` pins it, see [modes](run.md#modes)); with neither,
-`frozen` if the lockfile exists, `add` if it doesn't or under `--add`:
+A build of JS entries alone, with or without `--lockfile`, is checked against
+the lockfile at the `--lockfile` path, else the project's
+(`EXODUS_STASIS_LOCK_FILE`, else the root's), in the project's run mode
+(`EXODUS_STASIS_LOCK`, or `frozen` where `stasis.config.json` pins it, see
+[modes](run.md#modes)); with neither, `frozen` if the lockfile exists, `add`
+if it doesn't or under `--add`. A build with any other entry is checked so only
+under `--lockfile` or `--lockfile-only`: the project's lockfile, without them,
+is a JS build's, which `stasis run` reads.
 
 | Mode | Behavior |
 | - | - |
 | `add` | The build must agree with each file and module the lockfile records; `--lockfile` writes the one built (with `--add`, merged with the one there). |
-| `frozen` | As `add`, but the lockfile must exist and attest every file built, and the bundle must load with it under `stasis run --lock=frozen --bundle=load`. It is left unchanged: `--lockfile` and `--lockfile-only` write nothing. |
+| `frozen` | As `add`, but the lockfile must exist and attest every file built, and a bundle with a JS entry must load with it under `stasis run --lock=frozen --bundle=load`. It is left unchanged: `--lockfile` and `--lockfile-only` write nothing. |
 | `replace` | The existing lockfile is not read; `--lockfile` is required and writes the one built (with `--add`, of the merged bundle). |
 | `ignore` | The lockfile there is neither read nor written; `--lockfile` and `--lockfile-only` are refused. |
 | `none` | There must be no lockfile there; `--lockfile` and `--lockfile-only` are refused. |
