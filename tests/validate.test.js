@@ -1741,6 +1741,9 @@ test('validate: a github-bundle\'s Prisma Client, which its repository doesn\'t 
   const { files } = artifact.modules.get('.')
   const committed = await validate(file, { client: repoClient({ ...PRISMA_REPO, ...Object.fromEntries(client.files.map((path) => [path, files[path]])) }) })
   t.assert.deepStrictEqual([committed.status, committed.generated, committed.counts.generated], ['valid', [], 0])
+  // The repo's own client.ts there: the bundle's client isn't generated over it.
+  const replaced = await validate(file, { client: repoClient({ ...PRISMA_REPO, 'src/generated/prisma/client.ts': "import './audit.ts'\n" }) })
+  t.assert.deepStrictEqual([replaced.status, replaced.generated, replaced.problems.find(({ path }) => path === 'src/generated/prisma/client.ts')], ['invalid', [], { path: 'src/generated/prisma/client.ts', kind: 'differs', of: 'own' }])
 
   // A line added to its class: not as the schema generates it.
   files['src/generated/prisma/internal/class.ts'] += 'globalThis.injected = true\n'
