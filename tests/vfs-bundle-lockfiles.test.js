@@ -191,7 +191,7 @@ test("buildVfsBundle builds JS and Solidity entries together of a pnpm tree and 
   t.assert.ok(built.bundle.sources.has('lib/dep/D.sol'), 'by the remapping at the root')
   t.assert.deepStrictEqual(built.packageManagers, ['pnpm', 'soldeer'])
   // A lockfile of both builds, whichever comes first.
-  const attested = ({ lockfile }) => [[...lockfile.entries].toSorted(), [...lockfile.modules].flatMap(([dir, info]) => Object.keys(info.files).map((file) => posix.join(dir, file))).toSorted()]
+  const attested = ({ lockfile: lock }) => [[...lock.entries].toSorted(), [...lock.modules].flatMap(([dir, info]) => Object.keys(info.files).map((file) => posix.join(dir, file))).toSorted()]
   const both = attested(built)
   t.assert.deepStrictEqual(both[0], ['src/A.sol', 'src/a.js'])
   t.assert.ok(['lib/dep/D.sol', 'node_modules/.pnpm/used@1.0.0/node_modules/used/index.js'].every((file) => both[1].includes(file)), both[1].join(', '))
