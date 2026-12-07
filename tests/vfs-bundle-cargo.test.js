@@ -161,6 +161,26 @@ test("suggestedEntries suggests each workspace member's library and binaries, wh
   t.assert.deepStrictEqual(given, JSON.parse(oracles.plain))
 })
 
+test("suggestedEntries takes deptree's workspace members, and buildVfsBundle refuses an entry in a package of none", async (t) => {
+  t.mock.method(console, 'warn', () => {})
+  const pkg = (name) => `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n`
+  const project = (members, exclude = []) => vfsOf({
+    'Cargo.toml': `[workspace]\nmembers = ${JSON.stringify(members)}\nexclude = ${JSON.stringify(exclude)}\nresolver = "2"\n`,
+    'Cargo.lock': 'version = 4\n\n[[package]]\nname = "a"\nversion = "0.1.0"\n',
+    'a/Cargo.toml': pkg('a'),
+    'a/src/lib.rs': '',
+    'b/Cargo.toml': pkg('b'),
+    'b/src/main.rs': 'fn main() {}\n',
+  })
+  t.assert.deepStrictEqual(await suggestedEntries({ vfs: project(['a']) }), ['a/src/lib.rs'])
+  await t.assert.rejects(suggestedEntries({ vfs: project(['*/**']) }), /^Error: \/Cargo\.lock: Cargo\.toml: workspace\.members\[0\]: "\*\/\*\*" has a `\*\*` or a `\[`, which is not supported$/u)
+  // As `cargo build` in b/ refuses: "current package believes it's in a workspace when it's not". Excluded, the root's Cargo.lock doesn't lock it.
+  const refused = /^Error: buildVfsBundle: \/b is none of the members of the Cargo workspace at \/$/u
+  await t.assert.rejects(buildVfsBundle({ vfs: project(['a']), entries: ['b/src/main.rs'] }), refused)
+  await t.assert.rejects(buildVfsBundle({ vfs: project(['a'], ['b']), entries: ['b/src/main.rs'] }), refused)
+  t.assert.deepStrictEqual([...(await buildVfsBundle({ vfs: project(['a']), entries: ['a/src/lib.rs'] })).bundle.entries], ['a/src/lib.rs'])
+})
+
 test("suggestedEntries takes a member's path dependencies as members too, and a [[bin]] in place of the binary of its name", async (t) => {
   const workspace = (exclude) => ({
     'Cargo.toml': `[workspace]\nmembers = ["app"]\nexclude = ${JSON.stringify(exclude)}\n`,

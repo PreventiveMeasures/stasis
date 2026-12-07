@@ -1957,7 +1957,7 @@ export async function prismaClientsOf({ vfs, cwd = '/', packageManager, client, 
 }
 
 async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/', packageManagerVersion, os, cpu, libc, repo, innermostRoot = false, generate, client, cache, lazy, ...options } = {}, { env = {}, plan, outputsAt = () => [], refuseInstalled = false, why } = {}) {
-  const { checkKind, checkLazy, checkTree, layOutTrees, packageManagerOf, pinFromTree, plannedTrees, treeHost, unpackedOf, vfsHost } = await import('../vfs-bundle/tree.js')
+  const { cargoMembers, checkKind, checkLazy, checkTree, layOutTrees, packageManagerOf, pinFromTree, plannedTrees, treeHost, unpackedOf, vfsHost } = await import('../vfs-bundle/tree.js')
   const { packageOf } = await import('../vfs-bundle/cargo.js')
   const { checkGlob } = await import('../vfs-bundle/glob.js')
   checkTree(name, { os, cpu, libc, cache })
@@ -2017,7 +2017,13 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   }
   // The loader reads the configs of an entry's package, a workspace member's too.
   const rustPackages = new Map(builds.filter((_, i) => kinds[i] === 'rust').flatMap((build) => build.entries.map((entry) => [packageOf(project, posix.dirname(posix.resolve(cwd, entry))), workspaceOf(entry)])))
-  for (const [pkg, root] of rustPackages) checkVendorDir(root, posix.relative(root, pkg) || '.', project)
+  // cargo refuses a non-member below the root, and the root's Cargo.lock doesn't lock one it excludes.
+  const membersOf = memoized((root) => new Set(cargoMembers(project, root, os)))
+  for (const [pkg, root] of rustPackages) {
+    const at = posix.relative(root, pkg) || '.'
+    if (at !== '.' && !membersOf(root).has(at)) throw new Error(`${name}: ${pkg} is none of the members of the Cargo workspace at ${root}`)
+    checkVendorDir(root, at, project)
+  }
   const rustBuilt = (build, args) => builtByRoot(buildRustBundle, build, build.entries, workspaceOf, { ...args, fromLockfile: true })
   const laidOut = specs.length > 1 ? 'Laid out the trees' : specs[0].lazy ? 'Laid out the tree' : 'Installed the tree'
   const tree = await debugTimed(laidOut, () => layOutTrees({ ...treeOptions, plans }))

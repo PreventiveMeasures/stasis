@@ -6,13 +6,13 @@ import { isAutoExcludedDir, isPathWithin, isPlainObject, memoized, posixPathEsca
 import { Vfs } from '@preventive/vfs'
 import { checkVfsOptions, fieldResolverFor, viteResolved } from '../cmd/bundle.js'
 import { configuredBuilds } from '../cmd/bundle-options.js'
-import { VENDOR_DIR, checkVendorDir, createCargoContext, normalizeRel, parseCargoManifest, workspaceMembers } from '../loaders/cargo.js'
+import { VENDOR_DIR, checkVendorDir, createCargoContext, parseCargoManifest } from '../loaders/cargo.js'
 import { foundrySourceDir } from '../loaders/foundry.js'
 import { isTomlTable, readToml } from '../loaders/toml.js'
 import { nextConfigIn } from '../next-entries.js'
 import { resolveConditions } from '../resolve-fields.js'
 import { resolveTypescriptFallback, typescriptExportsTarget } from '../resolve-typescript.js'
-import { KIND_LABELS, andList, checkKind, checkLazy, checkVersion, entryTrees, packageManagerOf, vfsHost } from './tree.js'
+import { KIND_LABELS, andList, cargoMembers, checkKind, checkLazy, checkVersion, entryTrees, packageManagerOf, vfsHost } from './tree.js'
 
 const JS = /\.(?:[cm]?[jt]s|[jt]sx)$/u
 const NODE_CONDITIONS = [['require', 'node', 'node-addons', 'module-sync'], ['import', 'node', 'node-addons', 'module-sync']]
@@ -125,7 +125,6 @@ function rustEntries(host, dir, options = {}) {
   const real = host.realpath(dir)
   const isDirectory = (rel) => isRealDirectory(host, real, rel)
   const isRustFile = (rel) => !posixPathEscapes(rel) && host.stat(join(real, rel))?.isFile() === true
-  const subdirs = (at) => (isDirectory(at) ? host.readdir(join(real, at)).filter((entry) => entry.isDirectory()).map((entry) => posix.join(at, entry.name)) : [])
   const textOf = (at) => readText(host, join(real, at, 'Cargo.toml'))
   const top = textOf('.')
   if (top === null) return []
@@ -134,9 +133,7 @@ function rustEntries(host, dir, options = {}) {
     const text = textOf(at)
     if (text === null) return null
     const file = posix.join(at, 'Cargo.toml')
-    const m = { ...parseCargoManifest(text, file, root), doc: readToml(text, file) }
-    for (const r of m.deps.values().flatMap((d) => d.kinds.values())) r.dir = r.path === null ? null : normalizeRel(r.inherited ? '.' : at, r.path)
-    return m
+    return { ...parseCargoManifest(text, file, root), doc: readToml(text, file) }
   })
   const targetsOf = (at) => {
     const { doc, package: { edition } } = manifestAt(at)
@@ -164,8 +161,7 @@ function rustEntries(host, dir, options = {}) {
     }
     return found.filter(({ rel }) => rel.endsWith('.rs') && isRustFile(rel))
   }
-  const packages = (workspaceMembers(root, manifestAt, subdirs) ?? []).filter((at) => isTomlTable(manifestAt(at)?.doc.package))
-  const targets = packages.flatMap(targetsOf)
+  const targets = cargoMembers(host, real, options.os).flatMap(targetsOf)
   const off = targets.some(({ requires }) => requires.length > 0) ? featureOff(host, real, options) : () => false
   const built = targets.filter(({ at, requires }) => !requires.some((feature) => off(at, feature))).map(({ rel }) => rel)
   return [...new Set(built)].toSorted()

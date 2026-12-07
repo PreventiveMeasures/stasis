@@ -256,8 +256,8 @@ importers:
         specifier: ^1.6.0
         version: 1.6.0(@noble/hashes@2.4.0)
       '@preventive/deptree':
-        specifier: ^1.6.1
-        version: 1.6.1(@noble/hashes@2.4.0)(oxc-parser@0.152.0)
+        specifier: ^1.7.0
+        version: 1.7.0(@noble/hashes@2.4.0)(oxc-parser@0.152.0)
       '@preventive/lockfile':
         specifier: ^1.5.0
         version: 1.5.0(@noble/hashes@2.4.0)
@@ -923,8 +923,8 @@ packages:
       oxfmt:
         optional: true
 
-  '@preventive/deptree@1.6.1':
-    resolution: {integrity: sha512-gM55O5c9Lm7wnOrozrnU/F7JE/cVCLQHqXrhid2WzrscLqOotGoXJij2x7gX7TIedn8oB3rLc3k4AYjdANp4pg==, tarball: https://registry.npmjs.org/@preventive/deptree/-/deptree-1.6.1.tgz}
+  '@preventive/deptree@1.7.0':
+    resolution: {integrity: sha512-ijIW6/XRgv84gXt0z+bloTBd37lK3Ke+NdmpCxklgnayKPJJeCvkwRZGJoQ1L3tDV+e36nSY7oRzScJNm8x7aw==, tarball: https://registry.npmjs.org/@preventive/deptree/-/deptree-1.7.0.tgz}
     engines: {node: '>=24.14.0'}
     hasBin: true
 
@@ -3008,7 +3008,7 @@ snapshots:
     transitivePeerDependencies:
       - '@noble/hashes'
 
-  '@preventive/deptree@1.6.1(@noble/hashes@2.4.0)(oxc-parser@0.152.0)':
+  '@preventive/deptree@1.7.0(@noble/hashes@2.4.0)(oxc-parser@0.152.0)':
     dependencies:
       '@chalker/queue': 1.0.1
       '@exodus/bytes': 1.16.0(@noble/hashes@2.4.0)

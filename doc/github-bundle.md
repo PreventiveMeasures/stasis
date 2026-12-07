@@ -234,7 +234,8 @@ stasis github-bundle owner/name/programs/vault/src/lib.rs --package-manager=carg
 
 - The lockfile is the one beside the root manifest of the Cargo workspace (as
   cargo finds it) holding the directory. Its entries are built from that root,
-  where `vendor/` is: a `--directory` below it, in a member, is refused.
+  where `vendor/` is: a `--directory` below it, in a member, is refused, as is
+  an entry in a package below it that is none of its members.
 - A `vendor/` the repo holds, and any `node_modules`, are ignored.
 - The `.cargo/config.toml` (or `.cargo/config`) at or above the root is read
   for its `[patch]`, as cargo resolves with it. One there or in an entry's

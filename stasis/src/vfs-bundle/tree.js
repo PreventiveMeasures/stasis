@@ -5,6 +5,7 @@ import { isValidRepoField } from '@exodus/stasis-core/bundle'
 import { NO_ENTRY, invalidPackageConfig, lexists, packageJSONStat, packageJSONText, parseGithubRepository, readJson, readText } from '@exodus/stasis-core/bundle-util'
 import { byName } from '@exodus/stasis-core/host'
 import { archiveIntegrity, ATTESTED_METADATA, CONFIG_FILE, hasNodeModulesSegment, isPathWithin, isPlainObject, memoized, moduleInfo, posixPathEscapes, tarballIntegrityOf } from '@exodus/stasis-core/util'
+import { buildCargoTree, findCargoMembers } from '@preventive/deptree/cargo.js'
 import { buildNpmTree, findNpmWorkspaces } from '@preventive/deptree/npm.js'
 import { buildPnpmTree, findPnpmProjects } from '@preventive/deptree/pnpm.js'
 import { DeptreeError, LockfileError, TomlError, buildSoldeerTree } from '@preventive/deptree/soldeer.js'
@@ -42,10 +43,20 @@ function outsider(host, root, cwd, projects) {
   return null
 }
 
-const naming = (file, promise, named = [LockfileError, TomlError]) => promise.catch((cause) => {
+const renamed = (file, named) => (cause) => {
   if (!named.some((type) => cause instanceof type)) throw cause
   throw new Error(`${file}: ${cause.message}`, { cause })
-})
+}
+const naming = (file, promise, named = [LockfileError, TomlError]) => promise.catch(renamed(file, named))
+
+// As buildCargoTree finds them, and refused as it refuses them, before anything is fetched.
+export function cargoMembers(host, root, os) {
+  try {
+    return findCargoMembers({ project: projectView(host, root), os: os ?? process.platform })
+  } catch (cause) {
+    renamed(join(root, 'Cargo.lock'), [DeptreeError])(cause)
+  }
+}
 
 export function projectView(host, root) {
   const at = (p) => (p === '/' ? root : join(root, p))
@@ -211,7 +222,6 @@ const PACKAGE_MANAGERS = {
     installs: VENDOR_DIR,
     hides: hasNodeModulesSegment,
     async build(view, cargo, file, given) {
-      const { buildCargoTree } = await import('@preventive/deptree/cargo.js')
       const { stats: { vendored, ...stats }, ...tree } = await naming(file, buildCargoTree({ project: view, host: { cargo, os: given.os ?? process.platform } }), [LockfileError, TomlError, DeptreeError])
       return { ...tree, stats: { ...stats, installed: vendored } }
     },
