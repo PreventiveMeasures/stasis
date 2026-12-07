@@ -22,7 +22,7 @@ import { installedRecords, nameAt, pinInstalled } from '../installed.js'
 import { State } from '@exodus/stasis-core/state'
 import { bundledIntegrity, readFileSyncMaybe } from '@exodus/stasis-core/state-util'
 import { checkoutCommit, detectRepo, normalizeEntries, packageLookup, packageJSONStat, packageType, parseGithubRepository, readJson, readModuleManifest, readPackageJson, readRegularFileOrNull, scopeManifestOf } from '@exodus/stasis-core/bundle-util'
-import { attestsAny, BUNDLE_FILE, bundlerKey, bundlerLookupOf, isBundlerKey, keyParts, METRO_MAIN_FIELDS, viteResolutionOf, bundleFileOf, CONFIG_FILE, ROOT_FILES, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, inResources, importTargetsEqual, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, mdxFormat, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo } from '@exodus/stasis-core/util'
+import { attestsAny, BUNDLE_FILE, bundlerKey, bundlerLookupOf, isBundlerKey, keyParts, METRO_MAIN_FIELDS, viteResolutionOf, bundleFileOf, CONFIG_FILE, ROOT_FILES, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, inResources, importTargetsEqual, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, mdxFormat, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseEntryReason, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo } from '@exodus/stasis-core/util'
 import { diskHost } from '@exodus/stasis-core/host'
 import { linksOn, moduleExcluder, parsePolicy, recordedIn } from '@exodus/stasis-core/policy'
 import { compressBundleText, parseBundleBytes } from '@exodus/stasis-core/brotli'
@@ -1692,6 +1692,18 @@ async function buildOfKind(kind, { name, cwd, outputsAt = () => [], extra = true
   return built.stateBuilt ? built : withExtraOf(built, options.resources)
 }
 
+// An entry's `reason` (stasis.config.json's): its graph's consumer, `bundle` or `bundle:metro`, as `bundle:build` or
+// `bundle:metro:tool`. What its build pulls in of its own (`bundle:metro:build`, `bundle:next:build`) and `extra` keep
+// theirs, so `"reason": "build"` puts a --metro build's all under `bundle:metro:build`.
+const OWN_CONSUMERS = new Set(['bundle', 'bundle:metro'])
+function withEntryReason(built, reason) {
+  const { bundle } = built
+  if (reason === undefined || bundle.reason === undefined) return built
+  let named = new Bundle({ ...bundle, reason: undefined, repo: bundle.repo, package: bundle.package })
+  for (const [consumer, files] of Object.entries(bundle.reason)) named = named.withReason(OWN_CONSUMERS.has(consumer) ? `${consumer}:${reason}` : consumer, files)
+  return { ...built, bundle: named }
+}
+
 function archiveAccounts(modules, root) {
   let soldeer, composer
   const told = {
@@ -2083,7 +2095,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
         voided ??= { error }
         continue
       }
-      for (const one of built) {
+      for (const one of built.map((each) => withEntryReason(each, build.reason))) {
         // Rooted at cwd, where `stasis bundle` detects its repo.
         if (repo === undefined && !one.stateBuilt) one.bundle.repo ??= detectRepo(cwd, host)
         builts.push(one)
@@ -2387,7 +2399,7 @@ async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, ou
     const set = Object.entries(options).find(([, value]) => value !== undefined && value !== false && value !== null && !(Array.isArray(value) && value.length === 0))
     if (set) throw new TypeError(`bundleCommand: ${set[0]} can't be combined with builds (each build sets its own)`)
   }
-  const asked = (builds ?? [{}]).map((build) => ({ ...entryOptionsOf({ ...options, ...build }), policy: build.policy, cwd, env }))
+  const asked = (builds ?? [{}]).map((build) => ({ ...entryOptionsOf({ ...options, ...build }), policy: build.policy, ...(build.reason !== undefined && { reason: parseEntryReason('bundleCommand: builds', build.reason) }), cwd, env }))
   // --lockfile-only asks for a lockfile as --lockfile does: only a JS bundle has one.
   const kinds = asked.map((plan) => classifyEntries('bundleCommand', { ...plan, lockfile: lockfile ?? (lockfileOnly ? LOCK_FILE : undefined) }))
   const plans = asked.map(viteResolved)
@@ -2411,7 +2423,7 @@ async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, ou
     const builts = []
     for (const [i, plan] of plans.entries()) {
       // eslint-disable-next-line no-await-in-loop -- one build at a time, in the order its warnings read
-      builts.push(await buildOfKind(kinds[i], { ...plan, name: 'bundleCommand', outputsAt, extra: !bundleExtra }))
+      builts.push(withEntryReason(await buildOfKind(kinds[i], { ...plan, name: 'bundleCommand', outputsAt, extra: !bundleExtra }), plan.reason))
     }
     // A State-built JS bundle's paths are relative to the project's root at or above cwd.
     root = builts[0].root

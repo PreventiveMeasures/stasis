@@ -2,7 +2,7 @@ import { basename, isAbsolute, relative, resolve } from 'node:path'
 
 import { diskHost } from '@exodus/stasis-core/host'
 import { POLICY_KEYS, parsePolicy } from '@exodus/stasis-core/policy'
-import { CONFIG_FILE, entryGlob, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, mdxFormat, parseBrotliQuality, parseResourcesOption, relativeEscapes, SCOPES, sortedByPath, stylesheetFormat, toPosix } from '@exodus/stasis-core/util'
+import { CONFIG_FILE, entryGlob, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, mdxFormat, parseBrotliQuality, parseEntryReason, parseResourcesOption, relativeEscapes, SCOPES, sortedByPath, stylesheetFormat, toPosix } from '@exodus/stasis-core/util'
 import { parseFeatureList } from '../loaders/cargo.js'
 import { PRODUCTION_DEFINE, parseDefineFlags } from '../define.js'
 import { directoryEntryError, isProduction, isSolidityEntry, readConfigFile } from './bundle.js'
@@ -177,6 +177,8 @@ function buildOptions(values, lang) {
   parseResourcesOption('--resources', options.resources) // checked here, for a clean usage error
   checkCombinations('', options)
   if (values.define !== undefined) options.define = parseDefineFlags(null, values.define)
+  // stasis.config.json's alone: no flag gives it.
+  if (values.reason !== undefined) options.reason = values.reason
   return options
 }
 
@@ -202,6 +204,10 @@ function entryFlags(what, options) {
   const values = {}
   for (const [flag, value] of Object.entries(options)) {
     if (POLICY_KEYS.includes(flag)) continue
+    if (flag === 'reason') {
+      values.reason = parseEntryReason(what, value)
+      continue
+    }
     if (OUTPUT_FLAGS.has(flag)) throw new Error(`${what}: ${flag} is the bundle's option, not an entry's: pass --${flag}`)
     if (!Object.hasOwn(BUNDLE_FLAGS, flag)) throw new Error(`${what}: unknown option ${JSON.stringify(flag)}`)
     const { type, multiple } = BUNDLE_FLAGS[flag]

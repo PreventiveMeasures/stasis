@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { isUtf8 } from 'node:buffer'
 import * as fs from 'node:fs'
-import { join, resolve, relative, basename, dirname, extname, isAbsolute } from 'node:path'
+import { join, posix, resolve, relative, basename, dirname, extname, isAbsolute } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { Config } from './config.js'
@@ -11,7 +11,7 @@ import { parseShard, serializeShard } from './shard.js'
 import { bundledIntegrity, canonicalizePath, inScope, sha512integrity, readFileSyncMaybe, noupsert, realContained } from './state-util.js'
 import { compressBundleText } from './brotli.js'
 import { parseBundleFile } from './bundle-file.js'
-import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, bundlerKey, isBundlerKey, keyParts, parseKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, SPLIT_WASM, splitNodeModulesPath, splitSuffix, suffixedURLReason, toPosix, unionImports, upsert, upsertFormat, WASM_EXT, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, mdxFormat, stylesheetFormat } from './util.js'
+import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, bundlerKey, isBundlerKey, keyParts, parseKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, entryGlob, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isGlobPattern, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, SPLIT_WASM, splitNodeModulesPath, splitSuffix, suffixedURLReason, toPosix, unionImports, upsert, upsertFormat, WASM_EXT, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, mdxFormat, stylesheetFormat } from './util.js'
 import { detectRepo, inNamespaceOf, invalidPackageConfig, isPackagesManifest, manifestIdentity, namedManifestOf, packageJSONStat, packageJSONText, packageRepo, readModuleManifest, scopeManifestOf, vendoredPackageOf } from './bundle-util.js'
 import { classifiedFiles, expandExtra, fileKind } from './add.js'
 import { linksOn, moduleExcluder } from './policy.js'
@@ -120,6 +120,8 @@ export class State {
   #lock = null
   #observed = new Set()
   #reasonFiles = new Map()
+  // What callers record as `run`, the run's own: `run`, or by its main script's entry `reason`, `run:build` or `run:tool`.
+  #runReason = 'run'
   #runOwn = new Set()
   #fsReadPostPlugin = new Set()
   #pluginAttached = false
@@ -136,7 +138,7 @@ export class State {
   #wasmInstances = new Map()
 
   constructor(root, options = {}) {
-    const { preload: isPreload = false, parent: parentState, preloadRoot, skipDiscovery = false, host = diskHost, env = process.env, claim = true, checkPolicy = true, ...configOptions } = options
+    const { preload: isPreload = false, parent: parentState, preloadRoot, main, skipDiscovery = false, host = diskHost, env = process.env, claim = true, checkPolicy = true, ...configOptions } = options
     this.config = new Config({ ...configOptions, env, host })
     this.#host = host
     this.#claim = claim
@@ -160,6 +162,7 @@ export class State {
       this.#lock = inherited.lock
       this.#policy = inherited.policy
       this.#absorbed = inherited.absorbed
+      this.#runReason = inherited.runReason ?? 'run'
       assert.ok(this.config.bundleFile, 'sidecar State requires bundleFile')
       // Before it absorbs anything into what it shares.
       if (claim && this.config.writeBundle) this.#claimBundlePaths('sidecar ')
@@ -216,6 +219,8 @@ export class State {
         // The innermost wins: else an outer root re-detects a rootDir-independent bundleFile.
         break
       }
+      // Once the root's config is loaded, whose entries name it.
+      if (main !== undefined) this.#runReason = this.#runReasonOf(main)
       // Once the root's config is loaded: its `bundleFile` or `format` names the bundle, which the probe couldn't see.
       sourcesPath = this.#bundlePath
       sources = this.#readMaybe(sourcesPath)
@@ -508,7 +513,24 @@ export class State {
       lock: this.#lock,
       policy: this.#policy,
       absorbed: this.#absorbed,
+      runReason: this.#runReason,
     }
+  }
+
+  // By the key of the config's entries naming `main`, a path before a pattern, as `stasis build` looks one up: a path
+  // by where it leads too (a `node_modules/.bin` link), a pattern matching nothing in a node_modules directory.
+  #runReasonOf(main) {
+    const reasons = this.config.entryReasons
+    if (reasons.length === 0) return 'run'
+    const realOf = (path) => {
+      try { return this.#host.realpath(path) } catch { return path }
+    }
+    const real = realOf(main)
+    const named = ([key]) => !isGlobPattern(key) && (resolve(this.root, key) === main || realOf(resolve(this.root, key)) === real)
+    const within = [relative(this.root, main), relative(realOf(this.root), real)].filter((rel) => !relativeEscapes(rel)).map(toPosix).filter((rel) => !hasNodeModulesSegment(rel))
+    const matches = ([key]) => isGlobPattern(key) && within.some((rel) => posix.matchesGlob(rel, entryGlob(`${CONFIG_FILE}: entries ${JSON.stringify(key)}`, key)))
+    const reason = (reasons.find(named) ?? reasons.find(matches))?.[1]
+    return reason === undefined ? 'run' : `run:${reason}`
   }
 
   get #links() {
@@ -789,7 +811,7 @@ export class State {
     if (this.config.childProcess) this.#observed.add(file)
     // A null reason: the caller attributes it (includePackageJson).
     if (this.config.bundle && reason !== null) {
-      this.#recordReason(reason, file)
+      this.#recordReason(reason === 'run' ? this.#runReason : reason, file)
       if (reason === 'run') (fsRead && this.#pluginAttached ? this.#fsReadPostPlugin : this.#runOwn).add(file)
     }
     const rel = relative(dir, file)
@@ -1191,12 +1213,13 @@ export class State {
   }
 
   #reasonClaims() {
-    const isPlugin = (who) => who !== 'run' && who !== 'extra'
+    // A run of another reason, whose bundle this one adds to, is no plugin.
+    const isPlugin = (who) => who !== 'run' && !who.startsWith('run:') && who !== 'extra'
     const pluginFiles = new Set(this.#reasonFiles.entries().filter(([who]) => isPlugin(who)).flatMap(([, recorded]) => recorded))
     const fsReadOnly = (file) => this.#fsReadPostPlugin.has(file) && !this.#runOwn.has(file)
-    const claimOf = (who, recorded) => (who === 'run' ? [...recorded].filter((file) => !(fsReadOnly(file) && pluginFiles.has(file))) : recorded)
+    const claimOf = (who, recorded) => (who === this.#runReason ? [...recorded].filter((file) => !(fsReadOnly(file) && pluginFiles.has(file))) : recorded)
     const claims = new Map(this.#reasonFiles.entries().map(([who, recorded]) => [who, new Set(claimOf(who, recorded))]))
-    const run = claims.get('run')
+    const run = claims.get(this.#runReason)
     if (run === undefined || pluginFiles.size === 0 || this.#fsReadPostPlugin.size === 0) return claims
     // A bundler reads such a package.json to resolve but never bundles it: it is that plugin's too.
     for (const [dir, module] of this.modules) {
@@ -1224,7 +1247,9 @@ export class State {
       const files = [...claims.get(who)].filter((file) => contents.has(file))
       if (files.length > 0) reason[who] = sortedByPath(files)
     }
-    return Object.keys(reason).length > 1 ? reason : undefined
+    // A lone `run` is left out, as ever; a lone `run:build` is not, or the bundle would lose its reason.
+    const consumers = Object.keys(reason)
+    return consumers.length > 1 || (this.#runReason !== 'run' && consumers[0] === this.#runReason) ? reason : undefined
   }
 
   // this.formats less a 'stat:*' the unified attestation upgraded, else the bundle fails its lockfile check at load.

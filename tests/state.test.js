@@ -1043,6 +1043,54 @@ test('bundle records a `reason` map only when more than one consumer contributes
   }
 })
 
+test('a run is named by its main script\'s entry reason in stasis.config.json: run:build, run:tool', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'stasis-run-reason-'))
+  try {
+    const files = {
+      'package.json': { name: 'p', version: '1.0.0' },
+      'app.js': '', 'tools/gen.js': '', 'tools/lint.js': '', 'lib.js': '',
+      'node_modules/x/package.json': { name: 'x', version: '1.0.0' }, 'node_modules/x/cli.js': '',
+    }
+    for (const [rel, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, rel)), { recursive: true })
+      writeFileSync(join(dir, rel), typeof content === 'string' ? content : JSON.stringify(content))
+    }
+    mkdirSync(join(dir, 'node_modules', '.bin'))
+    symlinkSync('../x/cli.js', join(dir, 'node_modules', '.bin', 'x'))
+    const config = (entries) => writeFileSync(join(dir, 'stasis.config.json'), JSON.stringify({ entries }))
+    config({ 'tools/gen.js': { reason: 'build' }, 'tools/*.js': { reason: 'tool' }, 'app.js': {}, 'node_modules/x/cli.js': { reason: 'build' } })
+    const url = (rel) => pathToFileURL(join(dir, rel)).toString()
+    const reasonOf = (main, entry = main, more = () => {}) => {
+      const s = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', main: join(dir, main) })
+      s.addFile(url(entry), { format: 'commonjs', isEntry: true })
+      s.addFile(url('lib.js'), { format: 'commonjs' })
+      more(s)
+      return JSON.parse(s.sourceBundle.serialize()).reason
+    }
+    // A path before a pattern; a lone `run:build` is named, where a lone `run` is left out.
+    t.assert.deepStrictEqual(reasonOf('tools/gen.js'), { 'run:build': ['lib.js', 'tools/gen.js'] })
+    t.assert.deepStrictEqual(reasonOf('tools/lint.js'), { 'run:tool': ['lib.js', 'tools/lint.js'] })
+    t.assert.equal(reasonOf('app.js'), undefined)
+    // A link is named by where it leads.
+    t.assert.deepStrictEqual(reasonOf('node_modules/.bin/x', 'node_modules/x/cli.js'), { 'run:build': ['lib.js', 'node_modules/x/cli.js'] })
+    // A plugin's consumer keeps its name.
+    t.assert.deepStrictEqual(reasonOf('tools/gen.js', 'tools/gen.js', (s) => s.addFile(url('app.js'), { format: 'commonjs', reason: 'metro' })), {
+      'metro': ['app.js'], 'run:build': ['lib.js', 'tools/gen.js'],
+    })
+    // A State no main is given (a build's) records `run` as ever.
+    const unnamed = new State(dir, { scope: 'full', lock: 'none', bundle: 'add' })
+    unnamed.addFile(url('tools/gen.js'), { format: 'commonjs', isEntry: true })
+    unnamed.addFile(url('app.js'), { format: 'commonjs', reason: 'metro' })
+    t.assert.deepStrictEqual(Object.keys(JSON.parse(unnamed.sourceBundle.serialize()).reason), ['metro', 'run'])
+    config({ 'app.js': { reason: 'runtime' } })
+    t.assert.throws(() => new State(dir, { scope: 'full', lock: 'none', bundle: 'add', main: join(dir, 'app.js') }), {
+      message: 'stasis.config.json: entries "app.js": reason must be "build" or "tool", got "runtime"',
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('--package-json manifests inherit the consumers of their bucket', (t) => {
   // includePackageJson folds in manifests the run never read, so nothing observed them -- but an
   // unattributed file can't be sorted by provenance downstream (app bundle vs bundler toolchain).

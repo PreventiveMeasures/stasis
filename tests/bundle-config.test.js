@@ -638,6 +638,53 @@ test('bundleCommand carries an entry\'s Metro, React Native and Babel configs wh
   t.assert.deepStrictEqual([...readBundle(join(tmp, 'c.br')).sources.keys()].toSorted(), ['b.js', 'cli.js'])
 }))
 
+test('an entry\'s reason suffixes its own consumer; what its build pulls in keeps its own', withTmp(async (t, tmp) => {
+  project(tmp)
+  writeTree(tmp, { 'metro.config.js': 'module.exports = {}\n', 'react-native.config.js': 'module.exports = {}\n' })
+  const bundled = async (output, entries) => {
+    writeTree(tmp, { 'stasis.config.json': { entries } })
+    const config = readConfigEntries(tmp)
+    await bundleCommand({ cwd: tmp, ...bundlePlan({ cwd: tmp, entries: configEntries(config), values: {}, config }), output })
+    return readBundle(join(tmp, output)).reason
+  }
+  const metro = { metro: true, platforms: ['ios'] }
+  const configs = ['metro.config.js', 'react-native.config.js']
+  t.assert.deepStrictEqual(await bundled('unset.br', { 'index.js': metro, 'cli.js': {} }), {
+    'bundle': ['b.js', 'cli.js'], 'bundle:metro': ['a.ios.js', 'index.js'], 'bundle:metro:build': configs,
+  })
+  t.assert.deepStrictEqual(await bundled('tool.br', { 'index.js': { ...metro, reason: 'tool' }, 'cli.js': { reason: 'build' } }), {
+    'bundle:build': ['b.js', 'cli.js'], 'bundle:metro:build': configs, 'bundle:metro:tool': ['a.ios.js', 'index.js'],
+  })
+  // A --metro build's own graph joins what its configs reach.
+  t.assert.deepStrictEqual(await bundled('build.br', { 'index.js': { ...metro, reason: 'build' }, 'cli.js': { reason: 'tool' } }), {
+    'bundle:metro:build': ['a.ios.js', 'index.js', ...configs], 'bundle:tool': ['b.js', 'cli.js'],
+  })
+  // Entries of another reason are built apart, as entries of other options are.
+  writeTree(tmp, { 'stasis.config.json': { entries: { 'index.js': { reason: 'build' }, 'cli.js': {} } } })
+  const config = readConfigEntries(tmp)
+  t.assert.deepStrictEqual(bundlePlan({ cwd: tmp, entries: configEntries(config), values: {}, config }).builds.map((build) => [build.entries, build.reason]), [[['index.js'], 'build'], [['cli.js'], undefined]])
+  writeTree(tmp, { 'stasis.config.json': { entries: { 'cli.js': { reason: 'runtime' } } } })
+  t.assert.throws(() => readConfigEntries(tmp), { message: 'stasis.config.json: entries "cli.js": reason must be "build" or "tool", got "runtime"' })
+  // The config's alone: no flag gives it.
+  writeTree(tmp, { 'stasis.config.json': {} })
+  const refused = await runCli(['bundle', '--reason=build', 'cli.js'], tmp)
+  t.assert.notEqual(refused.status, 0)
+  t.assert.match(refused.stderr, /--reason/u)
+}))
+
+test('stasis run names its own consumer by the entry reason of what it runs', withTmp((t, tmp) => {
+  project(tmp, { 'cli.js': { reason: 'build' }, 'index.js': { metro: true, platforms: ['ios'] } })
+  const run = (entry) => {
+    const ran = runIn(tmp, ['--lock=add', '--bundle=add', entry])
+    t.assert.equal(ran.status, 0, ran.stderr)
+    return readBundle(join(tmp, 'stasis.code.br')).reason
+  }
+  t.assert.deepStrictEqual(run('cli.js'), { 'run:build': ['b.js', 'cli.js'] })
+  // Another run adding to the bundle keeps its own name, an entry setting no reason `run`.
+  writeTree(tmp, { 'app.js': "require('./b')\n" })
+  t.assert.deepStrictEqual(run('app.js'), { 'run': ['app.js', 'b.js'], 'run:build': ['b.js', 'cli.js'] })
+}))
+
 test('bundleCommand adds the config\'s extra once, beside each build\'s own consumer', withTmp(async (t, tmp) => {
   project(tmp)
   writeTree(tmp, { 'tool.js': 'module.exports = 2\n', 'stasis.config.json': { extra: ['tool.js'] } })

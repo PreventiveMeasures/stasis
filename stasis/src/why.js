@@ -21,8 +21,10 @@ export function* packageRecords(modules) {
   }
 }
 
-// `--reason=build` takes every build's deps: `build` and each `*:build` (`bundle:metro:build`). Any other, itself.
-export const reasonMatches = (filter, consumer) => consumer === filter || (filter === 'build' && consumer.endsWith(':build'))
+// `--reason=build` takes every build's deps: `build` and each `*:build` (`bundle:metro:build`); `--reason=tool`, `tool`
+// and each `*:tool` (`run:tool`). Any other, itself.
+const SUFFIXED_REASONS = new Set(['build', 'tool'])
+export const reasonMatches = (filter, consumer) => consumer === filter || (SUFFIXED_REASONS.has(filter) && consumer.endsWith(`:${filter}`))
 
 // Diamond dependencies compound into a combinatorial number of simple paths; a cut is marked, not silently dropped.
 const PATH_CAP = 2000

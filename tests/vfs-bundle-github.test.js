@@ -620,6 +620,9 @@ test("buildGitHubBundle takes stasis.config.json's entries without entries, each
   // buildVfsBundle's too, which has no others to take.
   const vfs = await buildVfsBundle({ vfs: vfsOf(configuredRepo()), packageManager: 'pnpm' })
   t.assert.deepStrictEqual([...vfs.bundle.sources.keys()].toSorted(), [...bundle.sources.keys()].toSorted())
+  // An entry's reason, as `stasis bundle` names it.
+  const reasoned = configuredRepo({ 'index.js': { metro: true, platforms: ['ios'], reason: 'tool' }, './cli.js': { reason: 'build' } })
+  t.assert.deepStrictEqual({ ...(await build({ client: fakeClient(reasoned) })).bundle.reason }, { 'bundle:build': ['b.js', 'cli.js'], 'bundle:metro:tool': ['a.ios.js', 'index.js'] })
   const { 'stasis.config.json': _config, ...bare } = configuredRepo()
   await t.assert.rejects(buildVfsBundle({ vfs: vfsOf(bare), packageManager: 'pnpm' }), /^Error: buildVfsBundle: at least one entry file is required$/u)
   // The options as `stasis github-bundle` gives them, none of its flags given, are none.

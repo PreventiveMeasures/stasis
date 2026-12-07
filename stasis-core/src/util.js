@@ -146,6 +146,14 @@ export const extraPattern = (entry) => posix.normalize(unnegated(entry)).replace
 
 export const isGlobPattern = (path) => /[*?[{]|[!+@]\(/u.test(path)
 
+// An entry's `reason` in stasis.config.json: what its graph is, beside the code an app runs (unset), as the suffix its
+// consumer takes (`bundle:build`, `run:tool`).
+export const ENTRY_REASONS = new Set(['build', 'tool'])
+export function parseEntryReason(label, reason) {
+  if (reason !== undefined && !ENTRY_REASONS.has(reason)) throw new Error(`${label}: reason must be "build" or "tool", got ${JSON.stringify(reason)}`)
+  return reason
+}
+
 // Globbed over a tree and matched against a path alike, so no `.` or `..`: a glob walks through one, a match can't.
 export function entryGlob(label, key) {
   const pattern = toPosix(key).replace(/^(?:\.\/)+/u, '')

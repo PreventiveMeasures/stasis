@@ -151,9 +151,9 @@ export function reasonIndex(files) {
 
 const SEVERITY_ORDER = { malware: 0, critical: 1, high: 2, moderate: 3, low: 4, info: 5, none: 6 }
 
-// Bundler plugins (unlisted) first.
+// Bundler plugins (unlisted) first; a run of an entry's reason (`run:build`) as `run`.
 const CONSUMER_RANK = { run: 1, add: 2, extra: 3 }
-const consumerRank = (c) => CONSUMER_RANK[c] ?? 0
+const consumerRank = (c) => CONSUMER_RANK[c] ?? (c.startsWith('run:') ? CONSUMER_RANK.run : 0)
 const byConsumerOrder = (a, b) => consumerRank(a) - consumerRank(b) || a.localeCompare(b)
 
 // collectWhy follows npm's import graph alone (filtering by `reasonFilter` itself): other ecosystems keep consumers.

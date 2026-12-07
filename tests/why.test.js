@@ -120,6 +120,20 @@ test('collectWhy with the `build` filter takes `build` and each `*:build`, namin
   t.assert.deepStrictEqual(linesFor(collectWhy([file], new Set(['c@1.0.0']), 'bundle:metro:build'), 'c@1.0.0'), ['b -> c'])
 }))
 
+test('collectWhy with the `tool` filter takes `tool` and each `*:tool`, naming all but `tool`', withTmp((t, tmp) => {
+  const file = writeGraphBundle(tmp, {
+    deps: ['a', 'b', 'd', 'c'],
+    edges: [['entry', 'a'], ['entry', 'b'], ['entry', 'd'], ['a', 'c'], ['b', 'c'], ['d', 'c']],
+    reason: {
+      'tool': ['entry', 'a', 'c'],
+      'run:tool': ['entry', 'b', 'c'],
+      'run:build': ['entry', 'd', 'c'],
+    },
+  })
+  t.assert.deepStrictEqual(linesFor(collectWhy([file], new Set(['c@1.0.0']), 'tool'), 'c@1.0.0'), ['a -> c', 'run:tool: b -> c'])
+  t.assert.deepStrictEqual(linesFor(collectWhy([file], new Set(['c@1.0.0']), 'build'), 'c@1.0.0'), ['run:build: d -> c'])
+}))
+
 test('collectWhy with a reason filter drops bare (unattributed) chains', withTmp((t, tmp) => {
   // No reason map -> chains are unattributed and can't match a named reason.
   const file = writeGraphBundle(tmp, {
