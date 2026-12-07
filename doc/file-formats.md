@@ -148,7 +148,8 @@ github-bundle`, except those that run a program (see its
 [Entries](github-bundle.md#entries)). A key is an entry's path or a
 [glob pattern](bundle.md#entry-patterns). `stasis audit` with no file audits
 what a bare `stasis bundle` would build of them, without writing it (see
-[audit](audit.md)). `stasis run` ignores it.
+[audit](audit.md)). `stasis run` ignores it, but for the
+[`reason`](bundle.md#entry-reasons) of the entry it runs.
 
 `installDevDependencies: false` leaves out what only devDependencies reach from
 the trees stasis lays out from the lockfile itself, so a build that reaches one

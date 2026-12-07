@@ -1,5 +1,5 @@
 import { packageRepo } from '@exodus/stasis-core/bundle-util'
-import { dependencyEcosystem, moduleFileKey, NPM_DIRECTORY, sameGithub, upsert, withoutBom } from '@exodus/stasis-core/util'
+import { consumerBase, dependencyEcosystem, moduleFileKey, NPM_DIRECTORY, sameGithub, upsert, withoutBom } from '@exodus/stasis-core/util'
 import { advisories } from '@preventive/upstream/advisories.js'
 import { compareVersions, valid } from '@preventive/upstream/semver.js'
 import { isEvidenceFile } from './audit-corrections.js'
@@ -153,7 +153,7 @@ const SEVERITY_ORDER = { malware: 0, critical: 1, high: 2, moderate: 3, low: 4, 
 
 // Bundler plugins (unlisted) first.
 const CONSUMER_RANK = { run: 1, add: 2, extra: 3 }
-const consumerRank = (c) => CONSUMER_RANK[c] ?? 0
+const consumerRank = (c) => CONSUMER_RANK[consumerBase(c)] ?? 0
 const byConsumerOrder = (a, b) => consumerRank(a) - consumerRank(b) || a.localeCompare(b)
 
 // collectWhy follows npm's import graph alone (filtering by `reasonFilter` itself): other ecosystems keep consumers.

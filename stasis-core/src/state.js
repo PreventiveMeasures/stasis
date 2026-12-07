@@ -11,7 +11,7 @@ import { parseShard, serializeShard } from './shard.js'
 import { bundledIntegrity, canonicalizePath, inScope, sha512integrity, readFileSyncMaybe, noupsert, realContained } from './state-util.js'
 import { compressBundleText } from './brotli.js'
 import { parseBundleFile } from './bundle-file.js'
-import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, bundlerKey, isBundlerKey, keyParts, parseKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, SPLIT_WASM, splitNodeModulesPath, splitSuffix, suffixedURLReason, toPosix, unionImports, upsert, upsertFormat, WASM_EXT, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, mdxFormat, stylesheetFormat } from './util.js'
+import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, bundlerKey, isBundlerKey, keyParts, parseKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, consumerBase, entryKeyOf, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, SPLIT_WASM, splitNodeModulesPath, splitSuffix, suffixedURLReason, toPosix, unionImports, upsert, upsertFormat, WASM_EXT, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, mdxFormat, stylesheetFormat } from './util.js'
 import { detectRepo, inNamespaceOf, invalidPackageConfig, isPackagesManifest, manifestIdentity, namedManifestOf, packageJSONStat, packageJSONText, packageRepo, readModuleManifest, scopeManifestOf, vendoredPackageOf } from './bundle-util.js'
 import { classifiedFiles, expandExtra, fileKind } from './add.js'
 import { linksOn, moduleExcluder } from './policy.js'
@@ -120,6 +120,8 @@ export class State {
   #lock = null
   #observed = new Set()
   #reasonFiles = new Map()
+  // What callers record as `run`: `run`, or `run:<reason>` by its main script's entry `reason`.
+  #runReason = 'run'
   #runOwn = new Set()
   #fsReadPostPlugin = new Set()
   #pluginAttached = false
@@ -136,7 +138,7 @@ export class State {
   #wasmInstances = new Map()
 
   constructor(root, options = {}) {
-    const { preload: isPreload = false, parent: parentState, preloadRoot, skipDiscovery = false, host = diskHost, env = process.env, claim = true, checkPolicy = true, ...configOptions } = options
+    const { preload: isPreload = false, parent: parentState, preloadRoot, main, skipDiscovery = false, host = diskHost, env = process.env, claim = true, checkPolicy = true, ...configOptions } = options
     this.config = new Config({ ...configOptions, env, host })
     this.#host = host
     this.#claim = claim
@@ -160,6 +162,7 @@ export class State {
       this.#lock = inherited.lock
       this.#policy = inherited.policy
       this.#absorbed = inherited.absorbed
+      this.#runReason = inherited.runReason
       assert.ok(this.config.bundleFile, 'sidecar State requires bundleFile')
       // Before it absorbs anything into what it shares.
       if (claim && this.config.writeBundle) this.#claimBundlePaths('sidecar ')
@@ -216,7 +219,9 @@ export class State {
         // The innermost wins: else an outer root re-detects a rootDir-independent bundleFile.
         break
       }
-      // Once the root's config is loaded: its `bundleFile` or `format` names the bundle, which the probe couldn't see.
+      // Once the root's config is loaded: its entries name the run, and its `bundleFile` or `format` the bundle, which
+      // the probe couldn't see.
+      if (main !== undefined) this.#runReason = this.#runReasonOf(main)
       sourcesPath = this.#bundlePath
       sources = this.#readMaybe(sourcesPath)
 
@@ -365,9 +370,10 @@ export class State {
     if (half === 'code') this.imports = bundle.imports
     for (const file of bundle.executable) this.executable.add(file)
     this.#absorbedRepos.set(half, bundle.repo)
-    // So a bundle=add re-run preserves other consumers' attribution.
-    if (!this.config.writeBundle || bundle.reason === undefined) return
-    for (const [consumer, files] of Object.entries(bundle.reason)) {
+    // So a bundle=add re-run preserves other consumers' attribution. A bundle of no map is a lone `run`'s, as
+    // #bundleReason leaves it out.
+    if (!this.config.writeBundle) return
+    for (const [consumer, files] of Object.entries(bundle.reason ?? { run: [...bundle.sources.keys()] })) {
       for (const file of files) this.#recordReason(consumer, file)
     }
   }
@@ -508,7 +514,18 @@ export class State {
       lock: this.#lock,
       policy: this.#policy,
       absorbed: this.#absorbed,
+      runReason: this.#runReason,
     }
+  }
+
+  // A link (`node_modules/.bin`) is named by where it leads too.
+  #runReasonOf(main) {
+    const reasons = new Map(this.config.entryReasons)
+    if (reasons.size === 0) return 'run'
+    const rels = [relative(this.root, main), relative(canonicalizePath(this.root, this.#host), canonicalizePath(main, this.#host))]
+    const key = entryKeyOf([...reasons.keys()], this.root, rels.filter((rel) => !relativeEscapes(rel)).map(toPosix), (k) => `${CONFIG_FILE}: entries ${JSON.stringify(k)}`)
+    const reason = reasons.get(key)
+    return reason === undefined ? 'run' : `run:${reason}`
   }
 
   get #links() {
@@ -789,7 +806,7 @@ export class State {
     if (this.config.childProcess) this.#observed.add(file)
     // A null reason: the caller attributes it (includePackageJson).
     if (this.config.bundle && reason !== null) {
-      this.#recordReason(reason, file)
+      this.#recordReason(reason === 'run' ? this.#runReason : reason, file)
       if (reason === 'run') (fsRead && this.#pluginAttached ? this.#fsReadPostPlugin : this.#runOwn).add(file)
     }
     const rel = relative(dir, file)
@@ -1191,12 +1208,13 @@ export class State {
   }
 
   #reasonClaims() {
-    const isPlugin = (who) => who !== 'run' && who !== 'extra'
+    // A run of another reason, whose bundle this one adds to, is no plugin.
+    const isPlugin = (who) => !['run', 'extra'].includes(consumerBase(who))
     const pluginFiles = new Set(this.#reasonFiles.entries().filter(([who]) => isPlugin(who)).flatMap(([, recorded]) => recorded))
     const fsReadOnly = (file) => this.#fsReadPostPlugin.has(file) && !this.#runOwn.has(file)
-    const claimOf = (who, recorded) => (who === 'run' ? [...recorded].filter((file) => !(fsReadOnly(file) && pluginFiles.has(file))) : recorded)
+    const claimOf = (who, recorded) => (who === this.#runReason ? [...recorded].filter((file) => !(fsReadOnly(file) && pluginFiles.has(file))) : recorded)
     const claims = new Map(this.#reasonFiles.entries().map(([who, recorded]) => [who, new Set(claimOf(who, recorded))]))
-    const run = claims.get('run')
+    const run = claims.get(this.#runReason)
     if (run === undefined || pluginFiles.size === 0 || this.#fsReadPostPlugin.size === 0) return claims
     // A bundler reads such a package.json to resolve but never bundles it: it is that plugin's too.
     for (const [dir, module] of this.modules) {
@@ -1224,7 +1242,10 @@ export class State {
       const files = [...claims.get(who)].filter((file) => contents.has(file))
       if (files.length > 0) reason[who] = sortedByPath(files)
     }
-    return Object.keys(reason).length > 1 ? reason : undefined
+    // A lone consumer is left out, but one of an entry's reason (`run:build`, this run's or the bundle's), else its
+    // files would lose that reason.
+    const [lone, ...more] = Object.keys(reason)
+    return more.length > 0 || (lone !== undefined && consumerBase(lone) !== lone) ? reason : undefined
   }
 
   // this.formats less a 'stat:*' the unified attestation upgraded, else the bundle fails its lockfile check at load.

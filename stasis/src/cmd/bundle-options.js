@@ -2,7 +2,7 @@ import { basename, isAbsolute, relative, resolve } from 'node:path'
 
 import { diskHost } from '@exodus/stasis-core/host'
 import { POLICY_KEYS, parsePolicy } from '@exodus/stasis-core/policy'
-import { CONFIG_FILE, entryGlob, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, mdxFormat, parseBrotliQuality, parseResourcesOption, relativeEscapes, SCOPES, sortedByPath, stylesheetFormat, toPosix } from '@exodus/stasis-core/util'
+import { CONFIG_FILE, entryGlob, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, mdxFormat, parseBrotliQuality, parseEntryReason, parseResourcesOption, relativeEscapes, SCOPES, sortedByPath, stylesheetFormat, toPosix } from '@exodus/stasis-core/util'
 import { parseFeatureList } from '../loaders/cargo.js'
 import { PRODUCTION_DEFINE, parseDefineFlags } from '../define.js'
 import { directoryEntryError, isProduction, isSolidityEntry, readConfigFile } from './bundle.js'
@@ -201,7 +201,8 @@ function entryFlags(what, options) {
   if (!isPlainObject(options)) throw new Error(`${what} must be an object of stasis bundle options`)
   const values = {}
   for (const [flag, value] of Object.entries(options)) {
-    if (POLICY_KEYS.includes(flag)) continue
+    // The policy's and `reason`, which no flag gives: readConfigEntries reads them apart.
+    if (POLICY_KEYS.includes(flag) || flag === 'reason') continue
     if (OUTPUT_FLAGS.has(flag)) throw new Error(`${what}: ${flag} is the bundle's option, not an entry's: pass --${flag}`)
     if (!Object.hasOwn(BUNDLE_FLAGS, flag)) throw new Error(`${what}: unknown option ${JSON.stringify(flag)}`)
     const { type, multiple } = BUNDLE_FLAGS[flag]
@@ -269,10 +270,11 @@ export function readConfigEntries(cwd = process.cwd(), host = diskHost) {
     if (keys === null) throw new Error(`${what}: an entry must be a path relative to the directory of ${CONFIG_FILE}, within it`)
     const values = entryFlags(what, options)
     const policy = parsePolicy(what, options)
+    const reason = parseEntryReason(what, options.reason)
     for (const key of keys) {
       const same = named.get(key)
       if (same !== undefined) throw new Error(`${what} names the same entry as ${JSON.stringify(same.entry)}: ${key}`)
-      named.set(key, { entry, values: define !== undefined && isJsEntry(key) ? { ...values, define } : values, ...(policy !== null && { policy }) })
+      named.set(key, { entry, values: define !== undefined && isJsEntry(key) ? { ...values, define } : values, ...(reason !== undefined && { reason }), ...(policy !== null && { policy }) })
     }
   }
   return named
@@ -324,10 +326,10 @@ function entryBuild(what, entry, named, cwd, { host = diskHost, production }) {
 }
 
 function grouped(prefix, built) {
-  const groups = Map.groupBy(built, ({ language, options, named }) => JSON.stringify([language, options, named.policy?.key]))
+  const groups = Map.groupBy(built, ({ language, options, named }) => JSON.stringify([language, options, named.policy?.key, named.reason]))
   return [...groups.values()].map((group) => {
-    const [{ options, named: { policy } }] = group
-    const build = { entries: group.map(({ entry }) => entry), ...options }
+    const [{ options, named: { policy, reason } }] = group
+    const build = { entries: group.map(({ entry }) => entry), ...options, ...(reason !== undefined && { reason }) }
     if (policy === undefined) return build
     const keys = new Set(group.map(({ named }) => JSON.stringify(named.entry)))
     return { ...build, policy: policy.withLabel(`${prefix}${CONFIG_FILE}: entries ${[...keys].join(', ')}`) }

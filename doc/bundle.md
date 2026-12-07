@@ -254,13 +254,51 @@ records none for it, from the config a bundle carries (see
   to its own build, beside the config's (see
   [Excluded modules](file-formats.md#excluded-modules)).
 
-`stasis run` ignores `entries`; `stasis github-bundle` reads them but runs
-nothing (see its [Entries](github-bundle.md#entries)).
+`stasis run` ignores `entries` but an entry's [`reason`](#entry-reasons);
+`stasis github-bundle` reads them but runs nothing (see its
+[Entries](github-bundle.md#entries)).
 
 ```sh
 stasis bundle --metro-resolver   # bundles index.js with --metro and bin.js without
 stasis bundle --metro-resolver --output=app.br index.js
 ```
+
+### Entry reasons
+
+An entry's `reason`, `"build"`, `"tool"` or `"test"`, tells the code that
+builds or deploys the app, a tool run beside it, or its tests, from the code the
+app runs (`reason` unset). It is set in `entries` alone, never by a flag. Its
+build's own consumer in the bundle's `reason` map takes it as a suffix:
+`bundle:build`, `bundle:tool` or `bundle:test`, and under `metro`,
+`bundle:metro:build`, `bundle:metro:tool` or `bundle:metro:test`, for
+[`stasis audit --reason=build`](audit.md) (which takes every `*:build`),
+`--reason=tool` (every `*:tool`) or `--reason=test` (every `*:test`). Where it
+is unset, a [Foundry script or test](#foundry-scripts-and-tests), and what it
+reaches, has one by its name. What a build pulls in of its own keeps its
+consumer, whatever the entry's `reason`: what a [`--metro`](#metro---metro)
+build's configs and toolchain reach, `bundle:metro:build`; what only
+`next build` runs under [`--next`](#deployed-and-build-only-code),
+`bundle:next:build`. Entries of different reasons are built apart, as entries
+of different options are.
+
+```json
+{
+  "entries": {
+    "index.js": { "metro": true, "platforms": ["ios", "android"] },
+    "scripts/codegen.js": { "reason": "build" },
+    "scripts/release.js": { "reason": "tool" }
+  }
+}
+```
+
+Here `index.js`'s files are `bundle:metro`'s, what its configs reach
+`bundle:metro:build`'s, `scripts/codegen.js`'s `bundle:build`'s and
+`scripts/release.js`'s `bundle:tool`'s. With `"reason": "tool"`, `index.js`'s
+would be `bundle:metro:tool`'s beside `bundle:metro:build`; with
+`"reason": "build"`, all of them `bundle:metro:build`'s.
+
+[`stasis run`](run.md) of an entry with a `reason` names its own consumer alike:
+`run:build`, `run:tool` or `run:test`, not `run`.
 
 ### Entry patterns
 
@@ -521,8 +559,9 @@ takes malicious input is a deployment's to fix, not the build's. A deployment
 runs what `next start` loads, and what `next build` writes into the app's output
 (`.next`): the server's routes and the browser's chunks are compiled from the
 app's code and from Next's, polyfills and all. What a deployment runs is
-attributed to `bundle`, as the app's own graph is; the rest `--next` carries, to
-`bundle:next:build` (`stasis audit --reason=bundle:next:build`, or
+attributed to `bundle`, as the app's own graph is (or, by the entry's
+[`reason`](#entry-reasons), `bundle:build`, `bundle:tool` or `bundle:test`); the rest `--next`
+carries, whatever that `reason`, to `bundle:next:build` (`stasis audit --reason=bundle:next:build`, or
 `--reason=build`), as a [`--metro`](#metro---metro) build's own dependencies go
 to `bundle:metro:build`. Unlike `--metro`'s `bundle:metro` sources, deployed
 code runs under Node too, so it keeps `bundle`. A package with files of both
@@ -789,8 +828,10 @@ repeatable and comma-separated (`web` too). Not with `--conditions` or
 
 - Its files are attributed to the `bundle:metro` consumer in the bundle's
   `reason` map (`stasis audit --reason=bundle:metro`; other builds use
-  `bundle`); what only the project's configs and Metro's toolchain reach
-  (below), the Metro build's own dependencies, to `bundle:metro:build`
+  `bundle`), or to `bundle:metro:build`, `bundle:metro:tool` or `bundle:metro:test` by the entry's
+  [`reason`](#entry-reasons); what only the project's configs and Metro's
+  toolchain reach (below), the Metro build's own dependencies, to
+  `bundle:metro:build` whatever its `reason`
   (`stasis audit --reason=bundle:metro:build`, or `--reason=build`); a file
   both reach, to both.
 - Its code is `generic-javascript` (`.js`, `.jsx`) or `generic-typescript`
@@ -1304,6 +1345,28 @@ A Solidity directory entry stands for every `.sol` file under it
 remappings `forge build` uses, else a root `remappings.txt`, then
 `node_modules` by file path; they must reach a `.sol` file inside the project,
 and a dependency's only other dependencies' files.
+
+#### Foundry scripts and tests
+
+A `.s.sol` file, a Foundry script (`forge script`), and a `.t.sol` file, a test
+(`forge test`), are never deployed, though each imports what it deploys or
+tests. Where no [`reason`](#entry-reasons) is set, each file is named by its own
+name and by every file that reaches it, along the imports: what a script
+reaches is `bundle:build`'s and what a test reaches `bundle:test`'s, as a
+`"reason": "build"` or `"test"` entry's would be, and what any other `.sol` file
+reaches is `bundle`'s, a script or test too. So with `script/Deploy.s.sol`
+importing `src/A.sol`, which imports `src/B.sol`, all three are `bundle:build`'s
+and `A.sol` and `B.sol` are `bundle`'s too; were `B.sol` a `B.s.sol`, it would
+be both all the same, as a plain file reaches it. `stasis bundle src test
+script` tells the deployed contracts (`bundle`, and `bundle:build` and
+`bundle:test` where the scripts and tests reach them) from the scripts and tests
+no plain file imports (`bundle:build` or `bundle:test` alone). forge-std's
+`Script.sol` and `Test.sol` are plain files, so they are `bundle`'s too. A
+manifest (`--manifests`) is each consumer's whose file it scopes. A `reason` set
+in [`entries`](#entry-options-stasisconfigjson) is the whole tree's, no file
+being named by its name: `{ "script/Deploy.s.sol": { "reason": "build" } }` puts
+everything the script reaches under `bundle:build` alone, and
+`{ "test": { "reason": "tool" } }` the tests' under `bundle:tool`.
 
 | Flag | Meaning |
 | - | - |

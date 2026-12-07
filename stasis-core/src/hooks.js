@@ -211,7 +211,8 @@ function writeArtifacts() {
 }
 
 function initState(root) {
-  state = new State(root, { preload: true, preloadRoot: PRELOAD_ROOT })
+  // The main script, whose entry in the config may give the run's reason (`run:build`).
+  state = new State(root, { preload: true, preloadRoot: PRELOAD_ROOT, main: process.argv[1] })
 
   // AFTER stasis's own fs snapshots, so they never redirect its own reads.
   if (state.config.fs) {

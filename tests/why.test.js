@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { brotliCompressSync } from 'node:zlib'
 
-import { collectWhy } from '../stasis/src/why.js'
+import { collectWhy, reasonMatches } from '../stasis/src/why.js'
 import { reasonIndex } from '../stasis/src/audit.js'
 import { withTmp } from './tmp.helper.js'
 
@@ -119,6 +119,13 @@ test('collectWhy with the `build` filter takes `build` and each `*:build`, namin
   t.assert.deepStrictEqual(linesFor(collectWhy([file], new Set(['c@1.0.0']), 'build'), 'c@1.0.0'), ['a -> c', 'bundle:metro:build: b -> c'])
   t.assert.deepStrictEqual(linesFor(collectWhy([file], new Set(['c@1.0.0']), 'bundle:metro:build'), 'c@1.0.0'), ['b -> c'])
 }))
+
+test('reasonMatches: build, tool and test take themselves and each `*:<it>`; any other, itself', (t) => {
+  for (const reason of ['build', 'tool', 'test']) {
+    t.assert.deepStrictEqual([reason, `run:${reason}`, `bundle:metro:${reason}`, `${reason}ing`, 'run'].map((c) => reasonMatches(reason, c)), [true, true, true, false, false])
+  }
+  t.assert.deepStrictEqual(['run', 'run:tool'].map((c) => reasonMatches('run', c)), [true, false])
+})
 
 test('collectWhy with a reason filter drops bare (unattributed) chains', withTmp((t, tmp) => {
   // No reason map -> chains are unattributed and can't match a named reason.

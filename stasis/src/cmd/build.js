@@ -1,13 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, extname, join, posix, relative, resolve, sep } from 'node:path'
+import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 
 import { Bundle } from '@exodus/stasis-core/bundle'
 import { State } from '@exodus/stasis-core/state'
 import { sha512integrity } from '@exodus/stasis-core/state-util'
-import { bundlerLookupOf, CONFIG_FILE, entryGlob, parseKey, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, toPosix, viteResolutionOf } from '@exodus/stasis-core/util'
+import { bundlerLookupOf, CONFIG_FILE, entryKeyOf, parseKey, isPlainObject, JS_EXTENSIONS, toPosix, viteResolutionOf } from '@exodus/stasis-core/util'
 import { StasisEsbuild } from '@exodus/stasis-plugins/esbuild'
 import { bundleDirHost } from '@exodus/stasis-plugins/metro-native'
 import { assetsDestFiles } from '@preventive/rn/assets-dest.js'
@@ -216,9 +216,8 @@ function withConfigOptions(state, entry, flags) {
   if (entries !== undefined && !isPlainObject(entries)) throw new Error(`${carried}: entries must be an object`)
   // As `stasis bundle` names it.
   const what = (key) => `${carried}: entries ${JSON.stringify(key)}`
-  const matches = (key) => isGlobPattern(key) && !hasNodeModulesSegment(entry) && posix.matchesGlob(entry, entryGlob(what(key), key))
   const keys = Object.keys(entries ?? {})
-  const name = keys.find((key) => toPosix(relative(state.root, resolve(state.root, key))) === entry) ?? keys.find(matches)
+  const name = entryKeyOf(keys, state.root, [entry], what)
   if (name === undefined && !shared && !production) return flags
   const options = name === undefined ? {} : entries[name]
   const named = what(name)

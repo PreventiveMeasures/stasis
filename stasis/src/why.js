@@ -1,4 +1,4 @@
-import { entryDirOf, hasNodeModulesSegment, moduleFileKey, nestedMap, upsert } from '@exodus/stasis-core/util'
+import { ENTRY_REASONS, entryDirOf, hasNodeModulesSegment, moduleFileKey, nestedMap, upsert } from '@exodus/stasis-core/util'
 import { isEvidenceFile } from './audit-corrections.js'
 import { parseFile } from './parse.js'
 
@@ -21,8 +21,9 @@ export function* packageRecords(modules) {
   }
 }
 
-// `--reason=build` takes every build's deps: `build` and each `*:build` (`bundle:metro:build`). Any other, itself.
-export const reasonMatches = (filter, consumer) => consumer === filter || (filter === 'build' && consumer.endsWith(':build'))
+// `--reason=build` takes every build's deps: `build` and each `*:build` (`bundle:metro:build`); `--reason=tool` and
+// `--reason=test` alike (`run:tool`, `bundle:test`). Any other, itself.
+export const reasonMatches = (filter, consumer) => consumer === filter || (ENTRY_REASONS.has(filter) && consumer.endsWith(`:${filter}`))
 
 // Diamond dependencies compound into a combinatorial number of simple paths; a cut is marked, not silently dropped.
 const PATH_CAP = 2000

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { diskHost } from './host.js'
 import { POLICY_KEYS, parsePolicy } from './policy.js'
 import { canonicalizePath } from './state-util.js'
-import { assertFormatOf, BUNDLE_FORMATS, BUNDLE_MODES, CONFIG_FILE, extSetsEqual, FS_MODES, isBrotliQuality, LOCK_MODES, parseBrotliQuality, parseExtraOption, parseLockfilesOption, parseResourcesOption, SCOPES } from './util.js'
+import { assertFormatOf, BUNDLE_FORMATS, BUNDLE_MODES, CONFIG_FILE, extSetsEqual, FS_MODES, isBrotliQuality, isPlainObject, LOCK_MODES, parseBrotliQuality, parseEntryReason, parseExtraOption, parseLockfilesOption, parseResourcesOption, SCOPES } from './util.js'
 
 export const DEFAULT_LOCK = 'add'
 
@@ -53,6 +53,13 @@ const DERIVED = {
 const FILE_FLAGS = ['production', 'installDevDependencies', 'lazyDependencies', 'generatePrisma']
 const CONFIG_FILE_KEYS = [...OPTION_KEYS.filter((key) => key !== 'lockFile' && key !== 'bundle'), 'extra', 'entries', 'define', ...FILE_FLAGS, 'lockfiles', ...POLICY_KEYS]
 const CONFIG_FILE_LOCK = 'frozen'
+
+// Each entry's key with its `reason`, or none where no entry sets one.
+function entryReasonsOf(entries) {
+  if (!isPlainObject(entries)) return []
+  const reasons = Object.entries(entries).map(([key, options]) => [key, isPlainObject(options) ? parseEntryReason(`${CONFIG_FILE}: entries ${JSON.stringify(key)}`, options.reason) : undefined])
+  return reasons.some(([, reason]) => reason !== undefined) ? reasons : []
+}
 
 export const assertKnownKeys = (keys, known, what) => {
   const unknown = keys.filter((key) => !known.includes(key))
@@ -117,6 +124,7 @@ export class Config {
       brotliQuality: this.#envValue('brotliQuality') ?? explicit.brotliQuality,
       resources: parseResourcesOption('resources', this.#env.resources !== undefined ? envList(this.#env.resources) : explicit.resources),
       extra: [],
+      entryReasons: [],
       policy: null,
       shardSignalFlush: envBool('EXODUS_STASIS_SHARD_SIGNAL_FLUSH', env.EXODUS_STASIS_SHARD_SIGNAL_FLUSH ?? ''),
     }
@@ -195,6 +203,8 @@ export class Config {
       else if (key !== 'lock' || !this.#ownLock) this.#opts[key] = config[key]
     }
     this.#opts.policy = parsePolicy(CONFIG_FILE, config)
+    // The `reason` a run is named by.
+    this.#opts.entryReasons = entryReasonsOf(config.entries)
     this.#checkInvariants()
 
     // Flags/env outrank the file (e.g. --scope=full); the constructor held them to agree, so env stands for both.
@@ -212,7 +222,7 @@ export class Config {
   }
 
   static {
-    for (const key of [...OPTION_KEYS, 'extra', 'policy', 'shardSignalFlush']) {
+    for (const key of [...OPTION_KEYS, 'extra', 'entryReasons', 'policy', 'shardSignalFlush']) {
       Object.defineProperty(this.prototype, key === 'bundle' ? 'bundleMode' : key, { get() { return this.#opts[key] } })
     }
     for (const [name, derive] of Object.entries(DERIVED)) {
