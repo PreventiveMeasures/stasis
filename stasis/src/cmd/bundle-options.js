@@ -177,8 +177,6 @@ function buildOptions(values, lang) {
   parseResourcesOption('--resources', options.resources) // checked here, for a clean usage error
   checkCombinations('', options)
   if (values.define !== undefined) options.define = parseDefineFlags(null, values.define)
-  // stasis.config.json's alone: no flag gives it.
-  if (values.reason !== undefined) options.reason = values.reason
   return options
 }
 
@@ -203,11 +201,8 @@ function entryFlags(what, options) {
   if (!isPlainObject(options)) throw new Error(`${what} must be an object of stasis bundle options`)
   const values = {}
   for (const [flag, value] of Object.entries(options)) {
-    if (POLICY_KEYS.includes(flag)) continue
-    if (flag === 'reason') {
-      values.reason = parseEntryReason(what, value)
-      continue
-    }
+    // The policy's and `reason`, which no flag gives: readConfigEntries reads them apart.
+    if (POLICY_KEYS.includes(flag) || flag === 'reason') continue
     if (OUTPUT_FLAGS.has(flag)) throw new Error(`${what}: ${flag} is the bundle's option, not an entry's: pass --${flag}`)
     if (!Object.hasOwn(BUNDLE_FLAGS, flag)) throw new Error(`${what}: unknown option ${JSON.stringify(flag)}`)
     const { type, multiple } = BUNDLE_FLAGS[flag]
@@ -275,10 +270,11 @@ export function readConfigEntries(cwd = process.cwd(), host = diskHost) {
     if (keys === null) throw new Error(`${what}: an entry must be a path relative to the directory of ${CONFIG_FILE}, within it`)
     const values = entryFlags(what, options)
     const policy = parsePolicy(what, options)
+    const reason = parseEntryReason(what, options.reason)
     for (const key of keys) {
       const same = named.get(key)
       if (same !== undefined) throw new Error(`${what} names the same entry as ${JSON.stringify(same.entry)}: ${key}`)
-      named.set(key, { entry, values: define !== undefined && isJsEntry(key) ? { ...values, define } : values, ...(policy !== null && { policy }) })
+      named.set(key, { entry, values: define !== undefined && isJsEntry(key) ? { ...values, define } : values, ...(reason !== undefined && { reason }), ...(policy !== null && { policy }) })
     }
   }
   return named
@@ -330,10 +326,10 @@ function entryBuild(what, entry, named, cwd, { host = diskHost, production }) {
 }
 
 function grouped(prefix, built) {
-  const groups = Map.groupBy(built, ({ language, options, named }) => JSON.stringify([language, options, named.policy?.key]))
+  const groups = Map.groupBy(built, ({ language, options, named }) => JSON.stringify([language, options, named.policy?.key, named.reason]))
   return [...groups.values()].map((group) => {
-    const [{ options, named: { policy } }] = group
-    const build = { entries: group.map(({ entry }) => entry), ...options }
+    const [{ options, named: { policy, reason } }] = group
+    const build = { entries: group.map(({ entry }) => entry), ...options, ...(reason !== undefined && { reason }) }
     if (policy === undefined) return build
     const keys = new Set(group.map(({ named }) => JSON.stringify(named.entry)))
     return { ...build, policy: policy.withLabel(`${prefix}${CONFIG_FILE}: entries ${[...keys].join(', ')}`) }

@@ -13,6 +13,7 @@ import { Lockfile } from '@exodus/stasis-core/lockfile'
 import {
   buildBashBundle,
   buildBundle,
+  buildCommandBundle,
   buildPhpBundle,
   buildRustBundle,
   buildSolidityBundle,
@@ -550,12 +551,9 @@ test('buildSolidityBundle names each file by its name and by every file reaching
   })
   // A reason given is the whole tree's: nothing is named by its name.
   t.assert.deepStrictEqual(sorted((await buildSolidityBundle({ cwd: project, entries: ['script/Deploy.s.sol'], env: {}, reason: 'build' })).reason), { bundle: tree })
-  await bundleCommand({ cwd: project, output: join(tmp, 'a.br'), builds: [{ entries: ['script/Deploy.s.sol'], reason: 'build' }] })
-  const readReason = (file) => Bundle.parse(brotliDecompressSync(readFileSync(join(tmp, file))).toString('utf8')).reason
-  t.assert.deepStrictEqual(sorted(readReason('a.br')), { 'bundle:build': tree })
+  t.assert.deepStrictEqual(sorted((await buildCommandBundle({ cwd: project, builds: [{ entries: ['script/Deploy.s.sol'], reason: 'build' }] })).reason), { 'bundle:build': tree })
   // Beside a build of none, whose files are named by theirs.
-  await bundleCommand({ cwd, output: join(tmp, 'b.br'), builds: [{ entries: ['src', 'script'] }, { entries: ['test'], reason: 'tool' }] })
-  const reason = readReason('b.br')
+  const { reason } = await buildCommandBundle({ cwd, builds: [{ entries: ['src', 'script'] }, { entries: ['test'], reason: 'tool' }] })
   t.assert.deepStrictEqual(Object.keys(reason), ['bundle', 'bundle:build', 'bundle:tool'])
   t.assert.ok(reason['bundle:tool'].includes('test/Counter.t.sol') && !reason.bundle.includes('test/Counter.t.sol'))
 }))

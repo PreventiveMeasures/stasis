@@ -1061,7 +1061,7 @@ test('a run is named by its main script\'s entry reason in stasis.config.json: r
     config({ 'tools/gen.js': { reason: 'build' }, 'tools/*.js': { reason: 'tool' }, 'app.js': {}, 'node_modules/x/cli.js': { reason: 'build' } })
     const url = (rel) => pathToFileURL(join(dir, rel)).toString()
     const reasonOf = (main, entry = main, more = () => {}) => {
-      const s = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', main: join(dir, main) })
+      const s = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', main: main && join(dir, main) })
       s.addFile(url(entry), { format: 'commonjs', isEntry: true })
       s.addFile(url('lib.js'), { format: 'commonjs' })
       more(s)
@@ -1077,11 +1077,8 @@ test('a run is named by its main script\'s entry reason in stasis.config.json: r
     t.assert.deepStrictEqual(reasonOf('tools/gen.js', 'tools/gen.js', (s) => s.addFile(url('app.js'), { format: 'commonjs', reason: 'metro' })), {
       'metro': ['app.js'], 'run:build': ['lib.js', 'tools/gen.js'],
     })
-    // A State no main is given (a build's) records `run` as ever.
-    const unnamed = new State(dir, { scope: 'full', lock: 'none', bundle: 'add' })
-    unnamed.addFile(url('tools/gen.js'), { format: 'commonjs', isEntry: true })
-    unnamed.addFile(url('app.js'), { format: 'commonjs', reason: 'metro' })
-    t.assert.deepStrictEqual(Object.keys(JSON.parse(unnamed.sourceBundle.serialize()).reason), ['metro', 'run'])
+    // A State given no main (a build's) records `run`.
+    t.assert.deepStrictEqual(Object.keys(reasonOf(undefined, 'tools/gen.js', (s) => s.addFile(url('app.js'), { format: 'commonjs', reason: 'metro' }))), ['metro', 'run'])
     config({ 'app.js': { reason: 'runtime' } })
     t.assert.throws(() => new State(dir, { scope: 'full', lock: 'none', bundle: 'add', main: join(dir, 'app.js') }), {
       message: 'stasis.config.json: entries "app.js": reason must be "build", "tool" or "test", got "runtime"',

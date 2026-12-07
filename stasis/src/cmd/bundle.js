@@ -284,15 +284,14 @@ export async function buildSolidityBundle({ cwd = process.cwd(), entries, mappin
     return [...seen]
   }
   // A manifest is each consumer's whose file it scopes.
-  const withManifests = (files) => [...files, ...[...formats.keys()].filter((manifest) => {
-    const dir = posix.dirname(manifest)
-    return files.some((file) => dir === '.' || file.startsWith(`${dir}/`))
-  })]
+  const withManifests = (files) => {
+    const dirs = new Set(files.values().flatMap((file) => ancestors(posix.dirname(file))))
+    return [...files, ...[...formats.keys()].filter((manifest) => dirs.has(posix.dirname(manifest)))]
+  }
   return reattributed(bundle, [...byReason].map(([of, roots]) => [of === undefined ? 'bundle' : `bundle:${of}`, withManifests(reached(roots))]))
 }
 
-// `bundle` with each of `consumers`' [consumer, files], none of no file, in place of its `reason`: a consumer named
-// twice takes both's.
+// A consumer named twice (`bundle` renamed beside a `bundle:build`) takes both's files.
 function reattributed(bundle, consumers) {
   let out = new Bundle({ ...bundle, reason: undefined, repo: bundle.repo, package: bundle.package })
   for (const [consumer, files] of consumers) if (files.length > 0) out = out.withReason(consumer, files)
@@ -2426,7 +2425,7 @@ async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, ou
     const set = Object.entries(options).find(([, value]) => value !== undefined && value !== false && value !== null && !(Array.isArray(value) && value.length === 0))
     if (set) throw new TypeError(`bundleCommand: ${set[0]} can't be combined with builds (each build sets its own)`)
   }
-  const asked = (builds ?? [{}]).map((build) => ({ ...entryOptionsOf({ ...options, ...build }), policy: build.policy, ...(build.reason !== undefined && { reason: parseEntryReason('bundleCommand: builds', build.reason) }), cwd, env }))
+  const asked = (builds ?? [{}]).map((build) => ({ ...entryOptionsOf({ ...options, ...build }), policy: build.policy, reason: parseEntryReason('bundleCommand: builds', build.reason), cwd, env }))
   // --lockfile-only asks for a lockfile as --lockfile does: only a JS bundle has one.
   const kinds = asked.map((plan) => classifyEntries('bundleCommand', { ...plan, lockfile: lockfile ?? (lockfileOnly ? LOCK_FILE : undefined) }))
   const plans = asked.map(viteResolved)

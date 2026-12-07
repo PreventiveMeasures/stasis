@@ -1,8 +1,8 @@
 import { isUtf8 } from 'node:buffer'
-import { basename, dirname, extname, isAbsolute, join, normalize, posix, relative, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, normalize, posix, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 
-import { ARCHIVE_ALGORITHM, BUNDLE_FILE, CONFIG_FILE, EXECUTE_BITS, LOCK_FILE, MDX_FORMATS, NODE_FORMATS, STYLESHEET_FORMATS, isLockfileName, isNameOf } from './artifact-util.js'
+import { ARCHIVE_ALGORITHM, BUNDLE_FILE, CONFIG_FILE, EXECUTE_BITS, LOCK_FILE, MDX_FORMATS, NODE_FORMATS, STYLESHEET_FORMATS, hasNodeModulesSegment, isLockfileName, isNameOf } from './artifact-util.js'
 import { diskHost } from './host.js'
 
 export * from './artifact-util.js'
@@ -149,6 +149,11 @@ export const isGlobPattern = (path) => /[*?[{]|[!+@]\(/u.test(path)
 // An entry's `reason` in stasis.config.json: what its graph is, beside the code an app runs (unset), as the suffix its
 // consumer takes (`bundle:build`, `run:tool`, `bundle:test`).
 export const ENTRY_REASONS = new Set(['build', 'tool', 'test'])
+// Less an entry reason's suffix: `run:tool`'s `run`.
+export function consumerBase(consumer) {
+  const at = consumer.lastIndexOf(':')
+  return at !== -1 && ENTRY_REASONS.has(consumer.slice(at + 1)) ? consumer.slice(0, at) : consumer
+}
 export function parseEntryReason(label, reason) {
   if (reason !== undefined && !ENTRY_REASONS.has(reason)) throw new Error(`${label}: reason must be "build", "tool" or "test", got ${JSON.stringify(reason)}`)
   return reason
@@ -159,6 +164,12 @@ export function entryGlob(label, key) {
   const pattern = toPosix(key).replace(/^(?:\.\/)+/u, '')
   if (/(?:^|[/{,])\.\.?(?=[/},]|$)/u.test(pattern)) throw new Error(`${label}: a glob pattern may hold no . or .. segment but a leading ./`)
   return pattern
+}
+
+// The `entries` key naming the file at root-relative `rels`: a path before a pattern, and no pattern a dependency's.
+export function entryKeyOf(keys, root, rels, label) {
+  return keys.find((key) => rels.includes(toPosix(relative(root, resolve(root, key))))) ??
+    keys.find((key) => isGlobPattern(key) && rels.some((rel) => !hasNodeModulesSegment(rel) && posix.matchesGlob(rel, entryGlob(label(key), key))))
 }
 
 export function parseLockfilesOption(label, lockfiles) {

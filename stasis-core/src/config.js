@@ -190,8 +190,7 @@ export class Config {
     }
     assert.equal(keys.filter((key) => !CONFIG_FILE_KEYS.includes(key)).length, 0)
     for (const key of keys) {
-      // `stasis bundle`'s, validated there, but for the `reason` a run is named by; the policy's, below.
-      if (key === 'entries') this.#opts.entryReasons = entryReasonsOf(config.entries)
+      // `stasis bundle`'s, validated there; the policy's, below.
       if (key === 'entries' || key === 'define' || POLICY_KEYS.includes(key)) continue
       // A run takes node_modules as installed, but a value github-bundle would refuse is refused here too.
       if (FILE_FLAGS.includes(key)) {
@@ -204,6 +203,8 @@ export class Config {
       else if (key !== 'lock' || !this.#ownLock) this.#opts[key] = config[key]
     }
     this.#opts.policy = parsePolicy(CONFIG_FILE, config)
+    // The `reason` a run is named by.
+    this.#opts.entryReasons = entryReasonsOf(config.entries)
     this.#checkInvariants()
 
     // Flags/env outrank the file (e.g. --scope=full); the constructor held them to agree, so env stands for both.

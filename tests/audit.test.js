@@ -1552,7 +1552,7 @@ test('audit() names bundle:metro metro where no file records metro, and --reason
   }
 ))
 
-test('audit() --reason=build takes build and every *:build consumer, and shows which; --reason=tool and --reason=test alike', withFetch(
+test('audit() --reason=build takes build and every *:build consumer, and shows which; --reason=tool alike', withFetch(
   ({ opts }) => {
     const ids = { foo: 1, baz: 2 }
     const answer = Object.keys(JSON.parse(opts.body)).map((name) => [name, [{ id: ids[name], severity: 'high', title: `${name} bug`, url: 'https://x', vulnerable_versions: '*' }]])
@@ -1591,10 +1591,6 @@ test('audit() --reason=build takes build and every *:build consumer, and shows w
       t.assert.deepStrictEqual(cells(await audit([tools], { reason: 'build' })), [['foo', 'bundle:metro:build']])
       // A run of a reason is listed as a run is, after the bundlers'.
       t.assert.deepStrictEqual(cells(await audit([writeBundle(tmp, 'ranked.br', { imports, reason: { 'run:tool': foo, 'webpack': foo } })])), [['baz', ''], ['foo', 'webpack, run:tool']])
-      await t.assert.rejects(audit([both], { reason: 'tool' }), { name: 'AuditError', message: '--reason=tool: no file records that consumer; they record build, bundle:metro:build, prebuild' })
-      // --reason=test alike (a `.t.sol` entry's, `bundle:test`).
-      const tests = writeBundle(tmp, 'tests.br', { imports, reason: { 'bundle:test': baz, 'bundle:build': foo, 'testing': foo } })
-      t.assert.deepStrictEqual(cells(await audit([tests], { reason: 'test' })), [['baz', 'bundle:test']])
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }

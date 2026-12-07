@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { brotliDecompressSync } from 'node:zlib'
 
 import { Bundle } from '@exodus/stasis-core/bundle'
-import { buildBundle, bundleCommand } from '../stasis/src/cmd/bundle.js'
+import { buildBundle, buildCommandBundle } from '../stasis/src/cmd/bundle.js'
 import { withTmp } from './tmp.helper.js'
 
 // `next: true` (--next): a Next app's bundle carries what `next build` and `next start` read besides the app's
@@ -279,8 +279,7 @@ test('next: true tells what a deployment runs (bundle) from what only the build 
   t.assert.deepStrictEqual(reasons([swc, 'tsconfig.json', 'tsconfig.base.json'], ts), all([swc, 'tsconfig.json', 'tsconfig.base.json'], 'bundle'))
   t.assert.equal(ts('postcss.config.mjs'), 'bundle:next:build')
   // An entry's reason names what a deployment runs; what only the build reads keeps its own.
-  await bundleCommand({ cwd: tmp, output: 'tool.br', builds: [{ entries: ['next.config.ts'], typescript: true, next: true, reason: 'tool' }] })
-  const tool = reasonsOf(readBundle(join(tmp, 'tool.br')))
+  const tool = reasonsOf(await buildCommandBundle({ cwd: tmp, builds: [{ entries: ['next.config.ts'], typescript: true, next: true, reason: 'tool' }] }))
   t.assert.deepStrictEqual(reasons([swc, 'postcss.config.mjs', 'node_modules/react-dom/package.json'], tool), { [swc]: 'bundle:tool', 'postcss.config.mjs': 'bundle:next:build', 'node_modules/react-dom/package.json': 'bundle:next:build bundle:tool' })
 }))
 
