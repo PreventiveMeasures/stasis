@@ -137,6 +137,9 @@ with the `prisma` its lockfile installs. A file in a client's output is:
 So is the file of a `prisma-pothos-types` generator, Pothos's types, which
 `stasis github-bundle` [writes beside the client](github-bundle.md#prisma):
 its output is that one file, and its table names the Pothos generated as.
+Where the repository holds a file of its own there, or a link on the way, the
+types are generated over nothing, so a bundle carrying them in place of the
+repository's file differs.
 
 Clients are generated only where some own file isn't the repository's, from
 trees laid out with their devDependencies, whatever the repository's

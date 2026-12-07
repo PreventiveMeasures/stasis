@@ -495,9 +495,41 @@ test('with no output, Pothos\'s generator writes into its own package, which sta
   t.assert.deepStrictEqual(said(), [notPothos(IN_PACKAGE)])
 })
 
-test('Pothos\'s types are written over what the tree holds at their output, as its generator does; a directory there is refused', async (t) => {
-  const { bundle } = await build(project(withPothos({ index: LOAD_POTHOS, files: { [POTHOS_TYPES]: 'stale\n' } })))
-  t.assert.match(text(bundle, POTHOS_TYPES), /^\/\* eslint-disable \*\/\n/u)
+test('Pothos\'s types are written over an earlier output of its own, as its generator does, and over nothing else of the repository\'s', async (t) => {
+  // Earlier types, however formatted since, or an empty file.
+  const earlier = '\uFEFF/* eslint-disable */\r\nimport type { PothosPrismaDatamodel } from \'@pothos/plugin-prisma\'\r\nimport type {\r\n  Prisma,\r\n  User,\r\n} from \'../prisma/client.js\'\r\n\r\nexport default interface PrismaTypes {\r\n  User: {}\r\n}\r\n'
+  for (const there of [earlier, '', '\n']) {
+    const { bundle } = await build(project(withPothos({ index: LOAD_POTHOS, files: { [POTHOS_TYPES]: there } })))
+    t.assert.match(text(bundle, POTHOS_TYPES), /^\/\* eslint-disable \*\/\nimport type \{ Prisma, User \}/u, JSON.stringify(there))
+  }
+  // A file of the repository's own: kept, said, and the types not written.
+  const said = warningsSince(t)
+  const mine = 'export const allowed = () => false\n'
+  const OVER = `its output /${POTHOS_TYPES} holds a file that isn't Pothos's types, which stasis doesn't write over`
+  for (const generate of [undefined, ['prisma']]) {
+    const { bundle } = await build(project(withPothos({ index: LOAD_POTHOS, files: { [POTHOS_TYPES]: mine } })), { generate })
+    t.assert.equal(text(bundle, POTHOS_TYPES), mine)
+    t.assert.deepStrictEqual(said(), generate === undefined ? [] : [notPothos(OVER, `/${POTHOS_TYPES}`)])
+  }
+  // Pothos's interface in a file of the repository's that isn't headed as Pothos heads its types: its own.
+  await build(project(withPothos({ index: LOAD_POTHOS, files: { [POTHOS_TYPES]: `${mine}export default interface PrismaTypes {}\n` } })), { generate: ['prisma'] })
+  t.assert.deepStrictEqual(said(), [notPothos(OVER, `/${POTHOS_TYPES}`)])
+  // A link on the way, which `prisma generate` writes through and a copy of the tree would hold Pothos's types in place
+  // of: neither the output itself, nor a directory above it, is written over.
+  const LINKED = (at) => `its output /${POTHOS_TYPES} runs through the link ${at}, which stasis doesn't write through`
+  const linked = project(withPothos({ index: LOAD_POTHOS, files: { 'packages/b/lib/pothos-types.ts': mine } }))
+  linked.mkdir('/packages/b/src/generated', { recursive: true })
+  linked.symlink('../../lib/pothos-types.ts', `/${POTHOS_TYPES}`)
+  const { bundle } = await build(linked, { generate: ['prisma'] })
+  t.assert.equal(text(bundle, 'packages/b/lib/pothos-types.ts'), mine)
+  t.assert.deepStrictEqual(said(), [notPothos(LINKED(`/${POTHOS_TYPES}`), `/${POTHOS_TYPES}`)])
+  const dir = withPothos({ index: LOAD_POTHOS, output: '../src/types/pothos-types.ts', files: { 'packages/b/lib/pothos-types.ts': mine } })
+  const into = project({ ...dir, 'packages/b/src/index.ts': `${CLIENT_EXPORT}export const load = () => import('./types/pothos-types.ts')\n` })
+  into.symlink('../lib', '/packages/b/src/types')
+  const { bundle: through } = await build(into, { generate: ['prisma'] })
+  t.assert.equal(text(through, 'packages/b/lib/pothos-types.ts'), mine)
+  t.assert.deepStrictEqual(said(), [notPothos(LINKED('/packages/b/src/types').replace(POTHOS_TYPES, 'packages/b/src/types/pothos-types.ts'), '/packages/b/src/types/pothos-types.ts')])
+  // A directory there: `prisma generate` fails, and so does the build.
   await t.assert.rejects(build(project(withPothos({ index: LOAD_POTHOS, files: { [`${POTHOS_TYPES}/index.ts`]: 'export {}\n' } }))), /^Error: prisma: \/packages\/b\/src\/generated\/pothos-types\.ts is a directory, where Pothos's generator writes a file$/u)
   // Nor may it write into the client's.
   await t.assert.rejects(build(project(withPothos({ output: '../src/generated/prisma' }))), /^Error: prisma: \/packages\/b\/src\/generated\/prisma is the output of more than one generator$/u)
