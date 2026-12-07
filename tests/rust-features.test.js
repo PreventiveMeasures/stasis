@@ -2136,3 +2136,17 @@ test('workspace resolves the features of every member, as `cargo build --workspa
     }
   })
 })
+
+test("members deptree refuses are replayed past, and refused where every member is a root", (t) => {
+  withProject({
+    'Cargo.toml': '[workspace]\nmembers = ["crates/**"]\nresolver = "2"\n',
+    'Cargo.lock': 'version = 4\n\n[[package]]\nname = "a"\nversion = "0.1.0"\n',
+    'crates/a/Cargo.toml': '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2021"\n',
+    'crates/a/src/lib.rs': '',
+  }, (tmp) => {
+    const why = 'Cargo.toml: workspace.members[0]: "crates/**" has a `**` or a `[`, which is not supported'
+    const cargo = (workspace) => createCargoContext(tmp, { entries: ['crates/a/src/lib.rs'], target: LINUX, workspace })
+    t.assert.deepStrictEqual(cargo(false).resolution(), { mode: 'replay', why })
+    t.assert.throws(() => cargo(true).resolvedFeatures('target'), { message: why })
+  })
+})

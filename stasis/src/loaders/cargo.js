@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from 'node:path'
 
@@ -336,53 +337,14 @@ const canonicalUrl = (url) => url.trim().replace(/\/+$/u, '').replace(/\.git$/u,
 const cfgPredicate = (spec) => /^cfg\((.*)\)$/su.exec(spec)?.[1]
 const CRATES_IO_INDEXES = new Set(['https://github.com/rust-lang/crates.io-index', 'sparse+https://index.crates.io'].map(canonicalUrl))
 
-const globSegment = (seg) => new RegExp(`^${seg.replaceAll(/[.+^${}()|\\]/gu, '\\$&').replaceAll('[!', '[^').replaceAll('*', '[^/]*').replaceAll('?', '[^/]')}$`, 'u')
+const require = createRequire(import.meta.url)
 
-// A member pattern's `*`, `?` and `[...]` match within one directory name, and `**` any depth of them, as cargo's glob.
-function globDirs(rootDir, pattern, subdirs) {
-  let dirs = [rootDir]
-  for (const seg of pattern.split('/').filter((x) => x !== '' && x !== '.')) {
-    const next = []
-    for (const dir of dirs) {
-      if (seg === '**') {
-        const all = [dir]
-        for (let i = 0; i < all.length; i++) all.push(...subdirs(all[i]).filter((d) => !posix.basename(d).startsWith('.')))
-        next.push(...all)
-      } else if (/[*?[]/u.test(seg)) {
-        const re = globSegment(seg)
-        next.push(...subdirs(dir).filter((d) => re.test(posix.basename(d))))
-      } else {
-        const rel = normalizeRel(dir, seg)
-        if (rel === null) return null
-        next.push(rel)
-      }
-    }
-    dirs = next
-  }
-  return dirs
-}
-
-// The packages a workspace builds: those its members list, and the path dependencies they reach below its root. Null
-// where a members pattern leaves the bundle root.
-export function workspaceMembers(root, readManifest, subdirs) {
-  const ws = root.cargo.workspace
-  if (ws === undefined) return [root.dir]
-  const excluded = ws.exclude.map((e) => normalizeRel(root.dir, e)).filter((e) => e !== null)
-  const isExcluded = (dir) => excluded.some((e) => dir === e || dir.startsWith(`${e}/`))
-  const inRoot = (dir) => root.dir === '.' || dir === root.dir || dir.startsWith(`${root.dir}/`)
-  const out = new Set(root.package ? [root.dir] : [])
-  for (const pattern of ws.members) {
-    const dirs = globDirs(root.dir, pattern, subdirs)
-    if (dirs === null) return null
-    for (const dir of dirs) if (!isExcluded(dir) && readManifest(dir)?.package) out.add(dir)
-  }
-  // Set iteration is live: a path dependency added is walked in turn.
-  for (const dir of out) {
-    for (const { dir: sub } of readManifest(dir).deps.values().flatMap((d) => d.kinds.values())) {
-      if (sub !== null && inRoot(sub) && !isExcluded(sub) && readManifest(sub)?.package) out.add(sub)
-    }
-  }
-  return [...out]
+// The packages the workspace at `root` builds, `.` first, as deptree lays out its Cargo tree. Loaded by a build that
+// lists a workspace's members alone, not by every bundle.
+export function workspaceMembers(host, root, os) {
+  const { findCargoMembers } = require('@preventive/deptree/cargo.js')
+  const { projectView } = require('../project-view.js')
+  return findCargoMembers({ project: projectView(host, root), os: os ?? process.platform })
 }
 
 const MARK_TARGET = '__stasis_target'
@@ -404,7 +366,7 @@ const unitPlatform = (unit) => unit.slice(unit.indexOf('|') + 1)
 
 // `files` is what the project is read through; `host` the platform cfgs of the machine cargo builds on. `workspace`
 // resolves features for every member, as `cargo build --workspace` does, not only for the entries' packages.
-export function createCargoContext(baseDir, { entries = [], features = [], noDefaultFeatures = false, allFeatures = false, cargo = false, target = null, host = null, files = diskHost, env = process.env, fromLockfile = false, workspace = false } = {}) {
+export function createCargoContext(baseDir, { entries = [], features = [], noDefaultFeatures = false, allFeatures = false, cargo = false, target = null, host = null, files = diskHost, env = process.env, fromLockfile = false, workspace = false, os } = {}) {
   if ((fromLockfile || files !== diskHost) && (cargo || typeof target === 'string')) throw new Error(`createCargoContext: ${cargo ? 'cargo' : 'a target'} runs ${cargo ? 'cargo' : 'rustc'}, which a build from a lockfile, or of files read through another host than the disk, never runs`)
   const targetInfo = target === null ? null : (typeof target === 'string' ? rustcTargetCfgs(target, baseDir) : target)
   const hostInfo = target === 'host' ? targetInfo : host
@@ -566,10 +528,19 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     const pkg = entries.map(packageFor).find((m) => m && !isVendoredDir(m.dir))
     return pkg === undefined ? readManifest('.') : rootManifestOf(pkg)
   })
-  // Null where the workspace root is missing or lies above the bundle root, or a members pattern leaves it.
-  const buildMemberDirs = memoized(() => {
+  // None where the workspace root is missing or lies above the bundle root. Where deptree refuses them, cargo's resolver
+  // is replayed past, unless every member is to be a root.
+  const buildMembers = memoized(() => {
     const root = buildWorkspaceRoot()
-    return root === null || root.outside !== undefined ? null : workspaceMembers(root, readManifest, subdirs)
+    if (root === null || root.outside !== undefined) return { dirs: [] }
+    try {
+      return { dirs: workspaceMembers(files, join(baseDir, root.dir), os).map((dir) => posix.join(root.dir, dir)) }
+    } catch (cause) {
+      if (!(cause instanceof require('@preventive/deptree/cargo.js').DeptreeError)) throw cause
+      const why = root.dir === '.' ? cause.message : `${root.dir}: ${cause.message}`
+      if (workspace) throw new Error(why, { cause })
+      return { dirs: [], why }
+    }
   })
   // Null when the workspace root lies above the bundle root: its lockfile is cargo's, never read.
   const buildLockPath = () => {
@@ -774,7 +745,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   }
 
   const replay = () => {
-    const roots = [...new Set([...entries.map(packageFor), ...(workspace ? (buildMemberDirs() ?? []).map(readManifest) : [])].filter(Boolean))]
+    const roots = [...new Set([...entries.map(packageFor), ...(workspace ? buildMembers().dirs.map(readManifest) : [])].filter(Boolean))]
     if (roots.length === 0) return { resolved: { sure: new Map(), all: new Map() }, lacking: [] }
     const { graph, edges } = replayGraph(roots)
     const standIns = new Set(edges.filter((e) => e.standIn).map((e) => e.key))
@@ -798,8 +769,8 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     if (lk === null) return { why: `no ${lockPath}` }
     const root = buildWorkspaceRoot()
     if (root === null) return { why: 'no package owns the entries' }
-    const memberDirs = buildMemberDirs()
-    if (memberDirs === null) return { why: `a members pattern of ${root.file} leaves the bundle root` }
+    const { dirs: memberDirs, why } = buildMembers()
+    if (why !== undefined) return { why }
     const keyOf = new Map()
     const dirOf = new Map()
     const queue = [...memberDirs]

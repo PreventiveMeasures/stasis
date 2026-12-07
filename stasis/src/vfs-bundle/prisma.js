@@ -8,7 +8,8 @@ import { CODE_EXTENSIONS, hasNodeModulesSegment, isPathWithin, isPlainObject, me
 import { createVfs } from '@preventive/vfs'
 import { isDir, isFile, loadTsconfigCompilerOptions } from '../resolve-typescript.js'
 import { getParser, literalSpec, syntaxErrors } from '../scan.js'
-import { holding, nearest, projectView } from './tree.js'
+import { projectView } from '../project-view.js'
+import { holding, nearest } from './tree.js'
 
 // Runs nothing of the repo. GENERATOR builds 7.10.0's client in memory; an older version's is that rewritten (DOWN).
 

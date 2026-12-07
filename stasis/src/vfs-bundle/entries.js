@@ -99,7 +99,7 @@ function withoutVendor(host, real) {
 
 // Whether a required feature is surely off. Cargo resolves features for every member, whatever targets it then skips;
 // what can't be settled before layout counts as on: platform-only, `dep/feature`, and what a [patch] reaches.
-function featureOff(host, real, { cargoFeatures, cargoNoDefaultFeatures, cargoAllFeatures }) {
+function featureOff(host, real, { cargoFeatures, cargoNoDefaultFeatures, cargoAllFeatures, os }) {
   // Another source directory would be read unhidden; the build refuses it too.
   checkVendorDir(real, '.', host)
   const { warn } = console
@@ -109,7 +109,7 @@ function featureOff(host, real, { cargoFeatures, cargoNoDefaultFeatures, cargoAl
     const cargo = createCargoContext(real, {
       // The root's package, where cargo runs: its configs and workspace are the build's.
       entries: ['Cargo.toml'], workspace: true,
-      features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, files: withoutVendor(host, real),
+      features: cargoFeatures, noDefaultFeatures: cargoNoDefaultFeatures, allFeatures: cargoAllFeatures, files: withoutVendor(host, real), os,
     })
     const reached = cargo.patchReach()
     const maybeOn = new Map([...cargo.featureResolution('target')].filter(([at]) => !reached.has(at)).map(([at, { on, maybe }]) => [at, new Set([...on, ...maybe])]))
