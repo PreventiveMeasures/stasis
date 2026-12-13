@@ -468,7 +468,8 @@ const listed = (items, line = (s) => s) => {
 }
 
 // `carried`: whether the bundle carries a file, the scan's own by default. `allowed`: whether stasis.config.json's
-// allowMissingImports takes a specifier's miss, said nothing of, whatever else would fail it.
+// allowMissingImports matches a specifier, whose miss then neither fails nor warns. Not one --typescript resolves: no file
+// is missing there, and github-bundle builds with --typescript on its failure.
 function reportScanIssues(scanner, leftOut, { baseDir, generated, allowed, label = '', root, carried = (url) => scanner.files.has(url) }) {
   const where = label ? ` (${label})` : ''
   const show = (url) => displayPath(url, baseDir)
@@ -477,7 +478,7 @@ function reportScanIssues(scanner, leftOut, { baseDir, generated, allowed, label
   const tolerated = []
   let typescript = false
   for (const u of scanner.unresolved) {
-    if (allowed?.(u.spec)) continue
+    if (u.typescriptURL === undefined && allowed?.(u.spec)) continue
     const why = generated?.(u)
     if (why === undefined && !(STATIC_KINDS.has(u.kind) && staticReachable.has(u.parentURL))) tolerated.push(u)
     else {

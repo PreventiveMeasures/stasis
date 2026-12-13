@@ -156,3 +156,33 @@ test('buildGitHubBundle (stasis github-bundle) fails no build on a miss the repo
   const { bundle } = await build({ entries: { 'src/index.js': { allowMissingImports: ['cloudflare:workers', '**/generated/**'] } } }, { entries: undefined })
   t.assert.deepStrictEqual([...bundle.sources.keys()], ['src/index.js'])
 })
+
+// An extensionless import below an entry that imports `./a/c.ts`, which the entries don't tell: Node's resolution misses
+// it, tsc's takes src/a/generated/b.ts.
+test('a miss that resolves under --typescript is none allowMissingImports allows: github-bundle builds with it then', async (t) => {
+  const files = {
+    'package.json': json({ name: 'p', version: '1.0.0', type: 'module' }),
+    'pnpm-lock.yaml': lockfile('.'),
+    'src/index.ts': "import { c } from './a/c.ts'\nexport const v: number = c\n",
+    'src/a/c.ts': "import { b } from './generated/b'\nexport const c: number = b\n",
+    'src/a/generated/b.ts': 'export const b: number = 1\n',
+    'stasis.config.json': json({ allowMissingImports: ['**/generated/**'] }),
+  }
+  const { bundle } = await buildGitHubBundle({ github: 'ExodusOSS/example', sha: 'a'.repeat(40), packageManager: 'pnpm', client: fakeClient(files), entries: ['src/index.ts'] })
+  t.assert.deepStrictEqual([...bundle.sources.keys()], ['src/index.ts', 'src/a/c.ts', 'src/a/generated/b.ts'])
+})
+
+test('bundleCommand fails a miss allowMissingImports matches that resolves under --typescript, saying so', withTmp(async (t, tmp) => {
+  writeTree(tmp, {
+    'package.json': { name: 'app', version: '1.0.0', type: 'module' },
+    'index.ts': "import { c } from './a/c.ts'\nexport const v: number = c\n",
+    'a/c.ts': "import { b } from './generated/b'\nexport const c: number = b\n",
+    'a/generated/b.ts': 'export const b: number = 1\n',
+    'stasis.config.json': { allowMissingImports: ['**/generated/**'] },
+  })
+  await t.assert.rejects(bundleCommand({ cwd: tmp, entries: ['index.ts'] }), {
+    message: 'JS bundle would be broken at load time:\n  unresolved import ./generated/b from a/c.ts (MODULE_NOT_FOUND; resolves to a/generated/b.ts under --typescript)',
+  })
+  await bundleCommand({ cwd: tmp, entries: ['index.ts'], typescript: true })
+  t.assert.deepStrictEqual(sourcesOf(tmp), ['a/c.ts', 'a/generated/b.ts', 'index.ts'])
+}))

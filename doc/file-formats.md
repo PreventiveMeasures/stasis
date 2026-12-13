@@ -327,7 +327,11 @@ statically that isn't installed, a module its runtime provides
 A miss one matches fails no build, even a static `import` the entries load
 eagerly, or an import of a file a [generator](github-bundle.md#prisma) would
 write, and is warned of nowhere. The bundle carries nothing for it, so it falls
-through at load time. An import that resolves is carried as usual.
+through at load time. An import that resolves is carried as usual. A miss
+that would resolve under [`--typescript`](bundle.md#typescript---typescript)
+is not allowed: it is reported as without `allowMissingImports`, naming the
+file it resolves to, and `stasis github-bundle` builds with `--typescript`
+where it fails the build.
 
 - A pattern matches the specifier as the source spells it, query included
   (`./icon.svg?react`), never the path it would resolve to: `./generated/a.js`
