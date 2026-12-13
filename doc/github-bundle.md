@@ -371,7 +371,9 @@ config:
   `disallowedModules` (see
   [Allowed and disallowed paths and modules](file-formats.md#allowed-and-disallowed-paths-and-modules))
   also apply to a bundle of entries it doesn't name, and its
-  [`excludeModules`](file-formats.md#excluded-modules) to every build.
+  [`excludeModules`](file-formats.md#excluded-modules) and
+  [`allowMissingImports`](file-formats.md#allowed-missing-imports) to every
+  build.
 
 ### A file's project
 
@@ -589,8 +591,10 @@ Which projects, and what is reported:
 
 In every case, two generators writing one output are refused, and an import of
 a missing file a generator would write fails the bundle, even by `import()` or
-`require()` (which otherwise only warn), saying why the file is missing (with
-generation off, `generation is off:` and what turned it off):
+`require()` (which otherwise only warn), unless
+[`allowMissingImports`](file-formats.md#allowed-missing-imports) matches it,
+saying why the file is missing (with generation off, `generation is off:` and
+what turned it off):
 
 ```
 JS bundle would be broken at load time:
