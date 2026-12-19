@@ -1169,6 +1169,20 @@ test('stasis github-bundle refuses --lockfile for the Solidity bundle of a Solde
   t.assert.deepStrictEqual(await readdir(tmp), [], 'nothing is written')
 })
 
+test('buildGitHubBundle takes a file path holding what git allows, its directory still a repo directory', async (t) => {
+  // Regression: the whole path was held to a repo directory's characters, so owner/name/app/[id]/page.js, a Next.js
+  // dynamic route, was refused though the same file as an entry was built.
+  const files = { 'package.json': json({ name: 'p', version: '1.0.0' }), 'pnpm-lock.yaml': lockfile('.'), 'app/[id]/page.js': '', 'app/(group)/page.js': '' }
+  await Promise.all(['app/[id]/page.js', 'app/(group)/page.js'].map(async (path) => {
+    const { bundle } = await build({ client: fakeClient(files), path })
+    t.assert.deepStrictEqual([...bundle.sources.keys()], [path])
+    t.assert.deepStrictEqual({ ...bundle.repo }, { github: GITHUB, directory: '', commit: SHA })
+  }))
+  // The directory it is bundled from becomes the bundle's repo.directory, so it is held to one.
+  const nested = { 'app/[id]/package.json': json({ name: 'p', version: '1.0.0' }), 'app/[id]/pnpm-lock.yaml': lockfile('.'), 'app/[id]/page.js': '' }
+  await t.assert.rejects(build({ client: fakeClient(nested), path: 'app/[id]/page.js' }), /invalid path: "app\/\[id\]\/page\.js": its directory "app\/\[id\]" is no repo directory/u)
+})
+
 test('buildGitHubBundle checks its arguments before anything is fetched', async (t) => {
   const client = fakeClient({})
   await t.assert.rejects(build({ client, sha: 'abc123', entries: ['a.js'] }), /invalid commit: "abc123"/u)
@@ -1176,6 +1190,7 @@ test('buildGitHubBundle checks its arguments before anything is fetched', async 
   await t.assert.rejects(build({ client, directory: 'a b', entries: ['a.js'] }), /invalid directory: "a b"/u)
   await t.assert.rejects(build({ client, directory: '../up', entries: ['a.js'] }), /invalid directory: "\.\.\/up"/u)
   await t.assert.rejects(build({ client, path: '../up/a.js' }), /invalid path: "\.\.\/up\/a\.js"/u)
+  await t.assert.rejects(build({ client, path: 'a//b.js' }), /invalid path: "a\/\/b\.js"/u)
   await t.assert.rejects(build({ client, directory: 'a', path: 'a/b.js' }), /^Error: buildGitHubBundle: directory and path both name the directory: give one$/u)
   await t.assert.rejects(build({ client, github: undefined, entries: ['a.js'] }), /github is required/u)
   await t.assert.rejects(build({ client, tag: 'v1.0.0', entries: ['a.js'] }), /^Error: buildGitHubBundle: sha and tag both name the commit: give one$/u)
@@ -1245,6 +1260,40 @@ test('buildGitHubBundle falls back to the whole repo when the subtree does not s
   const client = fakeClient(appWithLockfile({ 'apps/p/tsconfig.json': json({ extends: './tsconfig.base.json', include: ['./src'] }) }))
   await build({ client, directory: 'apps/p', entries: ['src/a.js'] })
   t.assert.deepStrictEqual(methods(client), ['getRepoHead', 'compareCommits', 'listRepoDir', 'listRepoDir', 'listRepoDir', 'getRepoTreeTarball'])
+})
+
+test('buildGitHubBundle builds a subtree as the whole repo: the stasis files above it, and paths and entries out of it', async (t) => {
+  // Regression: the subtree was the filesystem's root and nothing above it was looked at. A committed stasis.lock.json
+  // above went unchecked, a stasis.config.json above unread, an entry out of it unfound, and a `../` out of it was
+  // clamped into it: the directory's own shared/x.js bundled in place of the repo's.
+  const root = { 'package.json': json({ name: 'root', version: '1.0.0', private: true }) }
+  const whole = ['getRepoHead', 'compareCommits', 'listRepoDir', 'listRepoDir', 'listRepoDir', 'getRepoTarball']
+  const sourcesOf = (bundle) => Object.fromEntries([...bundle.sources].map(([file, source]) => [file, String(source)]))
+
+  const original = { ...root, 'stasis.config.json': json({}), ...appWithLockfile() }
+  const locked = await buildVfsBundle({ vfs: vfsOf(original), cwd: '/apps/p', entries: ['src/a.js'], packageManager: 'pnpm', innermostRoot: true })
+  const tampered = { ...original, 'stasis.lock.json': locked.lockfile.serialize(), 'apps/p/src/b.js': 'module.exports = 2\n' }
+  const frozen = fakeClient(tampered)
+  await t.assert.rejects(build({ client: frozen, directory: 'apps/p', entries: ['src/a.js'] }), /stasis\.lock\.json: content mismatch for 'apps\/p\/src\/b\.js'/u)
+  t.assert.deepStrictEqual(methods(frozen), whole.slice(0, -1).concat('getRepoTarball'))
+
+  const configured = fakeClient({ ...root, 'stasis.config.json': json({ resources: ['txt'] }), ...appWithLockfile({ 'apps/p/src/b.js': "require('fs').readFileSync(require.resolve('./data.txt'))\n", 'apps/p/src/data.txt': 'x\n' }) })
+  const fromRoot = await build({ client: configured, directory: 'apps/p', entries: ['src/a.js'] })
+  t.assert.ok(fromRoot.bundle.sources.has('apps/p/src/data.txt'), 'the root config carries the resource')
+
+  const climbing = fakeClient({
+    ...root,
+    'shared/x.js': "module.exports = 'the repo\\'s'\n",
+    ...appWithLockfile({ 'apps/p/src/b.js': "module.exports = require('../../../shared/x.js')\n", 'apps/p/shared/x.js': "module.exports = 'the directory\\'s'\n" }),
+  })
+  const climbed = await build({ client: climbing, directory: 'apps/p', entries: ['src/a.js'] })
+  t.assert.deepStrictEqual(sourcesOf(climbed.bundle)['shared/x.js'], "module.exports = 'the repo\\'s'\n")
+  t.assert.deepStrictEqual({ ...climbed.bundle.repo }, { github: GITHUB, directory: '', commit: SHA }, 'built from the root, which holds every file')
+
+  const outOf = fakeClient({ ...root, 'shared/x.js': '', ...appWithLockfile() })
+  const entered = await build({ client: outOf, directory: 'apps/p', entries: ['src/a.js', '../../shared/x.js'] })
+  t.assert.deepStrictEqual([...entered.bundle.sources.keys()].toSorted(), ['apps/p/src/a.js', 'apps/p/src/b.js', 'shared/x.js'])
+  t.assert.ok(!methods(outOf).includes('getRepoTreeTarball'), 'the subtree is not fetched for an entry out of it')
 })
 
 test('buildGitHubBundle resolves a directory that is a symlink in the repo through the whole repo', async (t) => {
