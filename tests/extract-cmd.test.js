@@ -639,6 +639,25 @@ test('extract --lock=frozen checks the whole lockfile, not just the bytes it wri
   assertRefused(t, tmp, locked, { ...locked, sources: { '.': { ...locked.sources['.'], version: '2.0.0' } } }, '["sources"]["."]["version"] differs')
 }))
 
+test("extract --lock=frozen takes a lockfile recording the build's repo, as github-bundle writes beside its bundle", withTmp((t, tmp) => {
+  const repo = { github: 'owner/name', directory: '', commit: 'a'.repeat(40) }
+  const json = { ...appBundle({ 'src/a.js': 'a\n' }), repo }
+  const lock = lockfileFromBundle(Bundle.parse(JSON.stringify(json)))
+  lock.repo = repo
+  const outDir = join(tmp, 'out')
+  mkdirSync(outDir)
+  writeFileSync(join(outDir, 'stasis.lock.json'), lock.serialize())
+  const bundlePath = join(tmp, 'app.code.br')
+  writeRawBundle(bundlePath, json)
+  t.assert.equal(extractCommand({ bundleFile: bundlePath, output: outDir }).lock, 'frozen')
+  t.assert.equal(readFileSync(join(outDir, 'src', 'a.js'), 'utf8'), 'a\n')
+  // Nothing attested is waived beside it.
+  rmSync(join(outDir, 'src'), { recursive: true })
+  writeRawBundle(bundlePath, { ...appBundle({ 'src/a.js': 'tampered\n' }), repo })
+  t.assert.throws(() => extractCommand({ bundleFile: bundlePath, output: outDir }), /: \["sources"\]\["\."\]\["files"\]\["src\/a\.js"\] differs$/u)
+  t.assert.ok(!existsSync(join(outDir, 'src')))
+}))
+
 test('extract --lock=replace replaces the lockfile already in the output dir, which --lock=none refuses', withTmp((t, tmp) => {
   const outDir = join(tmp, 'out')
   const old = appBundle({ 'src/a.js': 'old\n' })

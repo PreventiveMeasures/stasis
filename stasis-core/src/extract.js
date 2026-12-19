@@ -32,6 +32,12 @@ function firstDifference(bundle, lock, path = '') {
   return null
 }
 
+// Less `repo`, where a build was made: github-bundle's lockfile records one, which no lockfile of a bundle carries.
+function attestedFields(lockfile) {
+  const { repo: _repo, ...fields } = JSON.parse(lockfile.serialize())
+  return fields
+}
+
 function parsedFile(what, path, parse) {
   try {
     return parse()
@@ -153,7 +159,7 @@ export function extractCommand({ cwd = process.cwd(), bundleFile, output, lock: 
   const writesLock = lock === 'add' || lock === 'replace'
   const derived = withLockfile && (frozen || writesLock) ? lockfileFromBundle(bundle) : null
   const onDisk = frozen || merging ? parsedFile('lockfile', lockAbs, () => Lockfile.parse(readFileSync(lockAbs, 'utf-8'))) : null
-  const diff = frozen ? firstDifference(JSON.parse(derived.serialize()), JSON.parse(onDisk.serialize())) : null
+  const diff = frozen ? firstDifference(attestedFields(derived), attestedFields(onDisk)) : null
   if (diff !== null) throw new Error(`extract: --lock=frozen: the bundle does not match ${lockAbs}: ${diff}`)
   const lockText = derived === null || frozen ? null : (merging ? addToLockfile(onDisk, derived, lockAbs) : derived).serialize()
 
