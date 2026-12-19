@@ -1,5 +1,5 @@
-import { test } from 'node:test'
-import { spawn, spawnSync } from 'node:child_process'
+import { describe, test } from 'node:test'
+import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -36,15 +36,24 @@ const project = (dir, entries) => writeTree(dir, {
 
 const readBundle = (path) => Bundle.parse(brotliDecompressSync(readFileSync(path)).toString('utf8'))
 
-const runCli = async (args, cwd) => {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('EXODUS_STASIS_')))
+// -> the CLI's exit status, stdout and stderr, given `args` in `cwd` under `env`.
+const spawnCli = async (args, cwd, env) => {
   const child = spawn(process.execPath, [cli, ...args], { cwd, env })
   child.stdin.end()
+  let stdout = ''
   let stderr = ''
-  child.stderr.on('data', (d) => (stderr += d))
+  child.stdout.setEncoding('utf8').on('data', (d) => (stdout += d))
+  child.stderr.setEncoding('utf8').on('data', (d) => (stderr += d))
   const [status] = await once(child, 'close')
-  return { status, stderr }
+  return { status, stdout, stderr }
 }
+const runCli = (args, cwd) => spawnCli(args, cwd, Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('EXODUS_STASIS_'))))
+
+// Tests that spawn the CLI register through cliTest and run after all the others, CONCURRENCY at a
+// time (the describe at the bottom of this file), each in its own tmp.
+const CONCURRENCY = 4 // matches CI runner cores, like the other spawning test files
+const cliTests = []
+const cliTest = (...args) => cliTests.push(args)
 
 test('readConfigEntries is null without a stasis.config.json or its entries', withTmp((t, tmp) => {
   t.assert.equal(readConfigEntries(tmp), null)
@@ -285,9 +294,9 @@ const vite = { conditions: ['browser', 'production'], mainFields: ['browser', 'm
 const viteKey = 'module, browser, production (mainFields: browser, module, jsnext:main, jsnext, main)'
 const nodeKeys = (target, extra = []) => ({ [['node', 'import', 'module-sync', 'node-addons', ...extra].join(', ')]: target, [['require', 'node', 'node-addons', ...extra, 'module-sync'].join(', ')]: target })
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('EXODUS_STASIS_') && key !== 'NODE_OPTIONS'))
-const runIn = (cwd, args, nodeOptions = '') => spawnSync(process.execPath, [cli, 'run', ...args], { cwd, env: { ...cleanEnv, NODE_OPTIONS: nodeOptions }, encoding: 'utf8' })
+const runIn = (cwd, args, nodeOptions = '') => spawnCli(['run', ...args], cwd, { ...cleanEnv, NODE_OPTIONS: nodeOptions })
 
-test('bundleCommand keeps an edge builds resolve apart: none under `*`, a bundler\'s under its conditions and mainFields, each Node build\'s under its own conditions', withTmp(async (t, tmp) => {
+cliTest('bundleCommand keeps an edge builds resolve apart: none under `*`, a bundler\'s under its conditions and mainFields, each Node build\'s under its own conditions', withTmp(async (t, tmp) => {
   const logs = "import { where } from './shared.js'\nconsole.log(where)\n"
   writeTree(tmp, {
     'package.json': { name: 'app', version: '1.0.0', type: 'module' },
@@ -309,10 +318,10 @@ test('bundleCommand keeps an edge builds resolve apart: none under `*`, a bundle
   }
   // Each takes its own: Node by its conditions, or others no key records, never the bundler's; stasis build as a bundler,
   // or as Node under --platform=node.
-  for (const options of ['', '--conditions=development', '--no-addons']) {
-    const run = runIn(tmp, ['--lock=ignore', '--bundle=load', 'api.js'], options)
+  await Promise.all(['', '--conditions=development', '--no-addons'].map(async (options) => {
+    const run = await runIn(tmp, ['--lock=ignore', '--bundle=load', 'api.js'], options)
     t.assert.equal(run.stdout, 'node\n', `${options}: ${run.stderr}`)
-  }
+  }))
   for (const [entry, platform, where] of [['app.js', 'browser', 'browser'], ['api.js', 'node', 'node']]) {
     // eslint-disable-next-line no-await-in-loop -- one esbuild at a time
     await buildCommand({ cwd: tmp, artifact: 'stasis.code.br', entry, platform, output: join(tmp, 'out', entry) })
@@ -320,7 +329,7 @@ test('bundleCommand keeps an edge builds resolve apart: none under `*`, a bundle
   }
   // The lockfile alone holds a Node run to Node's resolutions, not the bundler's.
   rmSync(join(tmp, 'stasis.code.br'))
-  const frozen = runIn(tmp, ['--lock=frozen', 'api.js'], '--conditions=development')
+  const frozen = await runIn(tmp, ['--lock=frozen', 'api.js'], '--conditions=development')
   t.assert.equal(frozen.stdout, 'node\n', frozen.stderr)
   // Node builds whose conditions differ, each under its own.
   rmSync(join(tmp, 'stasis.lock.json'))
@@ -365,7 +374,7 @@ test('bundleCommand keeps an edge builds resolve apart: none under `*`, a bundle
   })
 }))
 
-test('a frozen lockfile holds a Node run under conditions no key records to the import and the require() its edges resolve apart', withTmp(async (t, tmp) => {
+cliTest('a frozen lockfile holds a Node run under conditions no key records to the import and the require() its edges resolve apart', withTmp(async (t, tmp) => {
   writeTree(tmp, {
     'package.json': { name: 'app', version: '1.0.0', type: 'module' },
     'node_modules/dual/package.json': { name: 'dual', version: '1.0.0', exports: { require: './c.cjs', import: './m.js' } },
@@ -381,13 +390,13 @@ test('a frozen lockfile holds a Node run under conditions no key records to the 
     'require, node, node-addons, module-sync': 'node_modules/dual/c.cjs',
   })
   rmSync(join(tmp, 'stasis.code.br'))
-  for (const options of ['', '--conditions=development']) {
-    const run = runIn(tmp, ['--lock=frozen', 'api.js'], options)
+  await Promise.all(['', '--conditions=development'].map(async (options) => {
+    const run = await runIn(tmp, ['--lock=frozen', 'api.js'], options)
     t.assert.equal(run.stdout, 'esm cjs\n', `${options}: ${run.stderr}`)
-  }
+  }))
 }))
 
-test('a config\'s bundler entries under different conditions share a bundle, and stasis build takes each\'s own', withTmp(async (t, tmp) => {
+cliTest('a config\'s bundler entries under different conditions share a bundle, and stasis build takes each\'s own', withTmp(async (t, tmp) => {
   const logs = "import { where } from './shared.js'\nconsole.log(where)\n"
   writeTree(tmp, {
     'package.json': { name: 'app', version: '1.0.0', type: 'module' },
@@ -402,7 +411,7 @@ test('a config\'s bundler entries under different conditions share a bundle, and
     // Carried (`extra`), so stasis build reads each entry's options.
     'stasis.config.json': { extra: [], entries: { 'app.js': vite, 'worker.js': { conditions: 'worker', mainFields: 'browser,module,main' }, 'api.js': {} } },
   })
-  const bundled = spawnSync(process.execPath, [cli, 'bundle', '--lockfile=stasis.lock.json', 'app.js', 'worker.js', 'api.js'], { cwd: tmp, env: cleanEnv, encoding: 'utf8' })
+  const bundled = await spawnCli(['bundle', '--lockfile=stasis.lock.json', 'app.js', 'worker.js', 'api.js'], tmp, cleanEnv)
   t.assert.equal(bundled.status, 0, bundled.stderr)
   const edge = (imports) => Object.fromEntries([...imports].map(([key, byParent]) => [key, byParent.get('shared.js')?.get('pkg')]).filter(([, to]) => to))
   const each = {
@@ -418,13 +427,13 @@ test('a config\'s bundler entries under different conditions share a bundle, and
     t.assert.match(readFileSync(join(tmp, 'out', entry), 'utf8'), new RegExp(`where = "${where}"`, 'u'), entry)
   }
   // Never a bundler's, its condition named or not.
-  for (const options of ['', '--conditions=worker']) {
-    const run = runIn(tmp, ['--lock=frozen', '--bundle=load', 'api.js'], options)
+  await Promise.all(['', '--conditions=worker'].map(async (options) => {
+    const run = await runIn(tmp, ['--lock=frozen', '--bundle=load', 'api.js'], options)
     t.assert.equal(run.stdout, 'node\n', `${options}: ${run.stderr}`)
-  }
+  }))
 }))
 
-test('stasis build of an entry looks its imports up as the bundle or lockfile records its build, the config not carried, unless flags name another', withTmp(async (t, tmp) => {
+cliTest('stasis build of an entry looks its imports up as the bundle or lockfile records its build, the config not carried, unless flags name another', withTmp(async (t, tmp) => {
   const logs = "import { where } from './shared.js'\nconsole.log(where)\n"
   const worker = { conditions: ['worker'], mainFields: ['browser', 'module', 'main'] }
   writeTree(tmp, {
@@ -439,7 +448,7 @@ test('stasis build of an entry looks its imports up as the bundle or lockfile re
     'api.js': logs,
     'stasis.config.json': { entries: { 'app.js': vite, 'worker.js': { conditions: 'worker', mainFields: 'browser,module,main' }, 'api.js': {} } },
   })
-  const bundled = spawnSync(process.execPath, [cli, 'bundle', '--lockfile=stasis.lock.json', 'app.js', 'worker.js', 'api.js'], { cwd: tmp, env: cleanEnv, encoding: 'utf8' })
+  const bundled = await spawnCli(['bundle', '--lockfile=stasis.lock.json', 'app.js', 'worker.js', 'api.js'], tmp, cleanEnv)
   t.assert.equal(bundled.status, 0, bundled.stderr)
   // A plain Node build's entry records none.
   const recorded = { 'app.js': vite, 'worker.js': worker }
@@ -447,25 +456,24 @@ test('stasis build of an entry looks its imports up as the bundle or lockfile re
   t.assert.equal(bundle.sources.has('stasis.config.json'), false)
   t.assert.deepStrictEqual(Object.fromEntries(bundle.entryOptions), recorded)
   t.assert.deepStrictEqual(JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf8')).entryOptions, recorded)
-  const build = (artifact, entry, platform, ...flags) => spawnSync(process.execPath, [cli, 'build', `--output=out/${artifact}/${entry}`, `--platform=${platform}`, ...flags, artifact, entry], { cwd: tmp, env: cleanEnv, encoding: 'utf8' })
-  for (const artifact of ['stasis.code.br', 'stasis.lock.json']) {
-    for (const [entry, platform, where, shown] of [
-      ['app.js', 'browser', 'browser', '--conditions=browser,production --mainFields=browser,module,jsnext:main,jsnext,main'],
-      ['worker.js', 'browser', 'worker', '--conditions=worker --mainFields=browser,module,main'],
-      ['api.js', 'node', 'node'],
-    ]) {
-      const built = build(artifact, entry, platform)
-      t.assert.equal(built.status, 0, built.stderr)
-      t.assert.match(readFileSync(join(tmp, 'out', artifact, entry), 'utf8'), new RegExp(`where = "${where}"`, 'u'), `${artifact} ${entry}`)
-      t.assert.equal(built.stderr.includes(`[stasis] ${entry}: ${shown}, as ${artifact} records its build`), shown !== undefined, built.stderr)
-    }
-  }
+  const build = (artifact, entry, platform, ...flags) => spawnCli(['build', `--output=out/${artifact}/${entry}`, `--platform=${platform}`, ...flags, artifact, entry], tmp, cleanEnv)
+  // Each into its own output.
+  await Promise.all(['stasis.code.br', 'stasis.lock.json'].flatMap((artifact) => [
+    ['app.js', 'browser', 'browser', '--conditions=browser,production --mainFields=browser,module,jsnext:main,jsnext,main'],
+    ['worker.js', 'browser', 'worker', '--conditions=worker --mainFields=browser,module,main'],
+    ['api.js', 'node', 'node'],
+  ].map(async ([entry, platform, where, shown]) => {
+    const built = await build(artifact, entry, platform)
+    t.assert.equal(built.status, 0, built.stderr)
+    t.assert.match(readFileSync(join(tmp, 'out', artifact, entry), 'utf8'), new RegExp(`where = "${where}"`, 'u'), `${artifact} ${entry}`)
+    t.assert.equal(built.stderr.includes(`[stasis] ${entry}: ${shown}, as ${artifact} records its build`), shown !== undefined, built.stderr)
+  })))
   // Flags name another build's.
-  const named = build('stasis.code.br', 'app.js', 'browser', '--conditions=worker', '--mainFields=browser,module,main')
+  const named = await build('stasis.code.br', 'app.js', 'browser', '--conditions=worker', '--mainFields=browser,module,main')
   t.assert.equal(named.status, 0, named.stderr)
   t.assert.match(readFileSync(join(tmp, 'out', 'stasis.code.br', 'app.js'), 'utf8'), /where = "worker"/u)
   // A run that rewrites the lockfile and bundle keeps what they record of the entries they still name.
-  const run = runIn(tmp, ['--lock=add', '--bundle=add', 'api.js'])
+  const run = await runIn(tmp, ['--lock=add', '--bundle=add', 'api.js'])
   t.assert.equal(run.status, 0, run.stderr)
   t.assert.deepStrictEqual(JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf8')).entryOptions, recorded)
   t.assert.deepStrictEqual(Object.fromEntries(readBundle(join(tmp, 'stasis.code.br')).entryOptions), recorded)
@@ -473,7 +481,7 @@ test('stasis build of an entry looks its imports up as the bundle or lockfile re
   rmSync(join(tmp, 'stasis.lock.json'))
   await bundleCommand({ cwd: tmp, builds: [{ entries: ['app.js'], ...vite }, { entries: ['app.js'], ...worker }, { entries: ['worker.js'], ...worker }] })
   t.assert.deepStrictEqual(Object.fromEntries(readBundle(join(tmp, 'stasis.code.br')).entryOptions), { 'worker.js': worker })
-  const unnamed = build('stasis.code.br', 'app.js', 'browser')
+  const unnamed = await build('stasis.code.br', 'app.js', 'browser')
   t.assert.notEqual(unnamed.status, 0)
   t.assert.match(unnamed.stderr, /name the entry's, as it was bundled, with --conditions=browser,production --mainFields=browser,module,jsnext:main,jsnext,main or --conditions=worker --mainFields=browser,module,main/u)
 }))
@@ -500,7 +508,7 @@ test('a bundle records no entry\'s conditions in node_modules scope, which names
   t.assert.deepStrictEqual(Object.fromEntries(readBundle(join(tmp, 'stasis.code.br')).entryOptions), { 'app.js': vite })
 }))
 
-test('an entry\'s vite resolves as `vite build`\'s client does, its dev server\'s where NODE_ENV is development, beside its conditions, and stasis build takes it', withTmp(async (t, tmp) => {
+cliTest('an entry\'s vite resolves as `vite build`\'s client does, its dev server\'s where NODE_ENV is development, beside its conditions, and stasis build takes it', withTmp(async (t, tmp) => {
   const logs = "import { where } from './shared.js'\nimport { field } from 'legacy'\nconsole.log(where, field)\n"
   writeTree(tmp, {
     'package.json': { name: 'app', version: '1.0.0', type: 'module' },
@@ -520,7 +528,7 @@ test('an entry\'s vite resolves as `vite build`\'s client does, its dev server\'
     // Carried (`extra`), so stasis build reads each entry's options.
     'stasis.config.json': { extra: [], entries: { 'app.js': { vite: true }, 'dev.js': { vite: true, define: 'process.env.NODE_ENV="development"' }, 'worker.js': { vite: true, conditions: 'worker' } } },
   })
-  const bundled = spawnSync(process.execPath, [cli, 'bundle', '--lockfile=stasis.lock.json'], { cwd: tmp, env: cleanEnv, encoding: 'utf8' })
+  const bundled = await spawnCli(['bundle', '--lockfile=stasis.lock.json'], tmp, cleanEnv)
   t.assert.equal(bundled.status, 0, bundled.stderr)
   const fields = 'mainFields: browser, module, jsnext:main, jsnext, main'
   const edge = (imports) => Object.fromEntries([...imports].map(([key, byParent]) => [key, byParent.get('shared.js')?.get('pkg')]).filter(([, to]) => to))
@@ -549,7 +557,7 @@ test('an entry\'s vite resolves as `vite build`\'s client does, its dev server\'
   }
   // The flag, for an entry the config doesn't name, which the lockfile there would hold to its entries.
   rmSync(join(tmp, 'stasis.lock.json'))
-  const flagged = spawnSync(process.execPath, [cli, 'bundle', '--vite', '--output=flagged.code.br', 'shared.js'], { cwd: tmp, env: cleanEnv, encoding: 'utf8' })
+  const flagged = await spawnCli(['bundle', '--vite', '--output=flagged.code.br', 'shared.js'], tmp, cleanEnv)
   t.assert.equal(flagged.status, 0, flagged.stderr)
   const alone = readBundle(join(tmp, 'flagged.code.br'))
   t.assert.equal(alone.imports.get('*').get('shared.js').get('pkg'), 'node_modules/pkg/index.browser.js')
@@ -575,7 +583,7 @@ test('vite refuses what names another resolution: --metro, --next, --mainFields,
   await t.assert.rejects(bundleCommand({ cwd: tmp, entries: ['app.js'], vite: true }), { message: 'bundleCommand: stasis.config.json sets scope "node_modules", which --vite doesn\'t support; pass --scope=full' })
 }))
 
-test('bundleCommand keeps a bundler\'s resolution apart where a Node build resolves an edge under require() and import() apart, or misses it', withTmp(async (t, tmp) => {
+cliTest('bundleCommand keeps a bundler\'s resolution apart where a Node build resolves an edge under require() and import() apart, or misses it', withTmp(async (t, tmp) => {
   const logs = "import both from './legacy.cjs'\nimport { web } from './probe.js'\nconsole.log(...await both, web)\n"
   writeTree(tmp, {
     'package.json': { name: 'app', version: '1.0.0', type: 'module' },
@@ -599,16 +607,16 @@ test('bundleCommand keeps a bundler\'s resolution apart where a Node build resol
   })
   t.assert.deepStrictEqual(edges('probe.js', 'web'), { [viteKey]: 'node_modules/web/web.js' })
   // Under conditions no key records, Node's resolution by its context, and its miss a miss.
-  for (const options of ['', '--conditions=development']) {
-    const run = runIn(tmp, ['--lock=ignore', '--bundle=load', 'api.js'], options)
+  await Promise.all(['', '--conditions=development'].map(async (options) => {
+    const run = await runIn(tmp, ['--lock=ignore', '--bundle=load', 'api.js'], options)
     t.assert.equal(run.stdout, 'esm cjs missed\n', `${options}: ${run.stderr}`)
-  }
+  }))
   // --add keeps an edge the bundle there keeps apart so, a Node build resolving it as the bundler does included.
   writeTree(tmp, { 'worker.js': logs })
   await bundleCommand({ cwd: tmp, add: true, entries: ['worker.js'], conditions: ['browser'] })
   const added = readBundle(join(tmp, 'stasis.code.br')).imports
   t.assert.equal(added.get('*').get('probe.js')?.has('web') ?? false, false)
-  t.assert.equal(runIn(tmp, ['--lock=ignore', '--bundle=load', 'worker.js'], '--conditions=browser').stdout, 'esm cjs served\n')
+  t.assert.equal((await runIn(tmp, ['--lock=ignore', '--bundle=load', 'worker.js'], '--conditions=browser')).stdout, 'esm cjs served\n')
   // So a later --add finds none of its own under `*`.
   await bundleCommand({ cwd: tmp, add: true, entries: ['api.js'] })
 }))
@@ -638,7 +646,7 @@ test('bundleCommand carries an entry\'s Metro, React Native and Babel configs wh
   t.assert.deepStrictEqual([...readBundle(join(tmp, 'c.br')).sources.keys()].toSorted(), ['b.js', 'cli.js'])
 }))
 
-test('an entry\'s reason suffixes its own consumer; what its build pulls in keeps its own', withTmp(async (t, tmp) => {
+cliTest('an entry\'s reason suffixes its own consumer; what its build pulls in keeps its own', withTmp(async (t, tmp) => {
   project(tmp)
   writeTree(tmp, { 'metro.config.js': 'module.exports = {}\n', 'react-native.config.js': 'module.exports = {}\n' })
   const bundled = async (output, entries) => {
@@ -672,17 +680,17 @@ test('an entry\'s reason suffixes its own consumer; what its build pulls in keep
   t.assert.match(refused.stderr, /--reason/u)
 }))
 
-test('stasis run names its own consumer by the entry reason of what it runs', withTmp((t, tmp) => {
+cliTest('stasis run names its own consumer by the entry reason of what it runs', withTmp(async (t, tmp) => {
   project(tmp, { 'cli.js': { reason: 'build' }, 'index.js': { metro: true, platforms: ['ios'] } })
-  const run = (entry) => {
-    const ran = runIn(tmp, ['--lock=add', '--bundle=add', entry])
+  const run = async (entry) => {
+    const ran = await runIn(tmp, ['--lock=add', '--bundle=add', entry])
     t.assert.equal(ran.status, 0, ran.stderr)
     return readBundle(join(tmp, 'stasis.code.br')).reason
   }
-  t.assert.deepStrictEqual(run('cli.js'), { 'run:build': ['b.js', 'cli.js'] })
+  t.assert.deepStrictEqual(await run('cli.js'), { 'run:build': ['b.js', 'cli.js'] })
   // Another run adding to the bundle keeps its own name, an entry setting no reason `run`.
   writeTree(tmp, { 'app.js': "require('./b')\n" })
-  t.assert.deepStrictEqual(run('app.js'), { 'run': ['app.js', 'b.js'], 'run:build': ['b.js', 'cli.js'] })
+  t.assert.deepStrictEqual(await run('app.js'), { 'run': ['app.js', 'b.js'], 'run:build': ['b.js', 'cli.js'] })
 }))
 
 test('bundleCommand adds the config\'s extra once, beside each build\'s own consumer', withTmp(async (t, tmp) => {
@@ -754,7 +762,7 @@ test('Config takes stasis bundle\'s entries and define, and nothing from them', 
   t.assert.throws(() => new Config({ env: {}, lock: 'add' }).loadConfig(JSON.stringify({ bundle: { 'index.js': {} } })), /bundle can not be set here/u)
 })
 
-test('CLI: stasis bundle alone bundles the entries stasis.config.json names, each with its options', withTmp(async (t, tmp) => {
+cliTest('CLI: stasis bundle alone bundles the entries stasis.config.json names, each with its options', withTmp(async (t, tmp) => {
   project(tmp, { 'index.js': { metro: true, platforms: ['ios', 'android'] }, 'cli.js': { metro: false } })
   const r = await runCli(['bundle'], tmp)
   t.assert.equal(r.status, 0, r.stderr)
@@ -767,7 +775,7 @@ test('CLI: stasis bundle alone bundles the entries stasis.config.json names, eac
   t.assert.equal(readBundle(join(tmp, 'named.br')).serialize(), bundle.serialize())
 }))
 
-test('CLI: stasis bundle alone bundles what a glob pattern in stasis.config.json\'s entries matches, as naming each would', withTmp(async (t, tmp) => {
+cliTest('CLI: stasis bundle alone bundles what a glob pattern in stasis.config.json\'s entries matches, as naming each would', withTmp(async (t, tmp) => {
   apps(tmp, { entries: { 'apps/*/src/index.js': { jsx: true } } })
   const r = await runCli(['bundle'], tmp)
   t.assert.equal(r.status, 0, r.stderr)
@@ -788,7 +796,7 @@ test('CLI: stasis bundle alone bundles what a glob pattern in stasis.config.json
   t.assert.match(none.stderr, /entry not found: .*nope\/\*\/index\.js/u)
 }))
 
-test('CLI: stasis bundle --lockfile-only writes the lockfile of the entries stasis.config.json names alone', withTmp(async (t, tmp) => {
+cliTest('CLI: stasis bundle --lockfile-only writes the lockfile of the entries stasis.config.json names alone', withTmp(async (t, tmp) => {
   project(tmp, { 'index.js': { metro: true, platforms: ['ios', 'android'] }, 'cli.js': { metro: false } })
   const r = await runCli(['bundle', '--lockfile=only.lock.json', '--lockfile-only'], tmp)
   t.assert.equal(r.status, 0, r.stderr)
@@ -800,7 +808,7 @@ test('CLI: stasis bundle --lockfile-only writes the lockfile of the entries stas
   t.assert.deepStrictEqual([...Lockfile.parse(readFileSync(join(tmp, 'only.lock.json'), 'utf8')).entries].toSorted(), ['cli.js', 'index.js'])
 }))
 
-test('CLI: stasis bundle refuses a flag for an entry stasis.config.json names', withTmp(async (t, tmp) => {
+cliTest('CLI: stasis bundle refuses a flag for an entry stasis.config.json names', withTmp(async (t, tmp) => {
   project(tmp, { 'index.js': { metro: true, platforms: 'ios' } })
   const r = await runCli(['bundle', '--jsx', 'index.js'], tmp)
   t.assert.equal(r.status, 1)
@@ -816,7 +824,7 @@ test('CLI: stasis bundle refuses a flag for an entry stasis.config.json names', 
   t.assert.deepStrictEqual(Object.keys(readBundle(join(tmp, 'plain.br')).reason), ['bundle'])
 }))
 
-test('CLI: stasis bundle strips an entry\'s Flow types with stasis\'s own flow-remove-types, no --flow given', withTmp(async (t, tmp) => {
+cliTest('CLI: stasis bundle strips an entry\'s Flow types with stasis\'s own flow-remove-types, no --flow given', withTmp(async (t, tmp) => {
   writeTree(tmp, {
     'package.json': { name: 'app', version: '1.0.0', type: 'module' },
     'index.js': 'import type { T } from "./types.js"\nimport { dep } from "./dep.js"\nexport const v: number = dep\n',
@@ -833,7 +841,7 @@ test('CLI: stasis bundle strips an entry\'s Flow types with stasis\'s own flow-r
   t.assert.throws(() => readFileSync(join(tmp, 'node_modules/flow-remove-types/loaded')), { code: 'ENOENT' })
 }))
 
-test('CLI: stasis bundle builds an entry stasis.config.json sets metro for, or --metro, with JSX, Flow and Metro\'s release defines', withTmp(async (t, tmp) => {
+cliTest('CLI: stasis bundle builds an entry stasis.config.json sets metro for, or --metro, with JSX, Flow and Metro\'s release defines', withTmp(async (t, tmp) => {
   writeTree(tmp, {
     'package.json': { name: 'app', version: '1.0.0' },
     'index.js': "// @flow\nconst f = (x: number): number => x\nif (__DEV__) require('./dev.js')\nif (process.env.NODE_ENV !== 'production') require('./notProd.js')\nrequire('./b.js')\nmodule.exports = <View>{f(1)}</View>\n",
@@ -888,7 +896,7 @@ test('bundlePlan builds JS and Solidity entries apart, a build of each language,
   t.assert.deepStrictEqual(bundlePlan({ cwd: tmp, entries: ['src/a.js', 'src/A.sol'], values: {}, config: readConfigEntries(tmp) }).builds.map((build) => build.entries), [['src/a.js'], ['src/A.sol']])
 }))
 
-test('CLI: stasis bundle bundles JS and Solidity entries together, each as its own bundle would, given or named in stasis.config.json', withTmp(async (t, tmp) => {
+cliTest('CLI: stasis bundle bundles JS and Solidity entries together, each as its own bundle would, given or named in stasis.config.json', withTmp(async (t, tmp) => {
   mixed(tmp)
   const r = await runCli(['bundle', '--output=both.br', 'src/a.js', 'src/A.sol'], tmp)
   t.assert.equal(r.status, 0, r.stderr)
@@ -953,7 +961,7 @@ test('bundlePlan parses --define, and builds entries whose defines differ apart'
     { message: 'stasis.config.json: entries "index.js": --define must give at least one KEY=VALUE' })
 }))
 
-test('CLI: stasis bundle --define leaves out the imports of the branches it keeps from running', withTmp(async (t, tmp) => {
+cliTest('CLI: stasis bundle --define leaves out the imports of the branches it keeps from running', withTmp(async (t, tmp) => {
   writeTree(tmp, {
     'package.json': { name: 'app', version: '1.0.0' },
     'index.js': "if (__DEV__) require('./dev.js')\nif (process.env.NODE_ENV !== 'production') require('./notProd.js')\nrequire('./b.js')\n",
@@ -1048,7 +1056,7 @@ test("bundlePlan defines __DEV__ as false and process.env.NODE_ENV as \"producti
   t.assert.throws(() => plan({ production: 'yes' }), (err) => err instanceof TypeError && err.message === 'stasis.config.json: production must be true or false, got "yes"')
 }))
 
-test("CLI: stasis bundle leaves out what __DEV__ and process.env.NODE_ENV !== 'production' import where stasis.config.json sets production", withTmp(async (t, tmp) => {
+cliTest("CLI: stasis bundle leaves out what __DEV__ and process.env.NODE_ENV !== 'production' import where stasis.config.json sets production", withTmp(async (t, tmp) => {
   writeTree(tmp, {
     'package.json': { name: 'app', version: '1.0.0' },
     'index.js': "if (__DEV__) require('./dev.js')\nif (process.env.NODE_ENV !== 'production') require('./notProd.js')\nrequire('./b.js')\n",
@@ -1070,7 +1078,7 @@ test("CLI: stasis bundle leaves out what __DEV__ and process.env.NODE_ENV !== 'p
   t.assert.deepStrictEqual(await bundled({}), ['b.js', 'dev.js', 'index.js', 'notProd.js'])
 }))
 
-test("CLI: stasis bundle builds every entry with stasis.config.json's own define, named in its entries or not", withTmp(async (t, tmp) => {
+cliTest("CLI: stasis bundle builds every entry with stasis.config.json's own define, named in its entries or not", withTmp(async (t, tmp) => {
   writeTree(tmp, {
     'package.json': { name: 'app', version: '1.0.0' },
     'index.js': "if (__DEV__) require('./dev.js')\nif (process.env.NODE_ENV !== 'production') require('./notProd.js')\nrequire('./b.js')\n",
@@ -1103,3 +1111,9 @@ test("CLI: stasis bundle builds every entry with stasis.config.json's own define
   await refused({ define }, ['--define=__DEV__=false', 'index.js'], /^Error: --define can't be given, as stasis\.config\.json's define gives every entry's: set it there$/mu)
   await refused({ define, entries: { 'index.js': {}, 'cli.js': { define: '__DEV__=true' } } }, ['index.js'], /^Error: stasis\.config\.json: define can't be combined with entries "cli\.js"'s define/mu)
 }))
+
+// Every cliTest above, after the in-process tests: each spawns its own CLI processes in its own tmp,
+// so CONCURRENCY of them overlap.
+describe('stasis CLI (spawned, concurrent)', { concurrency: CONCURRENCY }, () => {
+  for (const args of cliTests) test(...args)
+})

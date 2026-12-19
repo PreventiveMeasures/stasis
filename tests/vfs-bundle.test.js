@@ -142,6 +142,9 @@ const encode = (text) => brotliCompressSync(text, { params: { [constants.BROTLI_
 // Each fixture's oracle, from a hardlinked copy of its real install: the files it is built from,
 // and the bundle and lockfile plain `stasis bundle` writes there.
 const oracles = {}
+// Each fixture's plain scope=full build from its lockfile, which several tests check: built beside
+// its oracle, so the tests after find every tarball cached.
+const fullBuilds = {}
 
 const environment = Object.fromEntries(['HOME', 'npm_config_cache'].map((key) => [key, process.env[key]]))
 
@@ -162,9 +165,14 @@ before(async () => {
     }
     const installedCopy = await mkdtemp(join(tmpdir(), `stasis-vfs-bundle-${packageManager}-`))
     await hardlinkCopy(m.fixture, installedCopy)
-    const r = await run(['bundle', '--scope=full', `--output=${join(installedCopy, 'real.br')}`, `--lockfile=${join(installedCopy, 'real.lock.json')}`, 'src/entry.js'], { cwd: installedCopy })
+    const vfs = projectVfs(packageManager)
+    const [r, built] = await Promise.all([
+      run(['bundle', '--scope=full', `--output=${join(installedCopy, 'real.br')}`, `--lockfile=${join(installedCopy, 'real.lock.json')}`, 'src/entry.js'], { cwd: installedCopy }),
+      buildVfsBundle({ vfs, packageManager, entries: ['src/entry.js'], scope: 'full' }),
+    ])
     if (r.status !== 0) throw new Error(`Failed to build the ${packageManager} oracle bundle: ${r.stderr}`)
     oracles[packageManager] = { files: m.files, installedCopy, bundle: decode(await readFile(join(installedCopy, 'real.br'))), lockfile: await readFile(join(installedCopy, 'real.lock.json'), 'utf-8') }
+    fullBuilds[packageManager] = { vfs, built }
   }))
 })
 
@@ -180,7 +188,7 @@ after(async () => {
 // with `files` over them.
 const projectVfs = (packageManager, files = {}) => {
   const vfs = new Vfs()
-  for (const [path, text] of Object.entries({ ...oracles[packageManager].files, ...files })) {
+  for (const [path, text] of Object.entries({ ...MANAGERS[packageManager].files, ...files })) {
     vfs.mkdir(dirname(`/${path}`), { recursive: true })
     vfs.writeFile(`/${path}`, text)
   }
@@ -211,22 +219,37 @@ const debugMs = (bundle) => {
   return undefined
 }
 
-// The package managers side by side, each over its own installed copy, which its tests share and so
-// take one at a time; the tarball cache they share is written write-then-rename.
+// A module, for `node --input-type=module -e`, that runs `body` with `build(options)`: buildVfsBundle with
+// `packageManager` over the fixture's files in a Vfs, through this file's tarball cache. `prelude` runs
+// before stasis is loaded.
+const vfsScript = (packageManager, body, prelude = '') => {
+  const files = Object.fromEntries(Object.entries(oracles[packageManager].files).map(([f, text]) => [`/${f}`, text]))
+  return `
+  ${prelude}
+  const { Vfs, buildVfsBundle, setCacheDir } = await import(${JSON.stringify(pathToFileURL(join(here, '..', 'stasis', 'src', 'vfs-bundle.js')).href)})
+  setCacheDir(${JSON.stringify(join(cacheRoot, 'stasis'))})
+  const build = (options) => {
+    const vfs = new Vfs()
+    for (const [path, text] of Object.entries(${JSON.stringify(files)})) {
+      vfs.mkdir(path.slice(0, path.lastIndexOf('/')) || '/', { recursive: true })
+      vfs.writeFile(path, text)
+    }
+    return buildVfsBundle({ vfs, packageManager: ${JSON.stringify(packageManager)}, entries: ['src/entry.js'], ...options })
+  }
+  ${body}
+`
+}
+
+// The package managers side by side, and each one's tests side by side, over its own installed copy,
+// which they only read or write their own files in; the tarball cache they share is written
+// write-then-rename.
 describe('buildVfsBundle with each package manager', { concurrency: true }, () => {
   for (const [packageManager, m] of Object.entries(MANAGERS)) {
     const build = (vfs, options) => buildVfsBundle({ vfs, packageManager, entries: ['src/entry.js'], ...options })
-    // The plain scope=full build three tests check, built once by the first of them: every build here
-    // takes its turn on this file's one thread.
-    let full
-    const fullBuild = () => full ??= (async () => {
-      const vfs = projectVfs(packageManager)
-      return { vfs, built: await build(vfs, { scope: 'full' }) }
-    })()
 
-    describe(`buildVfsBundle with ${packageManager}`, { concurrency: 1 }, () => {
+    describe(`buildVfsBundle with ${packageManager}`, { concurrency: true }, () => {
       test('builds, from the lockfile alone, the byte-identical bundle + lockfile a real install yields', async (t) => {
-        const { vfs, built } = await fullBuild()
+        const { vfs, built } = fullBuilds[packageManager]
         t.assert.ok(built.bundle instanceof Bundle)
         t.assert.equal(unpinned(built.bundle.serialize()), oracles[packageManager].bundle)
         t.assert.ok(built.lockfile instanceof Lockfile)
@@ -303,7 +326,7 @@ describe('buildVfsBundle with each package manager', { concurrency: true }, () =
       }))
 
       test('records each dependency at the commit its version document names, in the repository its package.json does', async (t) => {
-        const { bundle } = (await fullBuild()).built
+        const { bundle } = fullBuilds[packageManager].built
         const { installed } = await loadNodeModules({ vfs: projectVfs(packageManager), packageManager })
         const named = new Map(installed.filter((pkg) => pkg.commit !== undefined).map((pkg) => [pkg.path, pkg.commit]))
         const pinned = [...bundle.modules].filter(([, { repo }]) => repo?.commit !== undefined)
@@ -313,7 +336,7 @@ describe('buildVfsBundle with each package manager', { concurrency: true }, () =
         }
       })
 
-      test('packageJSON, mainFields, vite, metro and node_modules scope match the real install too', async (t) => {
+      test('packageJSON, mainFields, vite, metro and node_modules scope match the real install too', withTmp(async (t, tmp) => {
         const { installedCopy } = oracles[packageManager]
         const variants = [
           [['--package-json', '--scope=full'], { packageJSON: true, scope: 'full' }],
@@ -322,39 +345,50 @@ describe('buildVfsBundle with each package manager', { concurrency: true }, () =
           [['--scope=node_modules'], { scope: 'node_modules' }],
           [['--metro', '--platforms=ios,android', '--package-json'], { metro: true, platforms: ['ios', 'android'], packageJSON: true }],
         ]
-        // The real builds run in child processes, so the ones from the lockfile run beside them.
-        const [reals, builts] = await Promise.all([
+        // Every build runs in a child process, the ones from the lockfile in one of their own: this file's
+        // thread is shared by every package manager's tests.
+        const out = join(tmp, 'builts.json')
+        const script = vfsScript(packageManager, `
+          const builts = await Promise.all(${JSON.stringify(variants.map(([, options]) => options))}.map(build))
+          const { writeFileSync } = await import('node:fs')
+          writeFileSync(${JSON.stringify(out)}, JSON.stringify(builts.map(({ bundle, lockfile }) => [bundle.serialize(), lockfile.serialize()])))
+        `)
+        const [reals, child] = await Promise.all([
           Promise.all(variants.map(async ([flags]) => {
             const name = flags.join('_').replaceAll(/[^\w]/gu, '_')
             const r = await run(['bundle', ...flags, `--output=${join(installedCopy, `${name}.br`)}`, `--lockfile=${join(installedCopy, `${name}.lock.json`)}`, 'src/entry.js'], { cwd: installedCopy })
             t.assert.equal(r.status, 0, `real ${flags}: ${r.stderr}`)
             return { bundle: decode(await readFile(join(installedCopy, `${name}.br`))), lockfile: await readFile(join(installedCopy, `${name}.lock.json`), 'utf-8') }
           })),
-          Promise.all(variants.map(([, options]) => build(projectVfs(packageManager), options))),
+          run(['--input-type=module', '-e', script], { cwd: tmp, node: true }),
         ])
+        t.assert.equal(child.status, 0, `stderr: ${child.stderr}`)
+        const builts = JSON.parse(await readFile(out, 'utf8'))
         for (const [i, [flags]] of variants.entries()) {
-          t.assert.equal(unpinned(builts[i].bundle.serialize()), reals[i].bundle, `bundle for ${flags.join(' ')}`)
-          t.assert.equal(builts[i].lockfile.serialize(), reals[i].lockfile, `lockfile for ${flags.join(' ')}`)
+          const [text, lockfile] = builts[i]
+          const bundle = Bundle.parse(text)
+          t.assert.equal(unpinned(text), reals[i].bundle, `bundle for ${flags.join(' ')}`)
+          t.assert.equal(lockfile, reals[i].lockfile, `lockfile for ${flags.join(' ')}`)
           // debug's own ms, which pnpm links beside where debug really lies, under .pnpm.
-          t.assert.ok(builts[i].bundle.sources.has(debugMs(builts[i].bundle)), `debug's ms for ${flags.join(' ')}`)
+          t.assert.ok(bundle.sources.has(debugMs(bundle)), `debug's ms for ${flags.join(' ')}`)
         }
-      })
+      }))
 
       test('the bundle loads (--bundle=load) and its lockfile verifies (--lock=frozen) against the real install', withTmp(async (t, tmp) => {
+        // The lockfile is verified in a copy of the install of its own, as it is written there.
         const { installedCopy } = oracles[packageManager]
-        const { bundle, lockfile } = (await fullBuild()).built
-        await writeFile(join(tmp, 'v.br'), encode(bundle.serialize()))
-        const load = await run(['run', '--lock=none', '--bundle=load', `--bundle-file=${join(tmp, 'v.br')}`, 'src/entry.js'], { cwd: installedCopy })
+        const locked = join(tmp, 'installed')
+        const { bundle, lockfile } = fullBuilds[packageManager].built
+        await hardlinkCopy(installedCopy, locked)
+        await Promise.all([writeFile(join(tmp, 'v.br'), encode(bundle.serialize())), writeFile(join(locked, 'stasis.lock.json'), lockfile.serialize())])
+        const [load, frozen] = await Promise.all([
+          run(['run', '--lock=none', '--bundle=load', `--bundle-file=${join(tmp, 'v.br')}`, 'src/entry.js'], { cwd: installedCopy }),
+          run(['run', '--lock=frozen', 'src/entry.js'], { cwd: locked }),
+        ])
         t.assert.equal(load.status, 0, `load stderr: ${load.stderr}`)
         t.assert.equal(load.stdout, expectedOutput)
-        await writeFile(join(installedCopy, 'stasis.lock.json'), lockfile.serialize())
-        try {
-          const frozen = await run(['run', '--lock=frozen', 'src/entry.js'], { cwd: installedCopy })
-          t.assert.equal(frozen.status, 0, `frozen stderr: ${frozen.stderr}`)
-          t.assert.equal(frozen.stdout, expectedOutput)
-        } finally {
-          await rm(join(installedCopy, 'stasis.lock.json'), { force: true })
-        }
+        t.assert.equal(frozen.status, 0, `frozen stderr: ${frozen.stderr}`)
+        t.assert.equal(frozen.stdout, expectedOutput)
       }))
 
       test('lazily, builds the same bundle + lockfile, unpacking the packages it reads alone', async (t) => {
@@ -363,7 +397,7 @@ describe('buildVfsBundle with each package manager', { concurrency: true }, () =
           await t.assert.rejects(lazily, /^Error: buildVfsBundle: lazy is taken with pnpm and npm alone/u)
           return
         }
-        const { built } = await fullBuild()
+        const { built } = fullBuilds[packageManager]
         const lazy = await lazily
         t.assert.equal(lazy.bundle.serialize(), built.bundle.serialize())
         t.assert.equal(lazy.lockfile.serialize(), built.lockfile.serialize())
@@ -388,8 +422,12 @@ describe('buildVfsBundle with each package manager', { concurrency: true }, () =
       test('over a project held in a Vfs, nothing is read from disk but the tarball cache', withTmp(async (t, tmp) => {
         // node:fs is wrapped before stasis is loaded, so every read through it is seen; a first build
         // loads every module the build does, so what the second reads is data.
-        const files = Object.fromEntries(Object.entries(oracles[packageManager].files).map(([f, text]) => [`/${f}`, text]))
-        const script = `
+        const script = vfsScript(packageManager, `
+          await build({ scope: 'full' })
+          read.clear()
+          const { bundle, lockfile } = await build({ scope: 'full' })
+          fs.writeFileSync(${JSON.stringify(join(tmp, 'out.json'))}, JSON.stringify({ bundle: bundle.serialize(), lockfile: lockfile.serialize(), read: [...read] }))
+        `, `
           import fs from 'node:fs'
           import { syncBuiltinESMExports } from 'node:module'
           const read = new Set()
@@ -403,21 +441,7 @@ describe('buildVfsBundle with each package manager', { concurrency: true }, () =
           for (const name of ['accessSync', 'existsSync', 'lstatSync', 'openSync', 'opendirSync', 'readFileSync', 'readdirSync', 'readlinkSync', 'realpathSync', 'statSync']) spy(fs, name)
           for (const name of ['access', 'lstat', 'open', 'opendir', 'readFile', 'readdir', 'readlink', 'realpath', 'stat']) spy(fs.promises, name)
           syncBuiltinESMExports()
-          const { Vfs, buildVfsBundle, setCacheDir } = await import(${JSON.stringify(pathToFileURL(join(here, '..', 'stasis', 'src', 'vfs-bundle.js')).href)})
-          setCacheDir(${JSON.stringify(join(cacheRoot, 'stasis'))})
-          const build = () => {
-            const vfs = new Vfs()
-            for (const [path, text] of Object.entries(${JSON.stringify(files)})) {
-              vfs.mkdir(path.slice(0, path.lastIndexOf('/')) || '/', { recursive: true })
-              vfs.writeFile(path, text)
-            }
-            return buildVfsBundle({ vfs, packageManager: ${JSON.stringify(packageManager)}, entries: ['src/entry.js'], scope: 'full' })
-          }
-          await build()
-          read.clear()
-          const { bundle, lockfile } = await build()
-          fs.writeFileSync(${JSON.stringify(join(tmp, 'out.json'))}, JSON.stringify({ bundle: bundle.serialize(), lockfile: lockfile.serialize(), read: [...read] }))
-        `
+        `)
         const r = await run(['--input-type=module', '-e', script], { cwd: tmp, node: true })
         t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
         const { bundle, lockfile, read } = JSON.parse(await readFile(join(tmp, 'out.json'), 'utf8'))
