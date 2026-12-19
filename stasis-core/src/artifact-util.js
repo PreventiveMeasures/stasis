@@ -353,14 +353,21 @@ export const assertScope = (scope, what) => assert(SCOPES.has(scope), `${what} s
 
 export const isNameOf = (base, file) => base === file || base.endsWith(`.${file}`)
 
-// In any case: a case-insensitive disk resolves `STASIS.LOCK.JSON` to it too.
-export const isLockfileName = (path) => isNameOf(path.slice(path.lastIndexOf('/') + 1).toLowerCase(), LOCK_FILE)
+// In any case: a case-insensitive disk resolves `STASIS.LOCK.JSON` to it too, and `ſtasis.lock.json` (`/iu` folds ſ to s,
+// K to k, as such a disk does; toLowerCase doesn't).
+const LOCKFILE_NAME = /(?:^|[/.])stasis\.lock\.json$/iu
+export const isLockfileName = (path) => LOCKFILE_NAME.test(path)
 
 // Once extracted these are the project's own, and run code or redirect installs and imports.
 const FORBIDDEN = /(?:^|\/)(?:\.git(?:\/|$)|(?:\.npm-extension\.[cm]?[jt]s|\.?pnpmfile\.[cm]?[jt]s|\.npmrc|\.yarnrc(?:\.yml)?|\.?bunfig\.toml|\.pnp\.(?:c?js|loader\.mjs|data\.json))$)/iu
 // The project's own may be carried; a dependency's would root a pnpm workspace, or be loaded as the project's env.
 const FORBIDDEN_IN_PACKAGE = /(?:^|\/)node_modules\/(?:[^/]*\/)*(?:pnpm-workspace\.yaml|\.env\.[^/]*|[^/]*\.env)$/iu
-export const isForbiddenFile = (path) => isLockfileName(path) || FORBIDDEN.test(path) || FORBIDDEN_IN_PACKAGE.test(path)
+// What HFS+ ignores in a name, so that `.g\u200cit` is its `.git` (git's is_hfs_dotgit drops the same).
+const HFS_IGNORED = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu
+export const isForbiddenFile = (raw) => {
+  const path = raw.replaceAll(HFS_IGNORED, '')
+  return isLockfileName(path) || FORBIDDEN.test(path) || FORBIDDEN_IN_PACKAGE.test(path)
+}
 
 export const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
@@ -708,10 +715,20 @@ export const mergeExecutableSets = (a, b, bModules, scope) =>
   (a.size === 0 ? new Set(b) : new Set(b).union(a.difference(moduleFileKeys(bModules, { scope }))))
 
 const NON_CANONICAL_SEGMENT = /(?:^|\/)\.{0,2}(?:\/|$)/u
+// As a .stasis.tgz's names: a lone surrogate lands on disk as U+FFFD (two keys, one file), and a control, separator or
+// bidi character rewrites the line a message prints it on.
+const UNSAFE_KEY = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u
+const PATH_MAX = 4096
+const NAME_MAX = 255
+const overBytes = (text, max) => text.length > max || (text.length * 3 > max && Buffer.byteLength(text) > max)
 
 // '.' is canonical only as the root listing (rel ''). Messages are built only on failure: this runs for every file.
 export function canonicalFileKey(dir, rel, what) {
   const key = moduleFileKey(dir, rel)
+  if (!key.isWellFormed() || UNSAFE_KEY.test(key)) assert(false, `${what}: file key ${JSON.stringify(key)} is not well-formed Unicode, or holds a control or formatting character`)
+  if (overBytes(key, PATH_MAX) || (key.length * 3 > NAME_MAX && key.split('/').some((segment) => overBytes(segment, NAME_MAX)))) {
+    assert(false, `${what}: file key ${JSON.stringify(key.slice(0, 200))} is longer than ${PATH_MAX} bytes, or has a segment longer than ${NAME_MAX}`)
+  }
   if ((key !== '.' || rel !== '') && NON_CANONICAL_SEGMENT.test(key)) assert(false, `${what}: non-canonical file key ${JSON.stringify(key)}`)
   if (key.includes('\\')) assert(false, `${what}: file key '${key}' holds a '\\', which no path may`)
   return key
