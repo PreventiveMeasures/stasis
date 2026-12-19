@@ -2,18 +2,27 @@
 
 import { applyToDir, collectFromDisk, isFileIn, utf8Of } from './paths.js'
 
+// Where a command starts: a line, a list (`;`, `&&`, `||`, `&`, `|`), a substitution, a subshell or brace group, a
+// `case` arm's `)`, and past the keywords that open a command there (`if x; then source ./y`, `while ...; do ./z.sh`).
+const COMMAND_START = String.raw`(?:^|\n|;|&&?|\|\|?|\x60|\$?\(|\)|\{\s)\s*(?:(?:then|do|else|elif|if|while|until|exec|time|!)\s+)*`
 // The capture excludes backtick, `(` and `)` so a ref in a command substitution doesn't swallow its closing delimiter.
-const SOURCE_RE = /(?:^|\n|;|&&|\|\||`|\$\()\s*(?:source|\.)\s+["']?([^\s"';&|#`()]+)["']?/gu
-const EXEC_RE = /(?:^|\n|;|&&|\|\||`|\$\()\s*(?:\/usr\/bin\/env\s+|\/bin\/|\/usr\/bin\/)?(?:ba)?sh\s+["']?([^\s"';&|#`()]+)["']?/gu
-const DIRECT_RE = /(?:^|\n|;|&&|\|\||`|\$\()\s*["']?(\.\.?\/[^\s"';&|#`()]+\.(?:sh|bash))["']?/gu
+const SOURCE_RE = new RegExp(`${COMMAND_START}(?:source|\\.)\\s+["']?([^\\s"';&|#\x60()]+)["']?`, 'gu')
+const EXEC_RE = new RegExp(`${COMMAND_START}(?:\\/usr\\/bin\\/env\\s+|\\/bin\\/|\\/usr\\/bin\\/)?(?:ba)?sh\\s+["']?([^\\s"';&|#\x60()]+)["']?`, 'gu')
+const DIRECT_RE = new RegExp(`${COMMAND_START}["']?(\\.\\.?\\/[^\\s"';&|#\x60()]+\\.(?:sh|bash))["']?`, 'gu')
 const COMMENT_RE = /^# Depends on: ([^ ]+\.(?:sh|bash))( |$)/gmu
-// Pins a dynamically sourced (`$VAR`) file; `source=/dev/null` is shellcheck's "don't follow".
+// Pins a dynamically sourced (`$VAR`) file; `source=/dev/null` is shellcheck's "don't follow". Its leading `SCRIPTDIR`
+// is the script's directory, as shellcheck reads it.
 const SHELLCHECK_SOURCE_RE = /#\s*shellcheck\s[^\n]*?\bsource=["']?([^\s"'#]+)["']?/gu
+const SCRIPTDIR_RE = /^SCRIPTDIR(?=\/)/u
+// So a comment's prose (`# (run ./setup.sh first)`) runs no script; the two comment forms above read them.
+const COMMENT_LINE_RE = /^[ \t]*#.*$/gmu
 
 export function extractBashCalls(content) {
   const calls = new Set()
-  for (const re of [SOURCE_RE, EXEC_RE, DIRECT_RE, COMMENT_RE, SHELLCHECK_SOURCE_RE]) {
-    for (const [, ref] of content.matchAll(re)) {
+  const code = content.replace(COMMENT_LINE_RE, '')
+  for (const [re, text] of [[SOURCE_RE, code], [EXEC_RE, code], [DIRECT_RE, code], [COMMENT_RE, content], [SHELLCHECK_SOURCE_RE, content]]) {
+    for (const [, match] of text.matchAll(re)) {
+      const ref = re === SHELLCHECK_SOURCE_RE ? match.replace(SCRIPTDIR_RE, '.') : match
       if (!ref.includes('$') && !ref.startsWith('-') && ref !== '/dev/null') calls.add(ref)
     }
   }
@@ -30,8 +39,14 @@ export function resolveBashCall(ref, fromFile, { knownFiles, baseDir } = {}) {
     const stripped = ref.replace(/^\/+/u, '')
     return present(stripped) ? stripped : null
   }
-  // Existence deferred to the caller.
-  if (ref.includes('/')) return resolveRel(ref)
+  // Existence deferred to the caller. Bash (and shellcheck) takes such a path from the cwd, so one absent beside the
+  // script may be the project root's.
+  if (ref.includes('/')) {
+    const beside = resolveRel(ref)
+    if (present(beside)) return beside
+    const fromRoot = applyToDir('', ref.split('/'))
+    return present(fromRoot) ? fromRoot : beside
+  }
 
   const sibling = resolveRel(ref)
   if (present(sibling)) return sibling
