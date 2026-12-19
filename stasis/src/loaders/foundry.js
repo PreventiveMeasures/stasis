@@ -3,8 +3,8 @@
 
 import { join, posix, resolve } from 'node:path'
 
-import { diskHost } from '@exodus/stasis-core/host'
-import { nestedMap, toPosix } from '@exodus/stasis-core/util'
+import { byName, diskHost } from '@exodus/stasis-core/host'
+import { compareText, nestedMap, toPosix } from '@exodus/stasis-core/util'
 import { isDir, isFile } from '../resolve-typescript.js'
 import { canonicalize, dirEntries, isAbs, normalComps, projectOwnership, projectRelative, readUtf8OrNull, shownFrom, stripPrefix } from './solidity-ownership.js'
 import { isTomlTable, readToml } from './toml.js'
@@ -26,13 +26,12 @@ const parentOf = (p) => {
   if (c.length === 0) return null
   return (isAbs(p) ? '/' : '') + c.slice(0, -1).join('/')
 }
-const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 function cmpPath(a, b) {
   if (isAbs(a) !== isAbs(b)) return isAbs(a) ? -1 : 1
   const x = normalComps(a)
   const y = normalComps(b)
   for (let i = 0; i < Math.min(x.length, y.length); i++) {
-    const c = cmpStr(x[i], y[i])
+    const c = compareText(x[i], y[i])
     if (c !== 0) return c
   }
   return x.length - y.length
@@ -258,7 +257,7 @@ function dependencyOwner(root, windowStart) {
 const byContextDepth = (a, b) => {
   const x = a.context ?? ''
   const y = b.context ?? ''
-  return compCount(y) - compCount(x) || cmpStr(x, y)
+  return compCount(y) - compCount(x) || compareText(x, y)
 }
 
 const sortedEntries = (map, cmp) => [...map].toSorted(([a], [b]) => cmp(a, b))
@@ -281,9 +280,9 @@ export function findRemappingsWithContext(dir, host = diskHost) {
     insertPrioritized(global, key, c.sourceDir)
   }
   return {
-    global: sortedEntries(global, cmpStr).map(([name, path]) => ({ context: null, name, path: `${path}/` })),
+    global: sortedEntries(global, compareText).map(([name, path]) => ({ context: null, name, path: `${path}/` })),
     contextual: sortedEntries(contextual, cmpPath)
-      .flatMap(([owner, map]) => sortedEntries(map, cmpStr).map(([name, path]) => ({ context: `${owner}/`, name, path: `${path}/` })))
+      .flatMap(([owner, map]) => sortedEntries(map, compareText).map(([name, path]) => ({ context: `${owner}/`, name, path: `${path}/` })))
       .toSorted(byContextDepth),
   }
 }
@@ -566,7 +565,7 @@ function expandScopedContextual(r, host) {
   const packages = listDir(r.path, host)
     .filter((e) => e.isDir)
     .map((e) => ({ context: r.context, name: `${scope}/${e.name}/`, path: `${e.path}/` }))
-    .toSorted((a, b) => cmpStr(a.name, b.name))
+    .toSorted(byName)
   return packages.length === 0 ? [r] : packages
 }
 
@@ -624,7 +623,7 @@ function providerRemappings(root, { userRemappings, libs, autoDetect, profile, f
   for (const c of [...explicitContextual.toSorted(byContextDepth), ...contextualRemappings.toSorted(byContextDepth)]) {
     if (!explicit.has(relKey(relativePreservingBoundary(c, root)))) all.push(c)
   }
-  for (const [name, path] of sortedEntries(closest, cmpStr)) all.push({ context: null, name, path })
+  for (const [name, path] of sortedEntries(closest, compareText)) all.push({ context: null, name, path })
   return all.intoInner()
 }
 

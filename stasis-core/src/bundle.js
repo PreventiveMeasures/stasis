@@ -328,10 +328,13 @@ export class Bundle {
     }
   }
 
-  // `repo` and `package` are accessors, which a spread leaves out.
+  // This bundle with `fields` replaced. `repo` and `package` are accessors, which a spread leaves out.
+  with(fields) {
+    return new Bundle({ ...this, repo: this.repo, package: this.package, ...fields })
+  }
+
   withReason(consumer, files = [...this.sources.keys()]) {
-    const reason = mergeReason(this.reason, { [consumer]: files })
-    return new Bundle({ ...this, reason, repo: this.repo, package: this.package })
+    return this.with({ reason: mergeReason(this.reason, { [consumer]: files }) })
   }
 
   merge(other) {

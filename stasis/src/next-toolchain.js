@@ -2,12 +2,12 @@ import { basename, dirname, extname, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { diskHost } from '@exodus/stasis-core/host'
-import { classifyFormat, isForbiddenFile, isPathWithin, JS_EXTENSIONS, memoized, splitNodeModulesPath, toPosix } from '@exodus/stasis-core/util'
+import { classifyFormat, compareText, isForbiddenFile, isPathWithin, JS_EXTENSIONS, memoized, splitNodeModulesPath, toPosix } from '@exodus/stasis-core/util'
 import { babelNamedModules, parseModule, readLists, requireFrom, standardizeBabelName } from './cmd/bundle.js'
 import { WRAPPERS, branchFolder, parseDefine, walkFolded } from './define.js'
 import { isNextConfig, mdxPluginsOf, NEXTRA, setsOf } from './next-entries.js'
 import { isFile, loadTsconfigCompilerOptions, locatePackage, parseJsonc, readManifest, tsconfigFiles } from './resolve-typescript.js'
-import { getParser, literalSpec, Scan, walkAst } from './scan.js'
+import { getParser, literalSpec, packageName, Scan, walkAst } from './scan.js'
 
 // Under `next` (doc/bundle.md#nextjs-toolchain---next): what `next build` and `next start` read of a Next.js app
 // besides the files it imports. Next itself, whose files Turbopack and the server load by paths no import spells;
@@ -99,7 +99,6 @@ const ANY_RESOURCE = { has: () => true }
 const BUNDLED = { label: '--next', dir: 'a bundled dependency', pattern: 'bundledDependencies' }
 
 const isRelative = (spec) => spec.startsWith('.') || spec.startsWith('/')
-const packageName = (spec) => spec.split('/', spec.startsWith('@') ? 2 : 1).join('/')
 const isScript = (file) => SCRIPT_EXTENSIONS.includes(extname(file).slice(1))
 const isTraced = (file) => JS_EXTENSIONS.has(extname(file)) && !DECLARATION.test(file)
 
@@ -190,7 +189,7 @@ function babelNames(label, file, host) {
 const aliasRank = ([key]) => (key.includes('*') ? `${key.split('*')[0]}*` : key)
 function aliasesOf(file, host) {
   const { paths, pathsBasePath, baseUrl } = loadTsconfigCompilerOptions(file, host)
-  const ranked = Object.entries(paths ?? {}).toSorted((a, b) => (aliasRank(a) < aliasRank(b) ? -1 : aliasRank(a) > aliasRank(b) ? 1 : 0))
+  const ranked = Object.entries(paths ?? {}).toSorted((a, b) => compareText(aliasRank(a), aliasRank(b)))
   return JSON.stringify([baseUrl, baseUrl ?? pathsBasePath, ranked]).replaceAll('${configDir}', dirname(file))
 }
 

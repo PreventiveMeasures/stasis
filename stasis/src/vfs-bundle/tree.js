@@ -23,7 +23,7 @@ import { globSync, matchesGlob } from './glob.js'
 import { lazyView, packagesAsking, settled, untouchedMemo } from './lazy.js'
 import { settleSoldeer } from './soldeer.js'
 import { YARNCLEAN, yarnclean } from './yarnclean.js'
-import { isDir, isFile } from '../resolve-typescript.js'
+import { isDir, isFile, realpathOr } from '../resolve-typescript.js'
 
 export const nearest = (cwd, holds) => ancestors(cwd).find(holds) ?? null
 
@@ -275,7 +275,7 @@ export function entryTrees(name, host, cwd, entriesOf, { os, why } = {}) {
   for (const entry of entries) {
     // Where the build reads it: a link's target, as the scanner follows it.
     const at = posix.resolve(real, entry)
-    const dir = host.realpath(ancestors(host.stat(at) === null ? at : host.realpath(at)).find((up) => host.stat(up)?.isDirectory()))
+    const dir = host.realpath(ancestors(host.stat(at) === null ? at : host.realpath(at)).find((up) => isDir(up, host)))
     const [packageManager, root] = installer(name, host, dir, { os, why })
     const path = posix.relative(real, join(root, lockfileOf(packageManager)))
     if (!trees.has(path)) trees.set(path, { packageManager, cwd: root, path, installing: new Set() })
@@ -519,15 +519,8 @@ function dependenciesOf(vfs, dir, roots) {
   const manifest = readJson(`${dir}/package.json`, vfs)
   if (!isPlainObject(manifest)) return []
   const names = new Set(['dependencies', 'optionalDependencies', 'peerDependencies'].flatMap((field) => (isPlainObject(manifest[field]) ? Object.keys(manifest[field]) : [])))
-  const realOrNull = (path) => {
-    try {
-      return vfs.realpath(path)
-    } catch {
-      return null
-    }
-  }
   const dirs = ancestors(dir).filter((at) => posix.basename(at) !== 'node_modules').toArray()
-  const found = (name) => dirs.values().map((at) => realOrNull(posix.join(at, 'node_modules', name))).find((real) => real !== null)
+  const found = (name) => dirs.values().map((at) => realpathOr(posix.join(at, 'node_modules', name), vfs, null)).find((real) => real !== null)
   return [...names].filter((name) => PACKAGE_NAME.test(name)).map(found).filter((real) => roots.has(real))
 }
 
@@ -763,7 +756,7 @@ export function vfsHost(vfs, { root, outside, installs = [], hides, cache = true
     // As Node's: never out of a node_modules dir; one there that can't be read is refused (packageJSONStat).
     findPackageJSON(p) {
       let from = normal(p)
-      if (host.stat(from)?.isFile()) from = realpath(from)
+      if (isFile(from, host)) from = realpath(from)
       for (const dir of ancestors(dirname(from))) {
         if (basename(dir) === 'node_modules') break
         const candidate = join(dir, 'package.json')

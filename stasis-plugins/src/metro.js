@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { Buffer } from 'node:buffer'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -11,7 +10,7 @@ import { AUTO_INCLUDES, FILE_STAT, RN_CORE_INCLUDE_FILES, bundleDirHost, looksNa
 import { diskHost } from '@exodus/stasis-core/host'
 import { State } from '@exodus/stasis-core/state'
 // realReadFileSync: the plugin's own reads, which --fs must not record as the program's.
-import { inScope, realReadFileSync } from '@exodus/stasis-core/state-util'
+import { inScope, realReadFileSync, sourceBytes } from '@exodus/stasis-core/state-util'
 import { bundlerLookupOf, classifyExtension, classifyFormat, isPathWithin, metroFormat, splitNodeModulesPath } from '@exodus/stasis-core/util'
 
 const require = createRequire(import.meta.url)
@@ -345,8 +344,7 @@ export class StasisMetro {
     const url = fileURL(file)
     if (!inScope(state, url)) return
     if (servedBy.includes(state.config.fs) && state.getFsFileFamily(fileURL(read)) !== undefined) return
-    const { source } = state.getFile(url)
-    if (realReadFileSync(file).equals(Buffer.isBuffer(source) ? source : Buffer.from(source))) return
+    if (realReadFileSync(file).equals(sourceBytes(state.getFile(url).source))) return
     throw new Error(
       `StasisMetro: '${file}', ${what}, differs on disk from the bundle: restore it, or run with --fs`
     )

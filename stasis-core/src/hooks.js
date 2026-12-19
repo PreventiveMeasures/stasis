@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { State } from './state.js'
 import { excludedText } from './policy.js'
 import { installFsHooks } from './fs.js'
-import { inScope, sha512integrity } from './state-util.js'
+import { inScope, sha512integrity, sourceBytes } from './state-util.js'
 import { GENERIC_FORMATS, MDX_FORMATS, NATIVE_BUILD_FORMATS, NODE_FORMATS, RESOURCE_FORMATS, SOURCE_LANGUAGE_FORMATS, STAT_FORMATS, STYLESHEET_FORMATS, WASM_EXT, erasedTypeScriptFormat, splitSuffix, upsert } from './util.js'
 
 // Snapshot off the namespace so `--fs` can't redirect stasis's own capture/shard reads.
@@ -345,7 +345,7 @@ function assertInfraMatchesBundle(url) {
   const loaded = infra.get(url)?.loaded
   if (loaded === undefined) { infra.delete(url); return }
   const executed = Buffer.from(sourceOrDisk(loaded.source, url))
-  if (!executed.equals(Buffer.from(state.getFile(url).source))) {
+  if (!executed.equals(sourceBytes(state.getFile(url).source))) {
     throw new Error(`[stasis] cannot serve '${url}' from the bundle: a preload already executed it from disk, with other bytes`)
   }
 }

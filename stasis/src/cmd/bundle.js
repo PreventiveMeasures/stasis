@@ -11,7 +11,7 @@ import { assembleBundle, expandExtra, validateFiles } from '@exodus/stasis-core/
 import { getParser, impliesTypescript, isResolvableExt, literalSpec, nodeConditions, scan, scanCounts, URL_KIND, walkAst } from '../scan.js'
 import { METRO_RELEASE_DEFINE, parseDefine } from '../define.js'
 import { METRO_ASSET_EXTS, METRO_ASSET_RESOLUTIONS, METRO_SOURCE_EXTS, createFieldResolver, resolveConditions } from '../resolve-fields.js'
-import { discoverTsconfig, isDir, isFile, loadTsconfigPaths, packageTsconfigPaths, tsconfigOutputsOf } from '../resolve-typescript.js'
+import { discoverTsconfig, isDir, isFile, loadTsconfigPaths, packageTsconfigPaths, realpathOr, tsconfigOutputsOf } from '../resolve-typescript.js'
 import { ASSET_REGISTRIES, createMetroResolver } from '../metro-resolver.js'
 import { isNextConfig, turbopackAliasOf, turbopackResolveOf, withNextEntries } from '../next-entries.js'
 import { traceNextToolchain } from '../next-toolchain.js'
@@ -22,7 +22,7 @@ import { installedRecords, nameAt, pinInstalled } from '../installed.js'
 import { State } from '@exodus/stasis-core/state'
 import { bundledIntegrity, readFileSyncMaybe } from '@exodus/stasis-core/state-util'
 import { checkoutCommit, detectRepo, normalizeEntries, packageLookup, packageJSONStat, packageType, parseGithubRepository, readJson, readModuleManifest, readPackageJson, readRegularFileOrNull, scopeManifestOf } from '@exodus/stasis-core/bundle-util'
-import { attestsAny, BUNDLE_FILE, bundlerKey, bundlerLookupOf, isBundlerKey, keyParts, METRO_MAIN_FIELDS, viteResolutionOf, bundleFileOf, CONFIG_FILE, ROOT_FILES, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, inResources, importTargetsEqual, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, mdxFormat, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseEntryReason, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo } from '@exodus/stasis-core/util'
+import { attestsAny, BUNDLE_FILE, bundlerKey, bundlerLookupOf, isBundlerKey, keyParts, METRO_MAIN_FIELDS, viteResolutionOf, bundleFileOf, CONFIG_FILE, ROOT_FILES, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, importEdges, inResources, importTargetsEqual, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, mdxFormat, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseEntryReason, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo, compareText } from '@exodus/stasis-core/util'
 import { diskHost } from '@exodus/stasis-core/host'
 import { linksOn, moduleExcluder, parsePolicy, recordedIn } from '@exodus/stasis-core/policy'
 import { compressBundleText, parseBundleBytes } from '@exodus/stasis-core/brotli'
@@ -293,7 +293,7 @@ export async function buildSolidityBundle({ cwd = process.cwd(), entries, mappin
 
 // A consumer named twice (`bundle` renamed beside a `bundle:build`) takes both's files.
 function reattributed(bundle, consumers) {
-  let out = new Bundle({ ...bundle, reason: undefined, repo: bundle.repo, package: bundle.package })
+  let out = bundle.with({ reason: undefined })
   for (const [consumer, files] of consumers) if (files.length > 0) out = out.withReason(consumer, files)
   return out
 }
@@ -486,12 +486,8 @@ function reportScanIssues(scanner, leftOut, { baseDir, generated, policies = [],
     }
   }
   for (const p of scanner.parseErrors) fatal.push(`parse error in ${show(p.url)}: ${p.message}`)
-  for (const byParent of scanner.imports.values()) {
-    for (const [parentURL, specMap] of byParent) {
-      for (const [spec, childURL] of specMap) {
-        if (!carried(childURL)) fatal.push(`${spec} from ${show(parentURL)} resolves to ${show(childURL)}, which a source bundle can't carry`)
-      }
-    }
+  for (const [, parentURL, spec, childURL] of importEdges(scanner.imports)) {
+    if (!carried(childURL)) fatal.push(`${spec} from ${show(parentURL)} resolves to ${show(childURL)}, which a source bundle can't carry`)
   }
   if (fatal.length > 0) {
     throw Object.assign(new Error(`JS bundle would be broken at load time${where}:\n${listed(fatal)}`), { resolvesUnderTypescript: typescript })
@@ -594,11 +590,7 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   const missed = new Set(scans.flatMap((one) => [...one.scanner.unresolved, ...one.leftOut]).filter((u) => u.spec !== undefined).map((u) => `${u.parentURL}\0${u.spec}`))
   const byParent = new Map()
   for (const { scanner: { imports } } of scans) {
-    for (const [key, parents] of imports) {
-      for (const [parentURL, specs] of parents) {
-        for (const [spec, childURL] of specs) nestedMap(nestedMap(byParent, parentURL), spec).set(key, childURL)
-      }
-    }
+    for (const [key, parentURL, spec, childURL] of importEdges(imports)) nestedMap(nestedMap(byParent, parentURL), spec).set(key, childURL)
   }
   for (const [parentURL, bySpec] of byParent) {
     for (const [spec, byKey] of bySpec) {
@@ -711,9 +703,7 @@ function turbopackScans(entries, { configs, scanOptions, parses, memo, baseDir, 
       for (const [url, info] of scanner.files) if (!files.has(url)) files.set(url, info)
       redirectsOf(scanner.files, redirects)
       const imports = new Map()
-      for (const [key, byParent] of scanner.imports) {
-        for (const [parentURL, specs] of byParent) for (const [spec, child] of specs) if (!scanner.files.has(child)) nestedMap(nestedMap(imports, key), parentURL).set(spec, child)
-      }
+      for (const [key, parentURL, spec, child] of importEdges(scanner.imports)) if (!scanner.files.has(child)) nestedMap(nestedMap(imports, key), parentURL).set(spec, child)
       contexts.push({ label: what, imports })
       if (aliases !== null) aliasing.push({ aliases, client, reached: scanner.files, missed: new Set(scanner.unresolved.map((u) => `${u.parentURL}\0${u.spec}`)) })
     }
@@ -866,19 +856,19 @@ const EMPTY_MODULE_SOURCE = /^(?:(["'])use strict\1;?)?$/u
 
 function metroEmptyModule(baseDir, host) {
   const abs = join(baseDir, METRO_EMPTY_MODULE)
-  if (!host.stat(abs)?.isFile()) return null
+  if (!isFile(abs, host)) return null
   const real = host.realpath(abs)
   if (!isPathWithin(host.realpath(baseDir), real)) return null
   const buf = host.readFile(real)
   return isUtf8(buf) && EMPTY_MODULE_SOURCE.test(buf.toString('utf8').trim()) ? real : null
 }
 
-// Through each of `via` first, for an install (pnpm) that links `name` only beside the one depending on it.
-function packageDirFrom(dir, name, host, via = []) {
+// Through each of `steps` in turn, for an install (pnpm) that links a package only beside the one depending on it.
+function packageDirAlong(dir, steps, host) {
   let from = dir
-  for (const step of [...via, name]) {
+  for (const step of steps) {
     let d = from
-    while (!host.stat(join(d, 'node_modules', step, 'package.json'))?.isFile()) {
+    while (!isFile(join(d, 'node_modules', step, 'package.json'), host)) {
       if (dirname(d) === d) return undefined
       d = dirname(d)
     }
@@ -888,6 +878,7 @@ function packageDirFrom(dir, name, host, via = []) {
 }
 
 export function requireFrom(dir, spec, host) {
+  if (dir === undefined) return undefined
   try {
     return host.resolve(join(dir, 'package.json'), spec, NODE_REQUIRE_CONDITIONS)
   } catch {
@@ -1046,7 +1037,7 @@ export function babelNamedModules(file, host, { anyString = false } = {}) {
 function metroAssetExts(baseDir, host, file) {
   const exts = new Set(METRO_ASSET_EXTS)
   const config = resolve(baseDir, file)
-  if (!host.stat(config)?.isFile()) return exts
+  if (!isFile(config, host)) return exts
   readLists(parseModule(config, host), METRO_ASSET_LISTS, (_, node) => {
     const ext = literalSpec(node)
     if (ext) exts.add(ext)
@@ -1108,7 +1099,7 @@ function metroLists(baseDir, host, config) {
 }
 
 function refuseRestricted(files, restrict, host) {
-  const packageOf = packagesOf({ isFile: (path) => host.stat(path)?.isFile() ?? false, readFile: (path) => host.readFile(path) })
+  const packageOf = packagesOf({ isFile: (path) => isFile(path, host), readFile: (path) => host.readFile(path) })
   const errors = [...new Set([...files].map((file) => host.realpath(file)).flatMap((file) => restrict(file, packageOf(file))))].toSorted()
   if (errors.length > 0) throw new Error(`stasis bundle: the --metro build takes what ${RN_CONFIG_FILE} forbids:\n${listed(errors)}`)
 }
@@ -1125,8 +1116,7 @@ const JS_POLYFILLS_VIA = [['@react-native/metro-config'], ['react-native']]
 // As Metro requires it: from the project, else from the first package of `vias` installed.
 function metroRequire(baseDir, spec, host, vias) {
   for (const via of [[], ...vias]) {
-    const from = via.length === 0 ? baseDir : packageDirFrom(baseDir, via.at(-1), host, via.slice(0, -1))
-    const file = from === undefined ? undefined : requireFrom(from, spec, host)
+    const file = requireFrom(packageDirAlong(baseDir, via, host), spec, host)
     if (file !== undefined) return file
   }
   return undefined
@@ -1330,17 +1320,16 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
   const configsAt = performance.now()
   if (metro) {
     const rootConfigs = [...METRO_CONFIG_FILES, ...(babelled ? [BABEL_CONFIG_FILE] : [])].map((rel) => join(baseDir, rel))
-    const configs = [...new Set([...rootConfigs, ...listConfigs.filter((abs) => relWithin(abs) !== null)])].filter((abs) => host.stat(abs)?.isFile())
+    const configs = [...new Set([...rootConfigs, ...listConfigs.filter((abs) => relWithin(abs) !== null)])].filter((abs) => isFile(abs, host))
     const toolchainFile = ({ name, file, via }) => {
       for (let i = 0; i <= via.length; i++) {
         const chain = via.slice(i)
         if (file !== undefined) {
-          const dir = packageDirFrom(baseDir, name, host, chain)
-          if (dir !== undefined && host.stat(join(dir, file))?.isFile()) return join(dir, file)
+          const dir = packageDirAlong(baseDir, [...chain, name], host)
+          if (dir !== undefined && isFile(join(dir, file), host)) return join(dir, file)
           continue
         }
-        const from = chain.length === 0 ? baseDir : packageDirFrom(baseDir, chain.at(-1), host, chain.slice(0, -1))
-        const found = from === undefined ? undefined : requireFrom(from, name, host)
+        const found = requireFrom(packageDirAlong(baseDir, chain, host), name, host)
         if (found !== undefined) return found
       }
       return undefined
@@ -1352,7 +1341,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     // React Native's CLI requires each package's react-native.config.js.
     for (const dir of probing(host, () => linkedPackages(baseDir, host))) {
       const file = join(dir, 'react-native.config.js')
-      if (!probing(host, () => host.stat(file)?.isFile())) continue
+      if (!probing(host, () => isFile(file, host))) continue
       const real = host.realpath(file)
       if (relWithin(real) !== null) configs.push(real)
     }
@@ -1381,7 +1370,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
       .filter((file) => basename(file) === 'metro.js' && basename(dirname(file)) === 'src' &&
         readJson(join(dirname(dirname(file)), 'package.json'), host)?.name === '@exodus/stasis-plugins')
       .flatMap((file) => STASIS_METRO_TRANSFORMERS.map((name) => join(dirname(file), name)))
-      .filter((file) => host.stat(file)?.isFile() && relWithin(file) !== null && !traced.files.has(pathToFileURL(file).toString()))
+      .filter((file) => isFile(file, host) && relWithin(file) !== null && !traced.files.has(pathToFileURL(file).toString()))
     if (transformers.length > 0) traceNode(transformers)
     // What Babel loads: the plugins and presets the config's modules name, and what `require.resolve('x')` names.
     const babelConfig = pathToFileURL(join(baseDir, BABEL_CONFIG_FILE)).toString()
@@ -1538,7 +1527,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
         return host.readFile(abs)
       },
     }
-    for (const [pkgDir, name] of [...pkgDirs].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    for (const [pkgDir, name] of [...pkgDirs].toSorted(([a], [b]) => compareText(a, b))) {
       const pkgAbs = join(baseDir, pkgDir)
       // react-native core isn't a Pod (config reports it via reactNativePath), but its native source is walked too.
       const isRnCore = name === 'react-native'
@@ -1832,7 +1821,7 @@ function rekeyed(imports, keysOf) {
   return out
 }
 
-const rekeyedBundle = (bundle, keysOf) => new Bundle({ ...bundle, imports: rekeyed(bundle.imports, keysOf), repo: bundle.repo, package: bundle.package })
+const rekeyedBundle = (bundle, keysOf) => bundle.with({ imports: rekeyed(bundle.imports, keysOf) })
 const rekeyedLockfile = (lock, keysOf) => new Lockfile({ ...lock, imports: lock.imports && rekeyed(lock.imports, keysOf), repo: lock.repo })
 
 // Where builds resolve an edge apart, each's resolution goes under the keys it's looked up by, none under `*`: a Node
@@ -2078,14 +2067,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
     const withSchema = prisma.schemaProjects(project, tree.root, tree.projects)
     const strict = prismaGeneration === 'asked'
     // By its real path, as the scan reaches it, where the project holds it.
-    const entryPath = (entry) => {
-      const path = posix.resolve(cwd, entry)
-      try {
-        return project.realpath(path)
-      } catch {
-        return path
-      }
-    }
+    const entryPath = (entry) => realpathOr(posix.resolve(cwd, entry), project)
     const reached = () => prisma.reachedProjects(project, tree.root, tree.projects, builds.flatMap((build) => build.entries.map(entryPath)))
     const projects = strict || withSchema.size === 0 ? withSchema : withSchema.intersection(reached())
     if (projects.size > 0) {

@@ -4,17 +4,16 @@ import * as fs from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { diskHost } from './host.js'
+import { diskHost, realpathOr } from './host.js'
 import { isPathWithin } from './util.js'
 
 // Not a named import: --fs patches fs, then syncBuiltinESMExports() rebinds named imports to the patched fns.
 export const realReadFileSync = fs.readFileSync
 export const realReadFile = fs.promises.readFile
-// diskHost's realpath is a snapshot too.
-const realpathOr = (path, fallback, host = diskHost) => { try { return host.realpath(path) } catch { return fallback } }
 
 let realRootCache
 // Capture-side containment: an in-tree symlink pointing OUT of `root`'s real path would pull external content in.
+// By diskHost's realpath, a snapshot too.
 export function realContained(root, abs) {
   if (realRootCache?.root !== root) realRootCache = { root, real: realpathOr(root, root) }
   const real = realpathOr(abs, null)
@@ -48,6 +47,8 @@ export function canonicalizePath(p, host = diskHost) {
   const abs = resolve(p)
   return realpathOr(abs, abs, host)
 }
+
+export const sourceBytes = (source) => (Buffer.isBuffer(source) ? source : Buffer.from(source, 'utf8'))
 
 // Over State's public members alone, so a plugin may ask it of a State another stasis-core copy made (State.preload).
 export const inScope = (state, url) => state.config.full || state.inNodeModules(url)

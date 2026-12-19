@@ -6,8 +6,8 @@ import { spawnSync } from 'node:child_process'
 
 import { Bundle } from '@exodus/stasis-core/bundle'
 import { State } from '@exodus/stasis-core/state'
-import { sha512integrity } from '@exodus/stasis-core/state-util'
-import { bundlerLookupOf, CONFIG_FILE, entryKeyOf, parseKey, isPlainObject, JS_EXTENSIONS, toPosix, viteResolutionOf } from '@exodus/stasis-core/util'
+import { sha512integrity, sourceBytes } from '@exodus/stasis-core/state-util'
+import { bundlerLookupOf, CONFIG_FILE, entryKeyOf, importTargetFiles, parseKey, isPlainObject, JS_EXTENSIONS, toPosix, viteResolutionOf } from '@exodus/stasis-core/util'
 import { StasisEsbuild } from '@exodus/stasis-plugins/esbuild'
 import { bundleDirHost } from '@exodus/stasis-plugins/metro-native'
 import { assetsDestFiles } from '@preventive/rn/assets-dest.js'
@@ -100,7 +100,7 @@ function buildableEntry(artifact, entryArg, { cwd, root, label }) {
   for (const parent of reachable) {
     for (const byParent of artifact.imports?.values() ?? []) {
       for (const target of byParent.get(parent)?.values() ?? []) {
-        for (const file of typeof target === 'string' ? [target] : target.values()) reachable.add(file)
+        for (const file of importTargetFiles(target)) reachable.add(file)
       }
     }
   }
@@ -140,10 +140,8 @@ const lookupFlags = (keys) => keys.map((key) => {
   return [...own.length > 0 ? [`--conditions=${own.join(',')}`] : [], `--mainFields=${mainFields.join(',')}`].join(' ')
 })
 
-const asBytes = (source) => (Buffer.isBuffer(source) ? source : Buffer.from(source))
-
 // Verified by getFile.
-const readCarried = (state, file) => asBytes(state.getFile(pathToFileURL(resolve(state.root, file)).toString()).source)
+const readCarried = (state, file) => sourceBytes(state.getFile(pathToFileURL(resolve(state.root, file)).toString()).source)
 
 // From the artifact's bytes, never disk; its require of the registry added as Metro adds it.
 function metroAssetResource(state, platform, built) {
@@ -153,7 +151,7 @@ function metroAssetResource(state, platform, built) {
     const rel = toPosix(state.relative(path))
     const host = {
       readdir: (dir) => listing.readdir(dir).map(({ name }) => name),
-      readFile: (file) => (file === path ? asBytes(source) : readCarried(state, file)),
+      readFile: (file) => (file === path ? sourceBytes(source) : readCarried(state, file)),
     }
     const data = assetData(path, { urlPath: rel, platform, host })
     const registry = registryFor(rel)
@@ -187,14 +185,15 @@ const chainTransforms = (first, second) => async (source, file) => {
   return (await second(firstMade?.contents ?? source, { ...file, loader: firstMade?.loader ?? file.loader })) ?? firstMade
 }
 
+const resolutionFlags = (conditions, mainFields) => [...conditions ? [`--conditions=${conditions.join(',')}`] : [], ...mainFields ? [`--mainFields=${mainFields.join(',')}`] : []]
+
 // The entry's build's conditions and mainFields, as the artifact records them, where no flag names another build:
 // what its imports are looked up by.
 function withRecordedOptions(artifact, entry, flags, label) {
   const recorded = artifact.entryOptions?.get(entry)
   if (recorded === undefined || flags.conditions !== undefined || flags.mainFields !== undefined || flags.metro !== undefined) return flags
   const { conditions, mainFields } = recorded
-  const shown = [...conditions ? [`--conditions=${conditions.join(',')}`] : [], ...mainFields ? [`--mainFields=${mainFields.join(',')}`] : []]
-  console.warn(`[stasis] ${entry}: ${shown.join(' ')}, as ${label} records its build`)
+  console.warn(`[stasis] ${entry}: ${resolutionFlags(conditions, mainFields).join(' ')}, as ${label} records its build`)
   return { ...flags, conditions, mainFields, recorded: true }
 }
 
@@ -255,8 +254,9 @@ function withConfigOptions(state, entry, flags) {
   const defined = Object.entries(configured).filter(([key]) => !Object.hasOwn(define, key)).map(([key, value]) => `--define=${key}=${value}`)
   define = { ...configured, ...define }
   if (!shared) taken.push(...defined)
+  const listOf = (value, whose) => (value === undefined ? undefined : stringsOf(value, whose).flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean))
   if (options.metro === true && !flags.recorded) {
-    const platforms = [...new Set(stringsOf(options.platforms, `${named}: platforms`).flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean))]
+    const platforms = [...new Set(listOf(options.platforms, `${named}: platforms`) ?? [])]
     if (platforms.length === 0) throw new Error(`${named} sets metro but names no platforms`)
     const choices = platforms.map((platform) => `--metro=${platform}`).join(' or ')
     const sets = `${CONFIG_FILE} bundles ${entry} for ${platforms.join(', ')}`
@@ -268,7 +268,6 @@ function withConfigOptions(state, entry, flags) {
     }
   }
   // Its build's conditions and mainFields, which its resolution of an edge builds resolve apart is looked up by.
-  const listOf = (value, whose) => (value === undefined ? undefined : stringsOf(value, whose).flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean))
   let { conditions, mainFields } = flags
   if (!flags.recorded && conditions === undefined && mainFields === undefined && options.metro !== true) {
     conditions = listOf(options.conditions, `${named}: conditions`)
@@ -279,8 +278,7 @@ function withConfigOptions(state, entry, flags) {
       conditions = [...new Set([...vite.conditions, ...conditions ?? []])]
       mainFields = vite.mainFields
     }
-    const shown = [...conditions ? [`--conditions=${conditions.join(',')}`] : [], ...mainFields ? [`--mainFields=${mainFields.join(',')}`] : []]
-    taken.push(...shown)
+    taken.push(...resolutionFlags(conditions, mainFields))
   }
   if (taken.length > 0) console.warn(`[stasis] ${entry}: ${taken.join(' ')}, as ${CONFIG_FILE}'s entries ${JSON.stringify(name)} sets`)
   if (shared && defined.length > 0) console.warn(`[stasis] ${entry}: ${defined.join(' ')}, as ${CONFIG_FILE}'s define sets`)

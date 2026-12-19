@@ -161,6 +161,7 @@ export function packageReads(files, { host, baseDir, within, excludes }) {
   const nameAt = memoized((dir) => readJson(join(dir, 'package.json'), host)?.name)
   const shown = (path) => toPosix(relative(baseDir, path))
   const carried = new Map()
+  const given = new Set(files)
   for (const rule of RULES) {
     const dirOf = (file) => rule.readers.map((reader) => file.endsWith(sep + reader) && file.slice(0, -reader.length - 1)).find((dir) => dir && nameAt(dir) === rule.name)
     const dirs = [...new Set(files.map(dirOf).filter(Boolean))]
@@ -171,7 +172,7 @@ export function packageReads(files, { host, baseDir, within, excludes }) {
     const outside = []
     for (const path of rule.reads(sources, { host, nameAt, warn, shown })) {
       const real = realpathOr(path, host, null)
-      if (real === null || files.includes(real) || excludes?.(real) !== undefined) continue
+      if (real === null || given.has(real) || excludes?.(real) !== undefined) continue
       if (within(real)) carried.set(real, classifyFormat(real) === 'json' ? { format: 'json' } : { resource: true })
       else outside.push(shown(path))
     }
