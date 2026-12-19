@@ -2435,6 +2435,48 @@ describe('stasis run CLI (spawned, concurrent)', { concurrency: CONCURRENCY }, (
     t.assert.ok(!files.includes('src/childdep.js'), 'child-only childdep.js NOT captured without the flag')
   }))
 
+  test('run --child-process: a worker thread forwards its modules as a child does, and never writes the artifacts itself', withTmp(async (t, tmp) => {
+    // Regression: a worker shares the root's pid, so it wrote the artifacts itself and the root's overwrote them,
+    // losing worker.js and dep.js.
+    writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'workers', version: '1.0.0', type: 'module' }))
+    mkdirSync(join(tmp, 'src'))
+    writeFileSync(join(tmp, 'src', 'entry.js'), [
+      "import { existsSync } from 'node:fs'",
+      "import { Worker } from 'node:worker_threads'",
+      "await new Promise((resolve) => new Worker(new URL('./worker.js', import.meta.url)).on('exit', resolve))",
+      "console.log(`WORKER-EXITED lock-on-disk=${existsSync('stasis.lock.json')} bundle-on-disk=${existsSync('stasis.code.br')}`)",
+      '',
+    ].join('\n'))
+    writeFileSync(join(tmp, 'src', 'worker.js'), "import { dep } from './dep.js'\nconsole.log(`WORKER ${dep}`)\n")
+    writeFileSync(join(tmp, 'src', 'dep.js'), "export const dep = 'worker-only-dep'\n")
+
+    // In turn, as both write to tmp.
+    const workerWritesNothing = async (flags) => {
+      const r = await run(['run', '--lock=replace', '--bundle=replace', ...flags, 'src/entry.js'], { cwd: tmp })
+      t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
+      t.assert.match(r.stdout, /WORKER worker-only-dep/)
+      rmSync(join(tmp, 'stasis.lock.json'))
+      rmSync(join(tmp, 'stasis.code.br'))
+      t.assert.match(r.stdout, /WORKER-EXITED lock-on-disk=false bundle-on-disk=false/, 'the worker wrote nothing')
+    }
+    await workerWritesNothing([])
+    await workerWritesNothing(['--child-process'])
+
+    const save = await run(['run', '--lock=add', '--bundle=add', '--child-process', 'src/entry.js'], { cwd: tmp })
+    t.assert.equal(save.status, 0, `save stderr: ${save.stderr}`)
+    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
+    t.assert.deepEqual(Object.keys(lock.sources['.'].files).toSorted(), ['src/dep.js', 'src/entry.js', 'src/worker.js'])
+    t.assert.deepEqual(lock.imports['node, import, module-sync, node-addons']?.['src/worker.js'], { './dep.js': 'src/dep.js' })
+
+    const frozen = await run(['run', '--lock=frozen', '--bundle=frozen', 'src/entry.js'], { cwd: tmp })
+    t.assert.equal(frozen.status, 0, `frozen stderr: ${frozen.stderr}`)
+    // The worker's main module is no declared entry: it loads from the bundle as a fork's does.
+    rmSync(join(tmp, 'src'), { recursive: true })
+    const load = await run(['run', '--lock=frozen', '--bundle=load', 'src/entry.js'], { cwd: tmp })
+    t.assert.equal(load.status, 0, `load stderr: ${load.stderr}`)
+    t.assert.match(load.stdout, /WORKER worker-only-dep/)
+  }))
+
   test('run --child-process: an inherited shard DIR+KEY is ignored -- a shard valid under them is not merged, dir untouched', withTmp(async (t, tmp) => {
     // Hardening: the root must ALWAYS mint its OWN dir+key and never honor an inherited
     // EXODUS_STASIS_SHARD_DIR/_KEY (which would let a peer feed forged shards and make the root rm an
