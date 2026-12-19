@@ -97,7 +97,9 @@ function charLiteral(content, i) {
   let end = i + 2
   if (content[i + 1] === '\\') {
     end = i + 3
-    if (content[i + 2] === 'u' && content[i + 3] === '{') {
+    // `'\x41'`: two hex digits.
+    if (content[i + 2] === 'x') end = i + 5
+    else if (content[i + 2] === 'u' && content[i + 3] === '{') {
       const close = content.indexOf('}', i + 2)
       if (close === -1 || close - i - 2 > 10) return null
       end = close + 1
@@ -130,11 +132,15 @@ function includeArg(text) {
     if (!rest.endsWith(')')) return null
     arg = rest.slice(0, -1).trimEnd().replace(/,$/u, '')
   }
-  const lit = STRING_LITERAL_RE.exec(arg)
-  if (!lit) return null
-  const path = lit[1] === undefined ? lit[3] : unescapeString(lit[1])
+  const path = stringValue(arg)
   if (path === null) return null
   return manifest ? { path: path.replace(/^\/+/u, ''), base: 'manifest' } : { path, base: 'file' }
+}
+
+function stringValue(text) {
+  const lit = STRING_LITERAL_RE.exec(text)
+  if (!lit) return null
+  return lit[1] === undefined ? lit[3] : unescapeString(lit[1])
 }
 
 // Null for a `\u{…}` past U+10FFFF or a surrogate, which rustc refuses.
@@ -157,7 +163,11 @@ const EXTERN_CRATE_RE = /extern\s+crate\s+(?:r#)?(\w+)(?:\s+as\s+(?:r#)?(\w+))?\
 const MACRO_EXPORT_RE = /^\s*macro_export\s*(?:\([\s\S]*\))?\s*$/u
 // Run over the masked view, so string contents can't fake a path.
 const LEAD_PATH_RE = /\b([a-z_]\w*)(?:::\w+)+/gu
-const ATTR_PATH_RE = /^\s*path\s*=\s*"([^"]*)"\s*$/u
+const ATTR_PATH_RE = /^\s*path\s*=([\s\S]*)$/u
+const attrPath = (text) => {
+  const value = ATTR_PATH_RE.exec(text)?.[1]
+  return value === undefined ? null : stringValue(value)
+}
 const CFG_ATTR_RE = /^\s*cfg\s*\(([\s\S]*)\)\s*$/u
 
 const joinCfgs = (preds) => (preds.length === 0 ? null : (preds.length === 1 ? preds[0] : `all(${preds.join(', ')})`))
@@ -172,8 +182,8 @@ function parseAttr(text, masked) {
   const attr = (fields) => ({ cfg: null, paths: [], pred: null, includes, ...fields })
   if (MACRO_EXPORT_RE.test(text)) return attr({ macroExport: true })
   if (/^\s*macro_use\s*$/u.test(text)) return attr({ macroUse: true })
-  const path = ATTR_PATH_RE.exec(text)
-  if (path) return attr({ paths: [{ path: path[1], cfg: null }] })
+  const path = attrPath(text)
+  if (path !== null) return attr({ paths: [{ path, cfg: null }] })
   if (/^\s*test\s*$/u.test(text)) return attr({ cfg: 'test' })
   const cfg = CFG_ATTR_RE.exec(text)
   if (cfg) return attr({ cfg: normalizeCfg(cfg[1]) })
@@ -181,7 +191,7 @@ function parseAttr(text, masked) {
   if (!cfgAttr) return attr({})
   const parts = splitTopLevel(cfgAttr[1])
   const pred = normalizeCfg(parts.shift() ?? '')
-  const paths = parts.map((part) => ATTR_PATH_RE.exec(part)).filter(Boolean).map((m) => ({ path: m[1], cfg: pred }))
+  const paths = parts.map(attrPath).filter((value) => value !== null).map((value) => ({ path: value, cfg: pred }))
   const inner = parts.map((part) => CFG_ATTR_RE.exec(part)).filter(Boolean).map((m) => normalizeCfg(m[1]))
   const macroExport = parts.some((part) => MACRO_EXPORT_RE.test(part))
   return attr({ cfg: inner.length === 0 ? null : `any(not(${pred}), ${joinCfgs(inner)})`, paths, pred, macroExport })
@@ -560,10 +570,10 @@ export function scanRustItems(content, { features = null, maybeFeatures = null, 
       }
       const k = skipWs(j + name.length)
       const conditional = conditionalAt(cfg, i)
+      // rustc applies the first `#[path]` whose predicate holds; then the default lookup is off.
+      const live = attrs.flatMap((a) => a.paths).filter((p) => p.cfg === null || verdict(p.cfg) !== false)
+      const applies = live.findIndex((p) => p.cfg === null || verdict(p.cfg) === true)
       if (masked[k] === ';') {
-        // rustc applies the first `#[path]` whose predicate holds; then the default lookup is off.
-        const live = attrs.flatMap((a) => a.paths).filter((p) => p.cfg === null || verdict(p.cfg) !== false)
-        const applies = live.findIndex((p) => p.cfg === null || verdict(p.cfg) === true)
         const paths = applies === -1 ? live : (applies === 0 ? [{ path: live[0].path, cfg: null }] : live.slice(0, applies + 1))
         mods.push({
           name, inlinePath: inlinePath(), inlineDirs: inlineDirs(), cfg, conditional, paths, noDefault: applies !== -1, vis,
@@ -575,7 +585,7 @@ export function scanRustItems(content, { features = null, maybeFeatures = null, 
       }
       if (masked[k] === '{') {
         // `#[path = "dir"] mod m { mod a; }` finds `a` under `dir/`, not `m/`.
-        const dir = attrs.flatMap((a) => a.paths).find((p) => p.cfg === null)?.path ?? name
+        const dir = live[applies]?.path ?? name
         depth++
         if (own !== null) openScope(own)
         stack.push({ name, dir, depth, conditional, start: k + 1, vis })
@@ -718,15 +728,11 @@ function includeTarget(inc, file, ctx) {
 
 export function resolveModDecl(decl, fromFile, opts = {}) {
   const o = { ...opts, inlinePath: decl.inlineDirs ?? decl.inlinePath }
-  const unconditional = decl.paths.find((p) => p.cfg === null)
-  if (unconditional) {
-    const file = resolveExplicitModPath(unconditional.path, fromFile, o)
-    return file ? [{ cfg: null, file, explicit: true }] : []
-  }
   const out = []
   for (const { path, cfg } of decl.paths) {
     const file = resolveExplicitModPath(path, fromFile, o)
     if (file && !out.some((x) => x.file === file)) out.push({ cfg, file, explicit: true })
+    if (cfg === null) return out
   }
   // A variant that always applies leaves no build for the default lookup.
   const fallback = decl.noDefault === true ? null : resolveModPath(decl.name, fromFile, o)
