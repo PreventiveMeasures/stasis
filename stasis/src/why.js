@@ -49,13 +49,9 @@ function moduleIndex(artifact) {
   return { fileToDir, dirInfo }
 }
 
-function* fileEdges(imports) {
-  for (const [, parent, , target] of importEdges(imports)) for (const t of importTargetFiles(target)) yield [parent, t]
-}
-
-function bucketGraphs(edges, fileToDir, dirInfo, fileReasons) {
+function bucketGraphs(imports, fileToDir, dirInfo, fileReasons) {
   const graphs = new Map()
-  for (const [pf, tf] of edges) {
+  for (const [, pf, , target] of importEdges(imports)) for (const tf of importTargetFiles(target)) {
     const pd = fileToDir.get(pf)
     const td = fileToDir.get(tf)
     if (pd === undefined || td === undefined || pd === td) continue
@@ -176,7 +172,7 @@ export function collectWhy(files, targetKeys, reasonFilter = null, { deep = fals
 
     const { fileToDir, dirInfo } = moduleIndex(artifact)
     const fileReasons = invertReason(artifact.reason, consumerName)
-    const graphs = bucketGraphs(fileEdges(artifact.imports), fileToDir, dirInfo, fileReasons)
+    const graphs = bucketGraphs(artifact.imports, fileToDir, dirInfo, fileReasons)
     const isTerminal = (node) => TERMINAL_PACKAGES.has(dirInfo.get(node)?.name)
 
     const dirsByKey = new Map()

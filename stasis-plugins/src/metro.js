@@ -14,6 +14,7 @@ import { inScope, realReadFileSync, sourceBytes } from '@exodus/stasis-core/stat
 import { bundlerLookupOf, classifyExtension, classifyFormat, isPathWithin, metroFormat, splitNodeModulesPath } from '@exodus/stasis-core/util'
 
 const require = createRequire(import.meta.url)
+const resolveFrom = (dir, spec) => { try { return require.resolve(spec, { paths: [dir] }) } catch { return undefined } }
 
 const TRANSFORMER = fileURLToPath(new URL('./metro-transformer.js', import.meta.url))
 
@@ -43,12 +44,8 @@ const WORKER_TOOLCHAIN = 'babel.config.js, @babel/core, the RN preset + plugins'
 
 // Null without the RN CLI; a failing CLI throws, as under-attesting breaks frozen runs.
 function loadReactNativeConfig(projectDir) {
-  let cliPath
-  try {
-    cliPath = require.resolve('react-native/cli.js', { paths: [projectDir] })
-  } catch {
-    return null
-  }
+  const cliPath = resolveFrom(projectDir, 'react-native/cli.js')
+  if (cliPath === undefined) return null
   // As vanilla Node: with stasis's env or an inherited loader, it would join this capture nondeterministically.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('EXODUS_STASIS_') && key !== 'NODE_OPTIONS'))
   const res = spawnSync(process.execPath, [cliPath, 'config'], { cwd: projectDir, encoding: 'utf8', maxBuffer: 128 * 1024 * 1024, env })
@@ -198,13 +195,8 @@ export class StasisMetro {
 
   #captureAutoIncludes() {
     for (const specifier of AUTO_INCLUDES) {
-      let modPath
-      try {
-        modPath = require.resolve(specifier, { paths: [this.#projectDir] })
-      } catch {
-        continue
-      }
-      if (this.#stasis.seen.has(modPath) || !this.#within(modPath)) continue
+      const modPath = resolveFrom(this.#projectDir, specifier)
+      if (modPath === undefined || this.#stasis.seen.has(modPath) || !this.#within(modPath)) continue
       const source = realReadFileSync(modPath)
       const format = classifyFormat(modPath, { content: source })
       this.#record(modPath, source, { format: format ?? undefined, resource: format === undefined, reason: 'run' })

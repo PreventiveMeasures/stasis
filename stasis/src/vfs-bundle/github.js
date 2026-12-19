@@ -105,7 +105,6 @@ async function listedPackageManager(list, { directory, entries, where }) {
 
 async function subtreeEntries(client, list, { github, directory, packageManager, where }) {
   const pm = packageManagerOf('buildGitHubBundle', packageManager)
-  const names = async (path) => (await list(path)).map((entry) => entry.path)
   let listing
   try {
     listing = await list(directory)
@@ -114,7 +113,7 @@ async function subtreeEntries(client, list, { github, directory, packageManager,
   }
   if (!listsFile(listing, pm.lockfile)) return null
   const above = ancestorsOf(directory)
-  const aboveNames = () => Promise.all(above.map(names))
+  const aboveNames = () => Promise.all(above.map(async (path) => (await list(path)).map((entry) => entry.path)))
   if (!(await pm.alone(listing.map((entry) => entry.path), aboveNames))) return null
   const tree = (await list(above[0])).find((entry) => entry.path === posix.basename(directory) && entry.type === 'tree')?.sha
   if (tree === undefined) return null
@@ -151,15 +150,6 @@ function loneDirectory(entries) {
   return posix.extname(dir) !== '' || dir === '.' || posixPathEscapes(dir) ? undefined : dir
 }
 
-const refuses = (check) => {
-  try {
-    check()
-    return false
-  } catch {
-    return true
-  }
-}
-
 async function repoTree(name, { github, sha, tag, branch, directory, path, client, packageManager, own = false }, options) {
   // Refused as an entry (a Solidity directory) only once it is no such directory, unless refused whatever the entries.
   const lone = loneDirectory(options.entries)
@@ -167,7 +157,12 @@ async function repoTree(name, { github, sha, tag, branch, directory, path, clien
   try {
     checkAhead(name, packageManager, options)
   } catch (error) {
-    if (lone === undefined || refuses(() => checkAhead(name, packageManager, { ...options, entries: undefined }))) throw error
+    if (lone === undefined) throw error
+    try {
+      checkAhead(name, packageManager, { ...options, entries: undefined })
+    } catch {
+      throw error
+    }
     refused = error
   }
   checkRepo(name, { github, sha, tag, branch, directory, path })

@@ -9,7 +9,7 @@ import { excludedText } from '@exodus/stasis-core/policy'
 import { classifyExtension, classifyFormat, JS_EXTENSIONS, mdxFormat, nestedMap, relativeEscapes, stylesheetFormat, SPLIT_WASM, SUFFIXED_MODULE, upsert, WASM_EXT } from '@exodus/stasis-core/util'
 import { CSS_KINDS, createCssResolver, cssRequests, cssSpecifiers } from './css.js'
 import { resolveConditions } from './resolve-fields.js'
-import { inNodeModules, isFile, isPathRequest, locatePackage, outsideNodeModules, ownPackage, realpathOr, resolveTypescriptFallback, typescriptAliasTargets, typescriptSource } from './resolve-typescript.js'
+import { inNodeModules, isFile, isPathRequest, locatePackage, outsideNodeModules, ownPackage, realpathOr, resolveTypescriptFallback, tryResolve, typescriptAliasTargets, typescriptSource } from './resolve-typescript.js'
 import { RELATIVE_REQUEST } from './resolve-node.js'
 import { branchFolder, parseDefine } from './define.js'
 import { diskHost } from '@exodus/stasis-core/host'
@@ -742,13 +742,8 @@ export class Scan {
       const conditions = this.#nodeConditions('require')
       let named = false
       for (const spec of this.#spelledBy(file, s.pattern)) {
-        let childPath
-        try {
-          childPath = this.host.resolve(file, spec, conditions)
-        } catch {
-          continue // a directory, which names no file
-        }
-        if (!NATIVE_EXTS.has(extname(childPath))) continue
+        const childPath = tryResolve(file, spec, this.host, conditions)
+        if (childPath === undefined || !NATIVE_EXTS.has(extname(childPath))) continue // undefined: a directory, which names no file
         addChild({ kind: s.kind, spec, native: true }, conditions, pathToFileURL(childPath).toString(), childPath)
         named = true
       }
@@ -766,15 +761,10 @@ export class Scan {
       for (const target of [join(dir, 'package.json'), ...this.#prebuildsIn(dir)]) {
         const rel = relative(dirname(loader), target)
         const spec = rel.startsWith('.') ? rel : `./${rel}`
-        let childPath
-        try {
-          childPath = this.host.resolve(loader, spec, conditions)
-        } catch {
-          continue
-        }
+        const childPath = tryResolve(loader, spec, this.host, conditions)
         const native = extname(target) === NATIVE_EXT
         // A directory names no addon, whatever Node resolves it to.
-        if (extname(childPath) !== extname(target) || this.excludes?.(childPath) !== undefined) continue
+        if (childPath === undefined || extname(childPath) !== extname(target) || this.excludes?.(childPath) !== undefined) continue
         lent.push({ kind: 'require', spec, child: pathToFileURL(childPath).toString(), ...(native ? { native } : {}) })
       }
       if (lent.length > 0) loans.push({ parent: pathToFileURL(loader).toString(), key: [...conditions].join(', '), edges: lent })

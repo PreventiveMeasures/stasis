@@ -1,6 +1,7 @@
 import { posix } from 'node:path'
 
 import { ancestors } from '../loaders/paths.js'
+import { realpathOr } from '../resolve-typescript.js'
 import { loadMinimatch } from './glob.js'
 
 // Yarn 1.22.22's .yarnclean (autoclean's sortFilter and matchesFilter), on minimatch, for any package manager's tree:
@@ -52,12 +53,8 @@ export function yarnclean(host, cwd) {
     for (const { path, loc } of entries) if (negations.some((filter) => matches(filter, loc))) keep(path)
     // So is a link to either: pnpm links each package into its store, where Yarn's hoisted layout holds the package.
     const leadsToKept = (path) => {
-      try {
-        const real = vfs.realpath(path)
-        return kept.has(real) || holdingKept.has(real)
-      } catch {
-        return false
-      }
+      const real = realpathOr(path, vfs, null)
+      return kept.has(real) || holdingKept.has(real)
     }
     for (const { path, type } of kept.size === 0 ? [] : entries) if (type === 'symlink' && leadsToKept(path)) keep(path)
     const matched = new Set()

@@ -1352,7 +1352,7 @@ function walkPath(segments, root, from, ctx, options = {}) {
   const alternatives = new Map()
   const note = (key, answer) => {
     for (const [k, f] of answer.alternatives ?? [[null, answer.file]]) {
-      if (f !== undefined && ![...alternatives.values()].includes(f)) alternatives.set(freshKey(alternatives, k === null ? key : `${key}, ${k}`), f)
+      if (f !== undefined && !alternatives.values().some((v) => v === f)) alternatives.set(freshKey(alternatives, k === null ? key : `${key}, ${k}`), f)
     }
   }
   note([...branches[0].keyed.keys()][0], r)

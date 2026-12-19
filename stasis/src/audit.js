@@ -160,7 +160,7 @@ const byConsumerOrder = (a, b) => consumerRank(a) - consumerRank(b) || a.localeC
 function reasonCell(adv, reasonsByPkg, whyByPkg, reasonFilter) {
   const chains = whyByPkg !== null && adv.ecosystem === 'npm'
   const source = chains ? whyByPkg : reasonsByPkg
-  const parts = new Set(adv.versions.flatMap((v) => [...(source.get(keyOf(adv, v)) ?? [])]))
+  const parts = new Set(adv.versions.values().flatMap((v) => source.get(keyOf(adv, v)) ?? []))
   if (chains) {
     // Grouping re-unites a consumer's lines split across versions; within a group collectWhy's order stands.
     const byConsumer = Map.groupBy(parts, (line) => /^(.*?): /su.exec(line)?.[1] ?? '')

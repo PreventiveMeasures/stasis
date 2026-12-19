@@ -222,9 +222,7 @@ function findRemappingCandidates(currentDir, open, level, insideNodeModules, vis
     }
   }
 
-  const candidates = search.flatMap(([{ path, name }, seen]) => (isLibName(name)
-    ? findRemappingCandidates(path, path, level + 1, insideNodeModules, seen, host)
-    : findRemappingCandidates(path, open, level, insideNodeModules, seen, host)))
+  const candidates = search.flatMap(([{ path, name }, seen]) => findRemappingCandidates(path, isLibName(name) ? path : open, isLibName(name) ? level + 1 : level, insideNodeModules, seen, host))
 
   const windowStart = nextNestedWindow(open, currentDir)
   if (isCandidate || candidates.filter((c) => c.level === level && pathEq(c.windowStart, windowStart)).length > 1) {

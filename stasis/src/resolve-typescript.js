@@ -2,7 +2,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve as reso
 
 import { readText } from '@exodus/stasis-core/bundle-util'
 import { isTypeDeclaration, memoized, relativeEscapes, withoutBom } from '@exodus/stasis-core/util'
-import { diskHost } from '@exodus/stasis-core/host'
+import { diskHost, realpathOr as coreRealpathOr } from '@exodus/stasis-core/host'
 import { RELATIVE_REQUEST } from './resolve-node.js'
 import { hostMemo } from './vfs-bundle/lazy.js'
 
@@ -25,13 +25,10 @@ export function typescriptSiblings(name) {
 // Never completed by appending `.ts`; any other extension (`./x.service`) is, as tsc's candidate list has it.
 const NO_COMPLETION_EXTS = new Set([...TS_SIBLING_EXTS.keys(), '.ts', '.tsx', '.mts', '.cts', '.json'])
 
-export function realpathOr(path, host, fallback = path) {
-  try {
-    return host.realpath(path)
-  } catch {
-    return fallback
-  }
-}
+export const realpathOr = (path, host, fallback = path) => coreRealpathOr(path, fallback, host)
+
+// A miss (host.resolve throws) as undefined.
+export const tryResolve = (file, spec, host, conditions) => { try { return host.resolve(file, spec, conditions) } catch { return undefined } }
 
 export const isFile = (p, host = diskHost) => host.stat(p)?.isFile() ?? false
 export const isDir = (p, host = diskHost) => host.stat(p)?.isDirectory() ?? false
@@ -235,9 +232,8 @@ function resolveExtendsTarget(fromFile, target, host) {
     if (isFile(`${p}.json`, host)) return `${p}.json`
   } else {
     for (const cand of [target, `${target}.json`, `${target}/tsconfig.json`]) {
-      try {
-        return host.resolve(fromFile, cand)
-      } catch { /* not this spelling -- try the next */ }
+      const found = tryResolve(fromFile, cand, host)
+      if (found !== undefined) return found
     }
   }
   throw new Error(`tsconfig extends target not found: '${target}' (from ${fromFile})`)

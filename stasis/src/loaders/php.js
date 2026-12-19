@@ -388,7 +388,7 @@ export function resolveClassFile(fqcn, autoload, baseDir) {
   const ns = name.lastIndexOf('\\') + 1
   const psr0 = `${name.slice(0, ns).replace(/\\/gu, '/')}${name.slice(ns).replace(/_/gu, '/')}.php`
   const psr4 = (prefix) => `${name.slice(prefix.length).replace(/\\/gu, '/')}.php`
-  const matching = (map) => [...map].filter(([prefix]) => name.startsWith(prefix)).toSorted((a, b) => b[0].length - a[0].length)
+  const matching = (map) => map.entries().filter(([prefix]) => name.startsWith(prefix)).toArray().sort((a, b) => b[0].length - a[0].length)
   const candidates = [
     ...[autoload.classmap.get(name)].filter(Boolean),
     ...matching(autoload.psr4).flatMap(([prefix, dirs]) => dirs.map((dir) => within(dir, psr4(prefix)))),
@@ -491,10 +491,9 @@ export function phpClassDependencies(content) {
   addAll(/(?<![\w$\\])(\\?[\w\\]+)\s*::/giu)
   addAll(/#\[\s*(\\?[\w\\]+)/giu)
   for (const [header] of stripped.matchAll(/\b(?:class|interface|trait|enum)\b[^{;]*?\{/giu)) {
-    const ext = header.match(/\bextends\s+([\w\\\s,?]+?)(?:\bimplements\b|\{)/iu)
-    if (ext) for (const nm of ext[1].split(',')) add(nm)
-    const impl = header.match(/\bimplements\s+([\w\\\s,?]+?)\{/iu)
-    if (impl) for (const nm of impl[1].split(',')) add(nm)
+    for (const re of [/\bextends\s+([\w\\\s,?]+?)(?:\bimplements\b|\{)/iu, /\bimplements\s+([\w\\\s,?]+?)\{/iu]) {
+      for (const nm of header.match(re)?.[1].split(',') ?? []) add(nm)
+    }
   }
   // One quantifier with nothing after it keeps matching linear on adversarial input.
   addAll(/\bcatch\s*\(([^)$]*)/giu, '|')
