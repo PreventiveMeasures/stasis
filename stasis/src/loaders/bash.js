@@ -4,7 +4,8 @@ import { applyToDir, collectFromDisk, isFileIn, utf8Of } from './paths.js'
 
 // Where a command starts: a line, a list (`;`, `&&`, `||`, `&`, `|`), a substitution, a subshell or brace group, a
 // `case` arm's `)`, and past the keywords that open a command there (`if x; then source ./y`, `while ...; do ./z.sh`).
-const COMMAND_START = String.raw`(?:^|\n|;|&&?|\|\|?|\x60|\$?\(|\)|\{\s)\s*(?:(?:then|do|else|elif|if|while|until|exec|time|!)\s+)*`
+// Only blanks after an anchor: a newline is an anchor itself, and `\s*` there re-scanned each newline run (quadratic).
+const COMMAND_START = String.raw`(?:^|\n|;|&&?|\|\|?|\x60|\$?\(|\)|\{[ \t])[ \t]*(?:(?:then|do|else|elif|if|while|until|exec|time|!)[ \t]+)*`
 // The capture excludes backtick, `(` and `)` so a ref in a command substitution doesn't swallow its closing delimiter.
 const SOURCE_RE = new RegExp(`${COMMAND_START}(?:source|\\.)\\s+["']?([^\\s"';&|#\x60()]+)["']?`, 'gu')
 const EXEC_RE = new RegExp(`${COMMAND_START}(?:\\/usr\\/bin\\/env\\s+|\\/bin\\/|\\/usr\\/bin\\/)?(?:ba)?sh\\s+["']?([^\\s"';&|#\x60()]+)["']?`, 'gu')

@@ -1,6 +1,8 @@
 import { styleText } from 'node:util'
 
-const cell = (v) => String(v ?? '').replace(/[\r\n\u2028\u2029]+/gu, ' ')
+// A control or bidi character in a value from a bundle, a lockfile or an advisory would rewrite the line: shown escaped.
+const UNSAFE = /[\p{Cc}\p{Bidi_Control}]/gu
+const cell = (v) => String(v ?? '').replace(/[\r\n\u2028\u2029]+/gu, ' ').replace(UNSAFE, (c) => `\\u{${c.codePointAt(0).toString(16)}}`)
 
 const cellLines = (v, multiline) => (multiline ? String(v ?? '').split('\n').map((s) => cell(s)) : [cell(v)])
 

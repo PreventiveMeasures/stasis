@@ -219,3 +219,10 @@ test('buildBashTree drops self-references without reporting them missing', (t) =
   t.assert.equal(tree.resolutions.get('main.sh').size, 0)
   t.assert.deepStrictEqual(tree.missing, [])
 })
+
+test('extractBashCalls finds a ref after a newline or `$(` and stays linear over long newline runs', (t) => {
+  t.assert.deepStrictEqual(extractBashCalls('x=$(\n  source ./a.sh)\nfoo;\n\tbash ./b.sh\n'), ['./a.sh', './b.sh'])
+  const started = performance.now()
+  extractBashCalls(`${'\n'.repeat(200_000)}echo`)
+  t.assert.ok(performance.now() - started < 2000, 'each newline must not re-scan the run after it')
+})

@@ -1,9 +1,9 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 import { isValidRepoField } from '@exodus/stasis-core/bundle'
-import { checkoutCommit, parseGithubRepository } from '@exodus/stasis-core/bundle-util'
+import { checkoutCommit, parseGithubRepository, readRegularFileOrNull } from '@exodus/stasis-core/bundle-util'
 import { archiveIntegrity, isPlainObject, memoized, relativeEscapes, toPosix } from '@exodus/stasis-core/util'
 import { LockfileError, parseComposerLock } from '@preventive/lockfile/composer.js'
 import { isDir, isFile } from '../resolve-typescript.js'
@@ -110,7 +110,10 @@ function parseArgPath(code, start) {
   PHP_DIR_ANCHOR_RE.lastIndex = start
   const anchor = PHP_DIR_ANCHOR_RE.exec(code)
   const dirRelative = anchor !== null
-  const up = anchor?.[1] === '__DIR__' ? Number(anchor[2] ?? 1) : 0
+  // PHP refuses a level under 1; one past any path's depth climbs to the root all the same.
+  const levels = Math.min(Number(anchor?.[2] ?? 1), 4096)
+  if (levels < 1) return null
+  const up = anchor?.[1] === undefined ? 0 : anchor[1] === '__DIR__' ? levels : levels - 1
   let i = start
   if (anchor) {
     i = skipWs(code, PHP_DIR_ANCHOR_RE.lastIndex)
@@ -259,17 +262,30 @@ function parseGeneratedMap(content, vars, multi) {
   return out
 }
 
+// Null when absent or not JSON; an unreadable one (EACCES), a FIFO or `/dev/zero` throws rather than reading as absent.
 function readJsonIfExists(file) {
+  const buf = readRegularFileOrNull(file, file)
+  if (buf === null) return null
   try {
-    return JSON.parse(readFileSync(file, 'utf8'))
+    return JSON.parse(buf.toString('utf8'))
   } catch {
     return null
   }
 }
 
+// A list Composer reads (`files`, Laravel's `providers`): PHP decodes a JSON object to an array too, so its values count.
+const composerList = (value, what) => {
+  if (value === undefined || value === null) return []
+  const list = Array.isArray(value) ? value : isPlainObject(value) ? Object.values(value) : null
+  if (list === null || !list.every((item) => typeof item === 'string')) throw new Error(`${what} must be a list of strings`)
+  return list
+}
+
 function readComposerJson(baseDir) {
   const composerJson = readJsonIfExists(join(baseDir, 'composer.json'))
-  const vendorDir = normalizeProjectRel(baseDir, composerJson?.config?.['vendor-dir'] ?? 'vendor') ?? 'vendor'
+  const declared = composerJson?.config?.['vendor-dir'] ?? 'vendor'
+  if (typeof declared !== 'string') throw new Error('composer.json: config.vendor-dir must be a string')
+  const vendorDir = normalizeProjectRel(baseDir, declared) ?? 'vendor'
   return { composerJson, vendorDir }
 }
 
@@ -384,7 +400,7 @@ export function loadComposerAutoload(baseDir) {
     for (const [map, key] of [[psr4, 'psr-4'], [psr0, 'psr-0']]) {
       for (const [prefix, paths] of Object.entries(block[key] ?? {})) addDirs(map, prefix, [paths].flat().map(declared))
     }
-    for (const f of block.files ?? []) {
+    for (const f of composerList(block.files, 'composer.json: autoload.files')) {
       const rel = declared(f)
       if (rel) files.add(rel)
     }
@@ -394,9 +410,10 @@ export function loadComposerAutoload(baseDir) {
   const toRel = (abs) => projectRel(baseDir, abs) || null
   const generated = (name, multi) => {
     const file = join(baseDir, vendorDir, 'composer', name)
-    if (!existsSync(file)) return new Map()
+    const buf = readRegularFileOrNull(file, `${vendorDir}/composer/${name}`)
+    if (buf === null) return new Map()
     found = true
-    return parseGeneratedMap(readFileSync(file, 'utf8'), vars, multi)
+    return parseGeneratedMap(buf.toString('utf8'), vars, multi)
   }
   for (const [name, map] of [['autoload_psr4.php', psr4], ['autoload_namespaces.php', psr0]]) {
     for (const [prefix, dirs] of generated(name, true)) addDirs(map, prefix, dirs.map(toRel))
@@ -454,9 +471,9 @@ export function loadLaravelProviderFiles(baseDir, autoload, packages = loadCompo
   if (existsSync(join(baseDir, 'bootstrap', 'providers.php'))) files.add('bootstrap/providers.php')
   if (!autoload) return [...files]
 
-  const fqcns = new Set(readComposerJson(baseDir).composerJson?.extra?.laravel?.providers ?? [])
+  const fqcns = new Set(composerList(readComposerJson(baseDir).composerJson?.extra?.laravel?.providers, 'composer.json: extra.laravel.providers'))
   for (const pkg of packages) {
-    for (const fqcn of pkg.extra?.laravel?.providers ?? []) fqcns.add(fqcn)
+    for (const fqcn of composerList(pkg.extra?.laravel?.providers, `${pkg.name}: extra.laravel.providers`)) fqcns.add(fqcn)
   }
   for (const fqcn of fqcns) {
     const file = resolveClassFile(fqcn, autoload, baseDir)
