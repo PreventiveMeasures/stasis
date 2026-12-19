@@ -267,6 +267,8 @@ function initState(root) {
   unheldAddons.clear()
 }
 
+const entryURL = (specifier) => (specifier.startsWith('file:') ? specifier : pathToFileURL(resolvePath(specifier)).toString())
+
 function initStateFromPackage(url) {
   const pkg = findPackageJSON(url)
   assert.equal(basename(pkg), 'package.json')
@@ -389,9 +391,10 @@ function resolve(specifier, context, nextResolve) {
     return res
   }
 
-  // Full-scope load serves the entry from the bundle, so state must exist before nextResolve.
+  // Full-scope load serves the entry from the bundle, so state must exist before nextResolve. Found from the entry,
+  // as a capture finds it, so a run from another cwd loads the root it recorded to.
   if (!state && !parentURL && process.env.EXODUS_STASIS_BUNDLE === 'load'
-      && process.env.EXODUS_STASIS_SCOPE !== 'node_modules') initState(process.cwd())
+      && process.env.EXODUS_STASIS_SCOPE !== 'node_modules') initState(dirname(fileURLToPath(entryURL(specifier))))
 
   const loadMode = state?.config.loadBundle
   // inScope's inNodeModules(), not a raw substring: a symlinked workspace source is read from disk.
@@ -401,7 +404,7 @@ function resolve(specifier, context, nextResolve) {
     if (parentURL && !specifier.startsWith('file:')) {
       ({ url, format } = state.getImport(parentURL, specifier, { conditions, importAttributes }))
     } else {
-      url = specifier.startsWith('file:') ? specifier : pathToFileURL(resolvePath(specifier)).toString()
+      url = entryURL(specifier)
       // A forked child's main module isn't a declared CLI entry (getFile still fails closed).
       if (!parentURL && !forkedChild) state.assertEntry(url)
       format = state.getFormat(url)

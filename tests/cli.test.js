@@ -402,6 +402,33 @@ describe('stasis run CLI (spawned, concurrent)', { concurrency: CONCURRENCY }, (
     t.assert.doesNotMatch(r.stderr, /Stasis config already loaded/, 'outer root must not re-detect the bundle')
   }))
 
+  test('run --bundle=load finds the root from the entry, as the capture does, whatever the cwd', withTmp(async (t, tmp) => {
+    // Regression: a full-scope load walked up from the cwd, not the entry, so run from elsewhere it found no root
+    // or the repo's, which holds no bundle.
+    mkdirSync(join(tmp, 'repo', '.git'), { recursive: true })
+    writeFileSync(join(tmp, 'repo', 'package.json'), JSON.stringify({ name: 'root', version: '1.0.0' }))
+    const foo = join(tmp, 'repo', 'packages', 'foo')
+    mkdirSync(join(foo, 'src'), { recursive: true })
+    mkdirSync(join(tmp, 'elsewhere'))
+    writeFileSync(join(foo, 'package.json'), JSON.stringify({ name: 'foo', version: '1.0.0', type: 'module' }))
+    writeFileSync(join(foo, 'src', 'entry.js'), "import { hello } from './hello.js'\nconsole.log(hello)\n")
+    writeFileSync(join(foo, 'src', 'hello.js'), "export const hello = 'HELLO-ENTRY-ROOT'\n")
+    writeFileSync(join(foo, 'stasis.config.json'), JSON.stringify({ scope: 'full' }))
+
+    const entry = join('..', 'repo', 'packages', 'foo', 'src', 'entry.js')
+    const save = await run(['run', '--lock=add', '--bundle=add', entry], { cwd: join(tmp, 'elsewhere') })
+    t.assert.equal(save.status, 0, `save stderr: ${save.stderr}`)
+    t.assert.ok(existsSync(join(foo, 'stasis.code.br')), 'bundle written under the leaf package')
+
+    rmSync(join(foo, 'src'), { recursive: true })
+    const loads = [[join(tmp, 'elsewhere'), entry], [join(tmp, 'repo'), join('packages', 'foo', 'src', 'entry.js')]]
+    const results = await Promise.all(loads.map(([cwd, path]) => run(['run', '--lock=frozen', '--bundle=load', path], { cwd })))
+    for (const [i, r] of results.entries()) {
+      t.assert.equal(r.status, 0, `load from ${loads[i][0]} stderr: ${r.stderr}`)
+      t.assert.match(r.stdout, /HELLO-ENTRY-ROOT/)
+    }
+  }))
+
   test('run --bundle=load with an explicit --bundle-file resolves the root consistently in a monorepo', withTmp(async (t, tmp) => {
     // Regression: an explicit --bundle-file (or EXODUS_STASIS_BUNDLE_FILE) is a rootDir-INDEPENDENT
     // path -- it reads the same file at every candidate root. As a root-detection signal it therefore
