@@ -13,16 +13,52 @@ import { nameErrors } from './toml.js'
 
 const LITERAL = String.raw`(['"])((?:\\[\s\S]?|(?!\1)[^\\])*)\1?`
 const LITERAL_RE = new RegExp(LITERAL, 'uy')
+const HEREDOC = String.raw`<<<[ \t]*["']?(\w+)[^\n]*(?:\n(?![ \t]*\3(?!\w))[^\n]*)*(?:\n[ \t]*\3[^\n]*)?`
 const NON_CODE_RE = new RegExp([
   LITERAL,
   // `#[` is a PHP 8 attribute, code.
   String.raw`//[^\n]*|#(?!\[)[^\n]*|/\*[\s\S]*?(?:\*/|$)`,
-  String.raw`<<<[ \t]*["']?(\w+)[^\n]*(?:\n(?![ \t]*\3(?!\w))[^\n]*)*(?:\n[ \t]*\3[^\n]*)?`,
+  HEREDOC,
 ].join('|'), 'gu')
+
+// In PHP mode, what may hold a `?>` that doesn't close it (a string, a block comment, a heredoc), then the `?>`; a line
+// comment ends at one, as PHP's does.
+const PHP_MODE_RE = new RegExp([
+  LITERAL,
+  String.raw`//(?:(?!\?>)[^\n])*|#(?!\[)(?:(?!\?>)[^\n])*|/\*[\s\S]*?(?:\*/|$)`,
+  HEREDOC,
+  String.raw`\?>`,
+].join('|'), 'gu')
+// `<?` too, a short open tag: taking one for code at worst finds a file too many, never misses a require.
+const OPEN_TAG_RE = /<\?(?:php|=)?/giu
+const blank = (text) => text.replace(/[^\n]/gu, ' ')
+
+// The inline HTML before the first open tag and after each `?>`, blanked: else an apostrophe in it ("Don't") opens a
+// string that hides the code after it. Content with no open tag is all code, as a fragment of one is.
+function blankInlineHtml(content) {
+  OPEN_TAG_RE.lastIndex = 0
+  if (!OPEN_TAG_RE.test(content)) return content
+  let out = ''
+  let pos = 0
+  while (pos < content.length) {
+    OPEN_TAG_RE.lastIndex = pos
+    const open = OPEN_TAG_RE.exec(content)
+    if (open === null) return out + blank(content.slice(pos))
+    out += blank(content.slice(pos, OPEN_TAG_RE.lastIndex))
+    pos = OPEN_TAG_RE.lastIndex
+    let close
+    for (PHP_MODE_RE.lastIndex = pos; (close = PHP_MODE_RE.exec(content)) !== null && close[0] !== '?>';);
+    if (close === null) return out + content.slice(pos)
+    // A `?>` ends a statement, as a `;` does.
+    out += `${content.slice(pos, close.index)}; `
+    pos = PHP_MODE_RE.lastIndex
+  }
+  return out
+}
 
 // Newlines kept so offsets stay the input's.
 const maskNonCode = (content, keepStrings) =>
-  content.replace(NON_CODE_RE, (token, quote) => (keepStrings && quote !== undefined ? token : token.replace(/[^\n]/gu, ' ')))
+  blankInlineHtml(content).replace(NON_CODE_RE, (token, quote) => (keepStrings && quote !== undefined ? token : blank(token)))
 
 // Only `\\` and the closing quote unescaped, as PHP's single quotes do: good enough for path values.
 function literalAt(code, pos) {

@@ -79,6 +79,17 @@ test('extractPhpImports ignores require keywords inside a heredoc', (t) => {
   t.assert.deepStrictEqual(extractPhpImports(src), ['./real.php'])
 })
 
+test('extractPhpImports reads inline HTML as no code, and a `?>` as ending a line comment', (t) => {
+  // Regression: an apostrophe in the HTML around a PHP block ("Don't") opened a string running into the next block,
+  // so its require was skipped and the file left out of the bundle without a warning.
+  t.assert.deepStrictEqual(extractPhpImports("<p>Don't miss our sale</p>\n<?php require __DIR__ . '/footer.php'; ?>\n"), ['./footer.php'])
+  t.assert.deepStrictEqual(extractPhpImports("<?php // note ?> it's html\n<?php require 'a.php'; ?>"), ['a.php'])
+  t.assert.deepStrictEqual(extractPhpImports("<?php # note ?> it's html\n<?= include 'b.php' ?><? require 'c.php' ?>"), ['b.php', 'c.php'])
+  // A `?>` in a string, a block comment or a heredoc closes nothing; HTML names nothing.
+  t.assert.deepStrictEqual(extractPhpImports("<?php $s = '?>'; /* ?> */ require 'd.php'; ?>\n<p>require 'not.php';</p>"), ['d.php'])
+  t.assert.deepStrictEqual(extractPhpImports("<?php\necho <<<EOT\n?> require 'in.php'\nEOT;\nrequire 'e.php';\n"), ['e.php'])
+})
+
 test('the non-code lexer is linear on adversarial unterminated input (ReDoS guard)', (t) => {
   // A backtracking regex over unterminated heredocs/strings hangs here (O(n^2));
   // the hand-written linear scanner returns immediately. If this ever starts
