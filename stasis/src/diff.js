@@ -1,4 +1,4 @@
-import { ATTESTED_METADATA, compareText, extSetsEqual, importEdges, importTargetFiles, moduleFileKey, REPO_FIELDS, sameAttested, sameGithub, sortPaths, upsert } from '@exodus/stasis-core/util'
+import { ATTESTED_METADATA, compareText, dependencyEcosystem, ecosystemFamily, extSetsEqual, importEdges, importTargetFiles, moduleFileKey, REPO_FIELDS, sameAttested, sameGithub, sortPaths, upsert } from '@exodus/stasis-core/util'
 
 // Never reads disk: a bundle's files are re-hashed to SRI digests by the injected `hash`.
 
@@ -52,6 +52,9 @@ export function diffArtifacts(left, right, { imports = false, hash } = {}) {
     }
     // A dependency's repo picks the GitHub advisories audit asks, so a change to it is one to review.
     if (!reposAgree(l.repo, r.repo)) changes.repoChange = { from: l.repo, to: r.repo }
+    // So does its ecosystem, which also picks whether audit sweeps it at all; npm's own from a directory is a directoryChange.
+    const [le, re] = [l, r].map(({ ecosystem }) => dependencyEcosystem(dir, ecosystem ?? undefined) ?? null)
+    if (ecosystemFamily(le) !== ecosystemFamily(re)) changes.ecosystemChange = { from: le, to: re }
     for (const field of ATTESTED_METADATA) {
       if (!sameAttested(field, l[field], r[field])) changes[`${field}Change`] = { from: l[field], to: r[field] }
     }
@@ -136,10 +139,11 @@ const repoLabel = ({ github, commit, directory, private: stamped }) => `${github
 
 const patchLabel = (patch) => (patch ? `${patch.integrity}${patch.file ? ` (${patch.file})` : ''}` : 'none')
 
-function describeModuleChange({ name, versionChange, nameChange, repoChange, directoryChange, integrityChange, patchChange }) {
+function describeModuleChange({ name, versionChange, nameChange, ecosystemChange, repoChange, directoryChange, integrityChange, patchChange }) {
   const segs = []
   if (versionChange) segs.push(`${versionChange.from} -> ${versionChange.to}`)
   if (nameChange) segs.push(`name ${nameChange.from} -> ${nameChange.to}`)
+  if (ecosystemChange) segs.push(`ecosystem ${ecosystemChange.from ?? 'none'} -> ${ecosystemChange.to ?? 'none'}`)
   if (repoChange) segs.push(`repo ${repoLabel(repoChange.from)} -> ${repoLabel(repoChange.to)}`)
   if (directoryChange) segs.push(`directory ${directoryChange.from ?? 'none'} -> ${directoryChange.to ?? 'none'}`)
   if (integrityChange) segs.push(`integrity ${integrityChange.from ?? 'none'} -> ${integrityChange.to ?? 'none'}`)

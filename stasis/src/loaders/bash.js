@@ -2,10 +2,11 @@
 
 import { applyToDir, collectFromDisk, isFileIn, utf8Of } from './paths.js'
 
+// Only blanks after the anchor: a newline is an anchor itself, and `\s*` there re-scanned each newline run (quadratic).
 // The capture excludes backtick, `(` and `)` so a ref in a command substitution doesn't swallow its closing delimiter.
-const SOURCE_RE = /(?:^|\n|;|&&|\|\||`|\$\()\s*(?:source|\.)\s+["']?([^\s"';&|#`()]+)["']?/gu
-const EXEC_RE = /(?:^|\n|;|&&|\|\||`|\$\()\s*(?:\/usr\/bin\/env\s+|\/bin\/|\/usr\/bin\/)?(?:ba)?sh\s+["']?([^\s"';&|#`()]+)["']?/gu
-const DIRECT_RE = /(?:^|\n|;|&&|\|\||`|\$\()\s*["']?(\.\.?\/[^\s"';&|#`()]+\.(?:sh|bash))["']?/gu
+const SOURCE_RE = /(?:^|\n|;|&&|\|\||`|\$\()[ \t]*(?:source|\.)\s+["']?([^\s"';&|#`()]+)["']?/gu
+const EXEC_RE = /(?:^|\n|;|&&|\|\||`|\$\()[ \t]*(?:\/usr\/bin\/env\s+|\/bin\/|\/usr\/bin\/)?(?:ba)?sh\s+["']?([^\s"';&|#`()]+)["']?/gu
+const DIRECT_RE = /(?:^|\n|;|&&|\|\||`|\$\()[ \t]*["']?(\.\.?\/[^\s"';&|#`()]+\.(?:sh|bash))["']?/gu
 const COMMENT_RE = /^# Depends on: ([^ ]+\.(?:sh|bash))( |$)/gmu
 // Pins a dynamically sourced (`$VAR`) file; `source=/dev/null` is shellcheck's "don't follow".
 const SHELLCHECK_SOURCE_RE = /#\s*shellcheck\s[^\n]*?\bsource=["']?([^\s"'#]+)["']?/gu

@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7603,3 +7603,34 @@ cliTest('CLI: stasis bundle --package-json includes module manifests; rejected f
 describe('stasis CLI (spawned, concurrent)', { concurrency: CONCURRENCY }, () => {
   for (const args of cliTests) test(...args)
 })
+
+test('bundleCommand replaces a file at the output whole, keeping its mode, and writes through a link, as to /dev/stdout', withTmp(async (t, tmp) => {
+  const entries = (path) => [...Bundle.parse(brotliDecompressSync(readFileSync(path)).toString()).entries]
+  const outPath = join(tmp, 'out.code.br')
+  writeFileSync(outPath, 'old\n', { mode: 0o600 })
+  linkSync(outPath, join(tmp, 'other-name'))
+  await bundleCommand({ cwd: join(fixtures, 'basic'), entries: ['src/A.sol'], output: outPath })
+  t.assert.deepStrictEqual(entries(outPath), ['src/A.sol'])
+  t.assert.equal(lstatSync(outPath).mode & 0o777, 0o600)
+  // A new file, renamed over the old: a reader never meets half of it.
+  t.assert.equal(readFileSync(join(tmp, 'other-name'), 'utf8'), 'old\n')
+  t.assert.deepStrictEqual(readdirSync(tmp).toSorted(), ['other-name', 'out.code.br'])
+  const target = join(tmp, 'target.code.br')
+  symlinkSync(target, join(tmp, 'linked.code.br'))
+  await bundleCommand({ cwd: join(fixtures, 'basic'), entries: ['src/A.sol'], output: join(tmp, 'linked.code.br') })
+  t.assert.ok(lstatSync(join(tmp, 'linked.code.br')).isSymbolicLink())
+  t.assert.deepStrictEqual(entries(target), ['src/A.sol'])
+}))
+
+test('buildBundle refuses an entry spelled inside the root that a link leads out of it, as any file outside is', withTmp(async (t, tmp) => {
+  const cwd = join(tmp, 'app')
+  mkdirSync(join(cwd, 'pages'), { recursive: true })
+  mkdirSync(join(tmp, 'outside'))
+  writeFileSync(join(tmp, 'outside', 'creds.js'), 'export const token = "secret"\n')
+  writeFileSync(join(tmp, 'package.json'), '{"name":"above","version":"1.0.0","type":"module"}\n')
+  writeFileSync(join(cwd, 'package.json'), '{"name":"app","version":"1.0.0","type":"module"}\n')
+  writeFileSync(join(cwd, 'stasis.config.json'), '{}\n')
+  writeFileSync(join(cwd, 'index.js'), 'export {}\n')
+  symlinkSync(join(tmp, 'outside'), join(cwd, 'pages', 'ext'), 'dir')
+  await t.assert.rejects(() => buildBundle({ cwd, entries: ['index.js', 'pages/ext/creds.js'] }), /pages\/ext\/creds\.js is outside the project root/u)
+}))

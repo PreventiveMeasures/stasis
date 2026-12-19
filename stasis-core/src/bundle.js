@@ -65,6 +65,11 @@ function legacyModules(sources) {
   return modules
 }
 
+// A lone surrogate hashes as U+FFFD's bytes, so a tampered file would match the lockfile while V8 runs other code.
+export function assertWellFormed(content, file) {
+  if (typeof content === 'string' && !content.isWellFormed()) assert(false, `bundle: file ${JSON.stringify(file)} holds content that is not well-formed Unicode`)
+}
+
 function contentsLocked() {
   throw new Error('bundle: file contents are not retained by this contents-free Bundle')
 }
@@ -286,6 +291,7 @@ export class Bundle {
     const parts = v1 ? parseParts(json, BUNDLE)
       : parseParts({ ...json, entries: undefined, entryOptions: undefined, executable: undefined }, BUNDLE, legacyModules(json.sources))
     if (!contents) for (const [dir, info] of parts.modules) parts.modules.set(dir, lockModule(dir, info))
+    else for (const info of parts.modules.values()) for (const [rel, content] of Object.entries(info.files)) assertWellFormed(content, rel)
     return new Bundle({
       ...parts,
       version: json.version,

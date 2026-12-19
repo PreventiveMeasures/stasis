@@ -695,7 +695,9 @@ A string literal's `require.resolve('x')` resolves as `require('x')` does, and
 its target is bundled: `@tailwindcss/node` registers the loader it names that
 way. `new URL('./x.wasm', import.meta.url)` bundles the file it names, code
 scanned as a module and anything else as a
-[resource](#resources-and-manifests). A miss of either is no failure. Neither
+[resource](#resources-and-manifests), but never an env file (`.env`,
+`.env.*`, `*.env`, which hold secrets and a run reads as absent) or a name no
+bundle may carry (see [file formats](file-formats.md)). A miss of either is no failure. Neither
 is followed under `--metro`, in the app or in what the build runs in Node (see
 [Metro](#metro---metro)): React Native's toolchain names by
 `require.resolve()` the files Metro bundles (`InitializeCore`, the polyfills),
@@ -942,7 +944,8 @@ in `dependencies`, `peerDependencies` or `devDependencies`, from the nearest
 `node_modules` holding them, none above the project root; and `react-native`.
 No `react-native.config.js` is read: a package it disables is carried anyway,
 one it adds from elsewhere isn't. Each one's whole tree is carried except the
-JS and TypeScript Metro's graph owns, docs, secrets, build output (`build`,
+JS and TypeScript Metro's graph owns, docs, secrets, names no bundle may carry
+(`.npmrc`, `.yarnrc`, a pnpmfile and the like), build output (`build`,
 `.gradle`, `.cxx`, `Pods`, `DerivedData`, nested `node_modules`) and prebuilt
 binaries; so are its codegen specs, the `.js`, `.jsx`, `.ts` and `.tsx`
 modules (not `.d.ts`) named `Native…` or `…NativeComponent` under the

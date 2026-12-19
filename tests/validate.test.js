@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import { AssertionError } from 'node:assert'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
@@ -647,6 +648,29 @@ test('tarballFiles and fetchPackage: a package\'s files as upstream fetches its 
   // Held to the integrity a lockfile locks it with, in place of its registry's: refused where another.
   t.assert.deepStrictEqual([...(await fetchPackage('npm', 'stasis-validate-fixture', '1.0.0', integrity)).keys()], ['index.js', 'lib/a.js'])
   await t.assert.rejects(fetchPackage('npm', 'stasis-validate-fixture', '1.0.0', SRI), (error) => fetchFailure(error) === 'integrity-mismatch')
+})
+
+test('fetchPackage binds a lockfile\'s integrity to the registry before reading npm\'s cache, where anything may sit under it', async (t) => {
+  const published = await compress(pack([{ name: 'package/index.js', data: bytes('published') }]), 'gzip')
+  const planted = await compress(pack([{ name: 'package/index.js', data: bytes('planted') }]), 'gzip')
+  const integrityOf = (tgz) => `sha512-${createHash('sha512').update(tgz).digest('base64')}`
+  const cache = mkdtempSync(join(tmpdir(), 'stasis-npm-cache-'))
+  t.after(() => rmSync(cache, { recursive: true, force: true }))
+  const hex = createHash('sha512').update(planted).digest('hex')
+  const at = join(cache, '_cacache', 'content-v2', 'sha512', hex.slice(0, 2), hex.slice(2, 4))
+  mkdirSync(at, { recursive: true })
+  writeFileSync(join(at, hex.slice(4)), planted)
+  const previous = process.env.npm_config_cache
+  process.env.npm_config_cache = cache
+  t.after(() => (previous === undefined ? delete process.env.npm_config_cache : (process.env.npm_config_cache = previous)))
+  const tarball = 'https://registry.npmjs.org/stasis-validate-planted/-/stasis-validate-planted-1.0.0.tgz'
+  t.mock.method(globalThis, 'fetch', async (input) => {
+    const url = String(input)
+    if (url === 'https://registry.npmjs.org/stasis-validate-planted/1.0.0') return Response.json({ name: 'stasis-validate-planted', version: '1.0.0', dist: { tarball, integrity: integrityOf(published) } })
+    if (url === tarball) return new Response(published)
+    return Response.json({ error: 'Not found' }, { status: 404 })
+  })
+  await t.assert.rejects(fetchPackage('npm', 'stasis-validate-planted', '1.0.0', integrityOf(planted)), (error) => fetchFailure(error) === 'integrity-mismatch')
 })
 
 // The repository as fakeClient serves it, with what `stasis validate` reads beside its trees: a file at

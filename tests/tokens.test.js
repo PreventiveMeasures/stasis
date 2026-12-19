@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { auditTokens, npmrcToken, withNpmToken } from '../stasis/src/cmd/tokens.js'
+import { auditTokens, githubToken, npmrcToken, withNpmToken } from '../stasis/src/cmd/tokens.js'
 import { NOT_UTF8_NPMRC, NPM_TOKEN, OTHER_NPM_TOKEN, npmTokenVars, tokenHome, withoutNpmTokenVars } from './tokens.helper.js'
 
 test("auditTokens reads ~/.audit/config.json's token and npmToken, and nothing of a file it cannot", async (t) => {
@@ -101,4 +101,12 @@ test("withNpmToken gives the npm client, as a fallback where process.env gives i
   process.env.NPM_TOKEN = 'npm-env'
   t.assert.deepStrictEqual(await seen(audited), { given: 'given', during: [undefined, '', 'npm-env'], after: [undefined, '', 'npm-env'] }, "the environment's first")
   t.assert.deepStrictEqual((await seen(notUtf8)).during, [undefined, '', 'npm-env'], '~/.npmrc not read where the environment gives one')
+})
+
+test('githubToken trims GITHUB_TOKEN, and refuses one that is no token without printing it', (t) => {
+  t.assert.equal(githubToken({ env: { GITHUB_TOKEN: 'ghp_abc123\r\n' }, home: '/nonexistent' }), 'ghp_abc123')
+  t.assert.equal(githubToken({ env: {}, home: '/nonexistent' }), null)
+  for (const value of ['ghp_abc 123', ' ', 'ghp_\u00e9']) {
+    t.assert.throws(() => githubToken({ env: { GITHUB_TOKEN: value }, home: '/nonexistent' }), (error) => error.message.startsWith('GITHUB_TOKEN is not a token') && !error.message.includes('ghp_'))
+  }
 })

@@ -642,3 +642,12 @@ test('diffArtifacts reports a dependency repo change, but not a repo one side do
     t.assert.ok(!hasDifferences(diffArtifacts(withRepo(left), withRepo(right), HASH)), why)
   }
 })
+
+test('diffArtifacts reports a dependency\'s ecosystem change, which picks whether audit sweeps it, an unset one npm under node_modules', (t) => {
+  const at = (ecosystem) => ({ version: 0, config: { scope: 'node_modules' }, modules: { 'node_modules/x': { name: 'x', version: '1.0.0', ...(ecosystem && { ecosystem }), files: { 'i.js': 'sha512-a' } } } })
+  const diff = diffArtifacts(lockOf(at('npm')), lockOf(at('cargo-git')))
+  t.assert.deepStrictEqual(diff.modules.changed, [{ dir: 'node_modules/x', name: 'x', ecosystemChange: { from: 'npm', to: 'cargo-git' } }])
+  t.assert.ok(hasDifferences(diff))
+  t.assert.match(formatDiffStat(diff), /ecosystem npm -> cargo-git/u)
+  t.assert.deepStrictEqual(diffArtifacts(lockOf(at(undefined)), lockOf(at('npm'))).modules.changed, [])
+})

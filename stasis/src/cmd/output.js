@@ -1,13 +1,10 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { resolve } from 'node:path'
 
 import { compressBundle } from '@exodus/stasis-core/brotli'
+import { writeFileAtomic } from '@exodus/stasis-core/state-util'
 import { BUNDLE_FORMATS, CONFIG_FILE, defaultBundleName, formatOf, isGzip, isTgzName, misnamedTgz } from '@exodus/stasis-core/util'
 
-export function writeFile(abs, data) {
-  mkdirSync(dirname(abs), { recursive: true })
-  writeFileSync(abs, data)
-}
+export const writeFile = writeFileAtomic
 
 export function writeOutput(cwd, target, data) {
   if (target !== '-' && isTgzName(target) !== isGzip(data)) throw new Error(isTgzName(target) ? `${target}: only a .stasis.tgz may have this name` : misnamedTgz(target))
