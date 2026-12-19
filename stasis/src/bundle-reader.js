@@ -3,7 +3,7 @@ import { pipeline } from 'node:stream/promises'
 import { createBrotliDecompress } from 'node:zlib'
 
 import { trailingJunkError } from '@exodus/stasis-core/brotli'
-import { Bundle, assertWellFormed } from '@exodus/stasis-core/bundle'
+import { Bundle } from '@exodus/stasis-core/bundle'
 import { assert } from '@exodus/stasis-core/util'
 
 import { JsonStreamParser } from './json-stream.js'
@@ -35,7 +35,6 @@ export async function readBundle(source, { onFile, signal } = {}) {
       const file = Bundle.fileKeyAt(path)
       if (file === undefined) return contents
       assert(!delivered.has(file), `bundle carries file '${file}' twice`)
-      assertWellFormed(contents, file)
       const format = formats.get(file)
       delivered.set(file, format)
       pending.push([file, contents, format])

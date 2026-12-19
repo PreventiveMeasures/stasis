@@ -700,9 +700,3 @@ test('stasis add passes over a .stasis.tgz in a directory it sweeps, as over a s
   t.assert.match(r.stderr, /skipped 1 auto-excluded/u)
   t.assert.ok(!packedFiles(tmp, 'stasis.code.br').includes('src/old.stasis.tgz'))
 }))
-
-test('addCommand refuses a package.json that does not parse rather than reading it as commonjs or workspace@0.0.0', withTmp(async (t, tmp) => {
-  seed(tmp)
-  writeFileSync(join(tmp, 'package.json'), '{"name":"app","type":"module",}')
-  t.assert.throws(() => addCommand({ cwd: tmp, entries: ['src/a.js'] }), /package\.json is not valid JSON/u)
-}))

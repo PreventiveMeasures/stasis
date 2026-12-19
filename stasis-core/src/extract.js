@@ -84,11 +84,6 @@ function applyMode(abs, exec) {
   // Never chmod through a symlink: +x on a link's target could make an arbitrary file outside outDir runnable.
   if (stats.isSymbolicLink()) return
   const perms = stats.mode & 0o7777
-  // Nor a file in place with other names (pnpm's store, shared by every project): left as is, unless setuid and the like.
-  if (stats.nlink > 1) {
-    if (perms & 0o7000) throw new Error('a hard link')
-    return
-  }
   const rwx = perms & 0o777
   // Execute wherever readable, with owner-execute as a floor so an aggressive umask can't defeat it.
   const want = exec ? rwx | ((rwx & 0o444) >> 2) | 0o100 : rwx & ~EXECUTE_BITS
@@ -180,7 +175,7 @@ export function extractCommand({ cwd = process.cwd(), bundleFile, output, lock: 
 
   const withModes = withLockfile && canObserveExecuteBits()
   let chmodFailures = 0
-  for (const { abs, content, exec, file } of writes) {
+  for (const { abs, content, exec } of writes) {
     if (!inPlace.has(abs)) {
       mkdirSync(dirname(abs), { recursive: true })
       // Exclusive: a file that appeared since the check, or one a case-insensitive disk folds onto another, fails.
@@ -190,9 +185,7 @@ export function extractCommand({ cwd = process.cwd(), bundleFile, output, lock: 
     // Tolerated per file: a mode-less filesystem (vfat/exFAT/CIFS) accepts the write and rejects the chmod.
     try {
       applyMode(abs, exec)
-    } catch (cause) {
-      // Only a mode bit's loss is tolerated: setuid, setgid or sticky left on a file in place is refused.
-      if ((lstatSync(abs, { throwIfNoEntry: false })?.mode ?? 0) & 0o7000) throw new Error(`extract: could not clear the setuid, setgid or sticky bit of ${file}`, { cause })
+    } catch {
       chmodFailures += 1
     }
   }

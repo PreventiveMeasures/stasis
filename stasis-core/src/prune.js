@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path'
 
 import { Lockfile } from './lockfile.js'
@@ -186,8 +186,7 @@ export function prune({ root = process.cwd() } = {}) {
   root = resolve(root)
   // In a workspace a dep legitimately links to a sibling package's source dir, so the boundary widens to it.
   const workspace = existsSync(join(root, 'pnpm-workspace.yaml'))
-  // A linked one is skipped here too: walked, its link's target (outside the project, say) would be pruned.
-  const nmRoots = workspace ? nodeModulesDirs(root) : [join(root, 'node_modules')].filter((dir) => !lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink())
+  const nmRoots = workspace ? nodeModulesDirs(root) : [join(root, 'node_modules')]
   const boundary = workspace ? root : join(root, 'node_modules')
   const ctx = {
     root,
@@ -246,8 +245,7 @@ export function prune({ root = process.cwd() } = {}) {
   for (const [i, { full, text }] of toMinimize.entries()) {
     // Write+rename, never in place: a dep's package.json is often a hardlink into pnpm's store (shared inode).
     const tmp = `${full}.stasis-${process.pid}-${i}.tmp`
-    // `wx`: a link planted at the temp name is refused, never written through.
-    writeFileSync(tmp, text, { flag: 'wx' })
+    writeFileSync(tmp, text)
     renameSync(tmp, full)
   }
 

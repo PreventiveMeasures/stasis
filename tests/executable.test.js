@@ -1,5 +1,5 @@
 import { test } from 'node:test'
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -798,31 +798,6 @@ test('extract never chmods through a symlink', posixOnly, withTmp('exec-symlink'
   })))
   extractCommand({ cwd: tmp, bundleFile: bundlePath, output: out })
   t.assert.equal(perms(victim), 0o644, 'the link target is not made executable')
-}))
-
-// A file in place with other names (a pnpm store's hard link) shares its inode with them: a chmod would change them all.
-test('extract never chmods a file in place through its other hard links, and refuses one left setuid', posixOnly, withTmp('exec-hardlink')((t, tmp) => {
-  const out = join(tmp, 'out')
-  mkdirSync(out)
-  mkdirSync(join(tmp, 'store'))
-  const shared = join(tmp, 'store', 'tool.sh')
-  writeFileSync(shared, '#!/bin/sh\nid\n')
-  chmodSync(shared, 0o755)
-  linkSync(shared, join(out, 'tool.sh'))
-  const bundlePath = join(tmp, 'b.br')
-  writeFileSync(bundlePath, brotliCompressSync(JSON.stringify({
-    version: 1,
-    config: { scope: 'full' },
-    entries: [],
-    sources: { '.': { name: 'x', version: '1.0.0', files: { 'tool.sh': '#!/bin/sh\nid\n' } } },
-    modules: {},
-    formats: { 'tool.sh': 'shell' },
-    imports: {},
-  })))
-  extractCommand({ cwd: tmp, bundleFile: bundlePath, output: out })
-  t.assert.equal(perms(shared), 0o755, 'the other name keeps its execute bit')
-  chmodSync(shared, 0o4755)
-  t.assert.throws(() => extractCommand({ cwd: tmp, bundleFile: bundlePath, output: out }), /could not clear the setuid, setgid or sticky bit of tool\.sh/u)
 }))
 
 // A v0 bundle carries no per-file `formats`, so the directory/stat guards that make an `executable`

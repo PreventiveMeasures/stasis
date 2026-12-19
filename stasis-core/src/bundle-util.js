@@ -10,12 +10,11 @@ import { assertRealPathWithinBase, hasNodeModulesSegment, memoized, relativeEsca
 const utf8 = new TextDecoder()
 export const packageJSONText = (bytes) => utf8.decode(bytes)
 
-// Strict, as Node is: one that doesn't parse throws rather than reading as `commonjs`.
 export function packageType(file, host = diskHost, kept = (path, read) => read()) {
   const pkg = host.findPackageJSON(file)
   if (!pkg) return null
   return kept(pkg, () => {
-    const type = readPackageJson('', pkg, { strict: true, host })?.type
+    const type = readJson(pkg, host)?.type
     return type === 'module' || type === 'commonjs' ? type : null
   })
 }

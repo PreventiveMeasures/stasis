@@ -112,10 +112,7 @@ A bundle records whether each file is executable (see
 > [!NOTE]
 > A target that is itself a **symlink** is never written through or `chmod`ed:
 > it is left in place when its target already holds the bundle's bytes, and
-> refused otherwise. A file already in place with other **hard links** (pnpm's
-> store, say) keeps its mode, as a `chmod` would change every name's; one with
-> `setuid`/`setgid`/sticky set is refused, as is any whose such bit can't be
-> cleared.
+> refused otherwise.
 
 ## Untrusted input
 

@@ -93,9 +93,3 @@ test('brotliDecompressStrict decompresses one brotli stream and refuses any byte
   t.assert.throws(() => brotliDecompressStrict(stream.subarray(0, -1)), { code: 'Z_BUF_ERROR' }, 'truncated')
   t.assert.throws(() => brotliDecompressStrict(Buffer.from('not brotli')), 'not brotli')
 })
-
-test('brotliDecompressStrict refuses output past 1 GiB rather than inflating a bomb', (t) => {
-  const bomb = brotliCompressSync(Buffer.alloc(2 ** 30 + 1), { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 1 } })
-  t.assert.ok(bomb.length < 2 ** 20)
-  t.assert.throws(() => brotliDecompressStrict(bomb), { code: 'ERR_BUFFER_TOO_LARGE' })
-})

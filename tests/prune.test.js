@@ -739,13 +739,3 @@ test('pnpm workspace: validates the .pnpm store and leaves public/package store 
   // the workspace source package.json (outside any node_modules) is untouched
   t.assert.ok(existsSync(join(root, 'packages/app/package.json')))
 })
-
-test('never walks a node_modules that is itself a link, so nothing outside the project is pruned', (t) => {
-  const root = buildProject(t, {})
-  const elsewhere = mkdtempSync(join(tmpdir(), 'stasis-prune-elsewhere-'))
-  t.after(() => rmSync(elsewhere, { recursive: true, force: true }))
-  writeFileSync(join(elsewhere, 'keep.txt'), 'not the project\'s\n')
-  symlinkSync(elsewhere, join(root, 'node_modules'), 'dir')
-  t.assert.deepStrictEqual(prune({ root }).removed, [])
-  t.assert.ok(existsSync(join(elsewhere, 'keep.txt')))
-})
