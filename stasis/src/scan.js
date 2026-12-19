@@ -194,8 +194,9 @@ function collectSpecifiers(program, defines = new Map(), typesOnly = () => false
     } else if (node.type === 'ImportExpression') {
       pushSpec('dynamic-import', node.source, sourcePhase(node))
     } else if (node.type === 'TSImportEqualsDeclaration') {
-      // `import lib = require('./dep.cts')`; the qualified-name form (`import A = B.C`) carries no file edge.
-      if (node.moduleReference?.type === 'TSExternalModuleReference') pushSpec('require', node.moduleReference.expression)
+      // `import lib = require('./dep.cts')`; the qualified-name form (`import A = B.C`) carries no file edge, nor does
+      // `import type T = require(...)`, which tsc and Node's type stripping erase.
+      if (node.importKind !== 'type' && node.moduleReference?.type === 'TSExternalModuleReference') pushSpec('require', node.moduleReference.expression)
     }
   })
   return specs

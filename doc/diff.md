@@ -58,7 +58,9 @@ lockfile's precise condition sets (such as `"node, import"`) compare cleanly:
 - **removed** — resolved only by the first artifact;
 - **added** — only by the second;
 - **changed** — on both sides, but to a *different* file (a **redirect**),
-  which exits non-zero even when every file hash is unchanged.
+  which exits non-zero even when every file hash is unchanged. A
+  [per-platform](file-formats.md#stasislockjson) edge's files are compared platform by
+  platform (`Button.ios.js (android)`), so platforms swapping files is one.
 
 When either side records no resolutions (a lockfile written before stasis
 recorded `imports`), the import diff is skipped with a note.

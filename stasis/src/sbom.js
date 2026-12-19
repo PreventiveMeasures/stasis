@@ -1,4 +1,5 @@
 import { compareVersions, valid } from '@preventive/upstream/semver.js'
+import { dependencyEcosystem } from '@exodus/stasis-core/util'
 import pkg from '../package.json' with { type: 'json' }
 
 // Free of disk and brotli: the CLI's glue is src/cmd/sbom.js.
@@ -53,8 +54,10 @@ export function collectComponents(artifacts) {
     const fileEcosystem = artifact.formats?.values?.().some((format) => format === 'php') ? 'composer' : 'npm'
     for (const [dir, { name, version, ecosystem, vendored }] of artifact.modules) {
       if (!name) continue
-      const eco = ecosystem ?? fileEcosystem
-      const scope = ecosystem !== undefined ? 'dependency' : tagged ? 'workspace' : classifyScope(fileEcosystem, dir)
+      // An untagged node_modules bucket is npm's, as core reads it, beside tagged ones too (an older artifact's).
+      const known = dependencyEcosystem(dir, ecosystem)
+      const eco = known ?? fileEcosystem
+      const scope = known !== undefined ? 'dependency' : tagged ? 'workspace' : classifyScope(fileEcosystem, dir)
       if (!version && scope !== 'workspace') continue
       const key = `${eco} ${name} ${version ?? ''}`
       if (!seen.has(key)) seen.set(key, { name, version: version ?? undefined, scope, ecosystem: eco, purl: buildPurl(eco, name, version) })

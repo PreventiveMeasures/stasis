@@ -10,7 +10,7 @@ import { hostMemo } from './vfs-bundle/lazy.js'
 
 const TS_SIBLING_EXTS = new Map([
   ['.js', ['.ts', '.tsx']],
-  ['.jsx', ['.tsx']],
+  ['.jsx', ['.tsx', '.ts']],
   ['.mjs', ['.mts']],
   ['.cjs', ['.cts']],
 ])

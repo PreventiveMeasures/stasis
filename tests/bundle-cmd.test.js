@@ -3651,10 +3651,11 @@ cliTest('CLI: diff folds per-platform edges to the resolved-file set (detects a 
   const { diff } = diffCommand({ left: iosAndroid, right: iosWeb, stat: true, imports: true, out: stub })
   const buttonChange = diff.imports.changed.find((c) => c.parent === 'src/entry.js' && c.specifier === './Button')
   t.assert.ok(buttonChange, './Button must be reported as a changed import')
-  // The FOLD reduces each side's per-platform Map to its resolved-file SET; assert those
-  // exact sets, so the test fails if the fold is removed (the targets would be raw Maps).
-  t.assert.deepStrictEqual(new Set(buttonChange.from), new Set(['src/Button.android.js', 'src/Button.ios.js']))
-  t.assert.deepStrictEqual(new Set(buttonChange.to), new Set(['src/Button.ios.js', 'src/Button.js']))
+  // The FOLD reduces each side's per-platform Map to its resolved files, each with its platform
+  // (a swap between platforms is a redirect too); assert those exact sets, so the test fails if
+  // the fold is removed (the targets would be raw Maps).
+  t.assert.deepStrictEqual(new Set(buttonChange.from), new Set(['src/Button.android.js (android)', 'src/Button.ios.js (ios)']))
+  t.assert.deepStrictEqual(new Set(buttonChange.to), new Set(['src/Button.ios.js (ios)', 'src/Button.js (web)']))
   // A --metro bundle still diffs clean against an identical copy (no false positives).
   const copy = join(tmp, 'copy.br')
   t.assert.equal((await runCli(['bundle', '--metro', '--platforms=ios,android', `--output=${copy}`, 'src/entry.js'], { cwd: fieldsFixture })).status, 0)

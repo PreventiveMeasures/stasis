@@ -80,6 +80,8 @@ case-insensitive disk folds onto an earlier one, fails that write.
 it in every field (`config`, `entries`, each package's name, version and file
 hashes, `imports`, `formats` and `executable`), compared as parsed, so
 formatting doesn't matter. A mismatch is refused, naming the first difference.
+A `repo` the lockfile records (`github-bundle` writes one beside its bundle) is
+where the build was made, not what it attests, so it isn't compared.
 
 `add` lets bundles that each carry part of a tree, such as a split layout's code
 bundle and its `--resources-bundle-file`, extract into it, adding their files to
