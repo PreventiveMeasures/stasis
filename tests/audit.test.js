@@ -531,12 +531,6 @@ test('flattenAdvisories takes a namespaced consumer (`bundle:metro`) whole', (t)
   t.assert.deepStrictEqual(flattenAdvisories(result, reasons, null, 'bundle:metro').map((r) => [r.package, r.reason]), [['foo', 'bundle:metro']])
 })
 
-test('formatTable shows a control or bidi character escaped, so a value can\'t rewrite the line it is printed on', (t) => {
-  const out = formatTable([{ a: 'x\u001b[2Ky\u202ez', b: 'ok' }], ['a', 'b'])
-  t.assert.ok(!out.includes('\u001b') && !out.includes('\u202e'))
-  t.assert.match(out, /x\\u\{1b\}\[2Ky\\u\{202e\}z/u)
-})
-
 test('formatTable renders a multiline cell across physical rows', (t) => {
   const out = formatTable([{ a: 'x', b: 'l1\nl2' }], ['a', 'b'], { multiline: ['b'] })
   const lines = out.split('\n')

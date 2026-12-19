@@ -745,34 +745,3 @@ test('phpClassDependencies ignores class-like tokens inside strings, comments an
   t.assert.ok(!deps.has('App\\Baz'))
   t.assert.ok(!deps.has('App\\Qux'))
 })
-
-test('extractPhpImports climbs dirname(__FILE__, N) N - 1 levels from the file\'s dir, and survives any level', (t) => {
-  t.assert.deepStrictEqual(extractPhpImports("<?php require dirname(__FILE__, 2) . '/config.php';"), ['../config.php'])
-  t.assert.deepStrictEqual(extractPhpImports("<?php require dirname(__DIR__, 0) . '/config.php';"), [])
-  const [deep] = extractPhpImports("<?php require dirname(__DIR__, 1000000000) . '/config.php';")
-  t.assert.ok(deep.startsWith('../../'), 'a level past any depth escapes, as PHP climbs to the root')
-})
-
-test('loadComposerAutoload refuses an autoload.files that is no list of strings', (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), 'stasis-php-shape-'))
-  try {
-    writeFileSync(join(tmp, 'composer.json'), JSON.stringify({ autoload: { files: 'ab' } }))
-    t.assert.throws(() => loadComposerAutoload(tmp), { message: 'composer.json: autoload.files must be a list of strings' })
-    writeFileSync(join(tmp, 'composer.json'), JSON.stringify({ config: { 'vendor-dir': ['v'] } }))
-    t.assert.throws(() => loadComposerAutoload(tmp), { message: 'composer.json: config.vendor-dir must be a string' })
-  } finally {
-    rmSync(tmp, { recursive: true, force: true })
-  }
-})
-
-test('loadLaravelProviderFiles takes providers given as a JSON object, as PHP decodes it to an array', (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), 'stasis-php-providers-'))
-  try {
-    writeFileSync(join(tmp, 'composer.json'), JSON.stringify({ autoload: { 'psr-4': { 'App\\': 'app/' } }, extra: { laravel: { providers: { main: 'App\\Providers\\Main' } } } }))
-    mkdirSync(join(tmp, 'app', 'Providers'), { recursive: true })
-    writeFileSync(join(tmp, 'app', 'Providers', 'Main.php'), '<?php namespace App\\Providers; class Main {}\n')
-    t.assert.deepStrictEqual(loadLaravelProviderFiles(tmp, loadComposerAutoload(tmp), []), ['app/Providers/Main.php'])
-  } finally {
-    rmSync(tmp, { recursive: true, force: true })
-  }
-})

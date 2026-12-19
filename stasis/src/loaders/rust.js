@@ -115,43 +115,27 @@ const INCLUDE_MACROS = new Set(['include', 'include_str', 'include_bytes'])
 // Macros whose body is code for some other crate (a proc macro's output): nothing in it is this crate's.
 const TEMPLATE_MACROS = new Set(['quote', 'quote_spanned', 'parse_quote', 'parse_quote_spanned'])
 const STRING_LITERAL_RE = /^\s*(?:"((?:[^"\\]|\\[\s\S])*)"|r(#*)"([\s\S]*?)"\2)\s*$/u
-const MANIFEST_DIR_CONCAT_RE = /^\s*concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,/u
+const MANIFEST_DIR_CONCAT_RE = /^\s*concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*([\s\S]*?),?\s*\)\s*$/u
 const INCLUDE_IN_ATTR_RE = /\b(include|include_str|include_bytes)!\s*(?=[([{])/gu
 const DEFINING_KEYWORDS = new Set(['struct', 'enum', 'union', 'trait', 'type', 'fn', 'const', 'static'])
 // Value-namespace items never lead a path: a `fn log` beside `use log::info` hides no crate.
 const VALUE_KEYWORDS = new Set(['fn', 'const', 'static'])
 
-// The concat's tail trimmed by hand: a lazy `([\s\S]*?),?\s*\)` re-scanned a whitespace run from each of its spaces.
 function includeArg(text) {
   const manifest = MANIFEST_DIR_CONCAT_RE.exec(text)
-  let arg = text
-  if (manifest) {
-    const rest = text.slice(manifest[0].length).trimEnd()
-    if (!rest.endsWith(')')) return null
-    arg = rest.slice(0, -1).trimEnd().replace(/,$/u, '')
-  }
-  const lit = STRING_LITERAL_RE.exec(arg)
+  const lit = STRING_LITERAL_RE.exec(manifest ? manifest[1] : text)
   if (!lit) return null
   const path = lit[1] === undefined ? lit[3] : unescapeString(lit[1])
-  if (path === null) return null
   return manifest ? { path: path.replace(/^\/+/u, ''), base: 'manifest' } : { path, base: 'file' }
 }
 
-// Null for a `\u{…}` past U+10FFFF or a surrogate, which rustc refuses.
 function unescapeString(body) {
-  let valid = true
-  const text = body.replaceAll(/\\(?:u\{([0-9a-fA-F]{1,6})\}|x([0-9a-fA-F]{2})|\n\s*|(.))/gsu, (m, u, x, c) => {
-    if (u !== undefined) {
-      const cp = Number.parseInt(u, 16)
-      if (cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF)) return String.fromCodePoint(cp)
-      valid = false
-      return ''
-    }
+  return body.replaceAll(/\\(?:u\{([0-9a-fA-F]{1,6})\}|x([0-9a-fA-F]{2})|\n\s*|(.))/gsu, (m, u, x, c) => {
+    if (u !== undefined) return String.fromCodePoint(Number.parseInt(u, 16))
     if (x !== undefined) return String.fromCharCode(Number.parseInt(x, 16))
     if (c === undefined) return ''
     return { n: '\n', r: '\r', t: '\t', 0: '\0' }[c] ?? c
   })
-  return valid ? text : null
 }
 const EXTERN_CRATE_RE = /extern\s+crate\s+(?:r#)?(\w+)(?:\s+as\s+(?:r#)?(\w+))?\s*;/uy
 const MACRO_EXPORT_RE = /^\s*macro_export\s*(?:\([\s\S]*\))?\s*$/u
