@@ -42,7 +42,7 @@ writing an artifact or reading one).
 | `allowedModules` | array of package names and glob patterns | unset | none |
 | `disallowedModules` | array of package names and glob patterns | unset | none |
 | `excludeModules` | array of package names and glob patterns | unset | none |
-| `allowMissingImports` | array of import specifiers and glob patterns (see [Allowed missing imports](#allowed-missing-imports)) | unset | none |
+| `allowMissingImports` | array of import specifiers and glob patterns | unset | none |
 
 The file may pin `lock` to `frozen` and set no other mode: a file setting
 another `lock` mode, or any `bundle` mode, is refused (they come from
@@ -316,46 +316,30 @@ though the build still leaves it out.
 ### Allowed missing imports
 
 `allowMissingImports` names, by specifier, imports a JS build may miss: a file
-a build step generates and the repo doesn't hold, a dependency imported
-statically that isn't installed, a module its runtime provides
-(`cloudflare:workers`):
+a build step generates, a dependency imported statically that isn't
+installed, a module the runtime provides:
 
 ```json
-{ "allowMissingImports": ["cloudflare:*", "**/generated/**", "@sentry/*"] }
+{ "allowMissingImports": ["cloudflare?workers", "**/generated/**", "@sentry/*"] }
 ```
 
-A miss one matches fails no build, even a static `import` the entries load
-eagerly, or an import of a file a [generator](github-bundle.md#prisma) would
-write, and is warned of nowhere. The bundle carries nothing for it, so it falls
-through at load time. An import that resolves is carried as usual. A miss
-that would resolve under [`--typescript`](bundle.md#typescript---typescript)
-is not allowed: it is reported as without `allowMissingImports`, naming the
-file it resolves to, and `stasis github-bundle` builds with `--typescript`
-where it fails the build.
+A miss one matches fails no build, a static `import` and a
+[generator](github-bundle.md#prisma)'s output included, and is warned of
+nowhere: the bundle carries nothing for it, so it falls through at load time.
+A miss that would resolve under
+[`--typescript`](bundle.md#typescript---typescript) is reported all the same,
+and `stasis github-bundle` builds with it.
 
-- A pattern matches the specifier as the source spells it, query included
-  (`./icon.svg?react`), never the path it would resolve to: `./generated/a.js`
-  and `../generated/a.js` are two specifiers, both matched by
-  `**/generated/**`.
-- It matches as a [path pattern](#allowed-and-disallowed-paths-and-modules)
-  does (`*`, `?`, `**` as a whole segment, `{a,b}`), but doesn't match the
-  directories above a specifier: `opt` matches `opt` alone, `opt/**` matches
-  `opt` and `opt/sub`. Besides a path pattern's characters it takes `:`, `#`,
-  `~` and `$` (`cloudflare:workers`, `#internal`, `~/x`, `$lib/x`), which no
-  glob reads otherwise. Use `?` for any other character.
-- `stasis bundle` reads it from the `stasis.config.json` at the bundle's root
-  (the cwd's under `--mainFields`/`--metro`), and `stasis github-bundle` from
-  the repository's. It applies to every JS build, the `--next` toolchain's and
-  the `--metro` graph's included. An entry of `entries` may set it for its own
-  build, beside the config's. Other languages' graphs, `stasis run` and
-  `stasis build` ignore it.
+A pattern matches the specifier as the source spells it, as a
+[module pattern](#allowed-and-disallowed-paths-and-modules) matches a name,
+but of any number of segments: `**/generated/**` matches `./generated/a.js` and
+`../generated/a.js`, `opt` matches `opt` alone. Use `?` for any other
+character (`cloudflare?workers`).
 
-With `excludeModules`, a dependency the build leaves out may be imported
-statically:
-
-```json
-{ "excludeModules": ["bufferutil"], "allowMissingImports": ["bufferutil"] }
-```
+`stasis bundle` reads it from the `stasis.config.json` at the bundle's root
+(the cwd's under `--mainFields`/`--metro`), `stasis github-bundle` from the
+repository's. An entry of `entries` may set it for its own build, beside the
+config's. Other languages, `stasis run` and `stasis build` ignore it.
 
 ## `stasis.lock.json`
 

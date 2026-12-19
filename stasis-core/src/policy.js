@@ -6,7 +6,7 @@ import { diskHost } from './host.js'
 import { memoized, relativeEscapes, toPosix } from './util.js'
 
 // Each rule is checked on its own, and an artifact meets every Policy that applies: none overrides another.
-// allowMissingImports is no rule of the artifact's, but of the build's scan, as excludeModules is too.
+// allowMissingImports holds no artifact to anything: the build's scan reads it, as it does excludeModules.
 export const POLICY_KEYS = ['allowedPaths', 'disallowedPaths', 'allowedModules', 'disallowedModules', 'excludeModules', 'allowMissingImports']
 const PATH_KEYS = new Set(['allowedPaths', 'disallowedPaths'])
 const ALLOWING = new Set(['allowedPaths', 'allowedModules'])
@@ -17,18 +17,13 @@ const MAX_ALTERNATIVES = 256
 const MAX_LISTED = 20
 
 // What every glob reads alike; anything else is refused, as Node's glob (`extra`'s) may read it otherwise.
-const NAME_CHARS = String.raw`\p{L}\p{N}_.@+\-/*?`
-// A specifier's own (`cloudflare:workers`, `#internal`, `~/x`, `$lib/x`), which no glob reads otherwise either.
-const SPECIFIER_CHARS = String.raw`${NAME_CHARS}:#~$`
-const simple = (chars) => new RegExp(String.raw`^(?:[${chars}]|\{[${chars}]*,[${chars},]*\})*$`, 'u')
-const SIMPLE = simple(NAME_CHARS)
-const SIMPLE_SPECIFIER = simple(SPECIFIER_CHARS)
-const isSimple = (pattern, chars) => chars.test(pattern) && !/[^/]\*\*|\*\*[^/]/u.test(pattern)
+const SIMPLE = /^(?:[\p{L}\p{N}_.@+\-/*?]|\{[\p{L}\p{N}_.@+\-/*?]*,[\p{L}\p{N}_.@+\-/*?,]*\})*$/u
+const isSimple = (pattern) => SIMPLE.test(pattern) && !/[^/]\*\*|\*\*[^/]/u.test(pattern)
 
 // As a shell expands brace lists, but for an empty alternative, which Node's glob drops (`{src,}` is `src` alone).
-function alternativesOf(label, pattern, { chars = SIMPLE, shown = '`_.@+-`' } = {}) {
-  if (!isSimple(pattern, chars)) {
-    throw new Error(`${label}: ${JSON.stringify(pattern)} is not supported: use letters, digits, ${shown}, \`*\`, \`?\`, \`**\` and unnested \`{a,b}\``)
+function alternativesOf(label, pattern) {
+  if (!isSimple(pattern)) {
+    throw new Error(`${label}: ${JSON.stringify(pattern)} is not supported: use letters, digits, \`_.@+-\`, \`*\`, \`?\`, \`**\` and unnested \`{a,b}\``)
   }
   let out = ['']
   for (const [, text, list] of pattern.matchAll(/([^{]*)(?:\{([^}]*)\})?/gu)) {
@@ -87,10 +82,10 @@ function modulePattern(label, pattern) {
   return { pattern, test: (name) => name === pattern || regex.test(name) }
 }
 
-// An import's specifier as the source spells it, a relative one's too: `**/generated/**` takes `./generated/a.js`.
+// An import's specifier as the source spells it: `**/generated/**` matches `./generated/a.js`.
 function specifierPattern(label, pattern) {
-  const regex = compile(alternativesOf(label, pattern, { chars: SIMPLE_SPECIFIER, shown: '`_.@+-:#~$`' }))
-  return { pattern, test: (spec) => spec === pattern || regex.test(spec) }
+  const regex = compile(alternativesOf(label, pattern))
+  return { pattern, test: (spec) => regex.test(spec) }
 }
 
 const listed = (items) => {
@@ -144,7 +139,6 @@ export function linksOn(root, host = diskHost) {
 
 class Policy {
   #rules = new Map()
-  #allowMissing = null
   #given = {}
 
   constructor(label, config) {
@@ -156,9 +150,7 @@ class Policy {
         throw new TypeError(`${label}: ${key} must be an array of non-empty strings`)
       }
       const compileOne = PATH_KEYS.has(key) ? pathPattern : key === ALLOW_MISSING ? specifierPattern : modulePattern
-      const compiled = patterns.map((pattern) => compileOne(`${label}: ${key}`, pattern))
-      if (key === ALLOW_MISSING) this.#allowMissing = compiled
-      else this.#rules.set(key, compiled)
+      this.#rules.set(key, patterns.map((pattern) => compileOne(`${label}: ${key}`, pattern)))
       this.#given[key] = [...new Set(patterns)].toSorted()
     }
   }
@@ -179,13 +171,8 @@ class Policy {
     return name === undefined ? undefined : this.#rules.get(EXCLUDE)?.find(({ test }) => test(name))?.pattern
   }
 
-  get allowsMissingImports() {
-    return this.#allowMissing !== null
-  }
-
-  // The pattern of allowMissingImports an import's specifier matches, if any.
-  missingAllowedBy(spec) {
-    return spec === undefined ? undefined : this.#allowMissing?.find(({ test }) => test(spec))?.pattern
+  allowsMissing(spec) {
+    return spec !== undefined && this.#rules.get(ALLOW_MISSING)?.some(({ test }) => test(spec))
   }
 
   // Refused if a disallowing rule matches either name (or link target), allowed only if allowing rules match both.
@@ -193,6 +180,7 @@ class Policy {
     const problems = []
     const deps = onePerDir(packages)
     for (const [key, patterns] of this.#rules) {
+      if (key === ALLOW_MISSING) continue
       const allowing = ALLOWING.has(key)
       const isPath = PATH_KEYS.has(key)
       const offenders = []
@@ -214,8 +202,6 @@ class Policy {
   }
 
   assertArtifact({ modules, formats, config }, { hint, links: linkOf }) {
-    // allowMissingImports alone holds the artifact to nothing: no link of it is looked up.
-    if (this.#rules.size === 0) return
     const scope = config?.scope ?? 'full'
     const inScope = (path) => scope === 'full' || hasNodeModulesSegment(path)
     const paths = moduleFileKeys(modules, { scope })
@@ -239,12 +225,6 @@ class Policy {
 }
 
 export const excludedText = ({ label, dir, pattern }) => `${label}: excludeModules excludes ${dir} (${JSON.stringify(pattern)})`
-
-// null where no policy allows a missing import; else whether one allows an import's specifier to miss.
-export function missingAllower(policies) {
-  const allowing = policies.filter((policy) => policy?.allowsMissingImports)
-  return allowing.length === 0 ? null : (spec) => allowing.some((policy) => policy.missingAllowedBy(spec) !== undefined)
-}
 
 // null where no policy excludes modules. A workspace package linked into node_modules is never one (real path).
 export function moduleExcluder(policies, root, host = diskHost) {
