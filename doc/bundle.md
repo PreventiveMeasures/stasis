@@ -47,6 +47,8 @@ For Solidity, PHP, Bash, Rust and TEAL, see [Other languages](#other-languages).
   what the bundle may carry. Every offender is named and nothing is written.
 - [`excludeModules`](file-formats.md#excluded-modules): dependencies treated as
   not installed.
+- [`allowMissingImports`](file-formats.md#allowed-missing-imports): imports a
+  JS build may miss, static ones included, without failing or a warning.
 
 ## Output
 
@@ -250,9 +252,10 @@ records none for it, from the config a bundle carries (see
   [Allowed and disallowed paths and modules](file-formats.md#allowed-and-disallowed-paths-and-modules))
   apply to its own graph, without `extra`, beside the config's, neither
   overriding the other; entries with the same options and rules are built
-  together, and an error names them all. Its `excludeModules` likewise applies
-  to its own build, beside the config's (see
-  [Excluded modules](file-formats.md#excluded-modules)).
+  together, and an error names them all. Its `excludeModules` and
+  `allowMissingImports` likewise apply to its own build, beside the config's
+  (see [Excluded modules](file-formats.md#excluded-modules) and
+  [Allowed missing imports](file-formats.md#allowed-missing-imports)).
 
 `stasis run` ignores `entries` but an entry's [`reason`](#entry-reasons);
 `stasis github-bundle` reads them but runs nothing (see its
@@ -657,7 +660,9 @@ needs none (see [native addons](#native-addons)): Prisma's edge client's
 An import that doesn't resolve, or resolves outside the project root, fails
 the build where the entries load it eagerly (static `import` and
 `export … from` chains); behind a `require()` or `import()` it is a warning,
-and falls through at load. A file outside the root is never carried. Where
+and falls through at load. A miss `stasis.config.json`'s
+[`allowMissingImports`](file-formats.md#allowed-missing-imports) matches is
+neither. A file outside the root is never carried. Where
 only one of a file's `require()` and `import()` leaves the root, the other's
 edge is kept. An import inside the root for one `--platforms` target and
 outside it for another fails the build.

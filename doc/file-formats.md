@@ -42,6 +42,7 @@ writing an artifact or reading one).
 | `allowedModules` | array of package names and glob patterns | unset | none |
 | `disallowedModules` | array of package names and glob patterns | unset | none |
 | `excludeModules` | array of package names and glob patterns | unset | none |
+| `allowMissingImports` | array of import specifiers and glob patterns | unset | none |
 
 The file may pin `lock` to `frozen` and set no other mode: a file setting
 another `lock` mode, or any `bundle` mode, is refused (they come from
@@ -183,8 +184,8 @@ path from the config's directory, which may climb, to a `pnpm-lock.yaml`,
 
 Unknown keys are rejected. A key set by both file and env var must match.
 `extra`, `entries`, `production`, `installDevDependencies`,
-`lazyDependencies`, `generatePrisma`, `lockfiles`, the four rules below and
-`excludeModules` can be set only in the file. Only `scope` is persisted into
+`lazyDependencies`, `generatePrisma`, `lockfiles`, the four rules below,
+`excludeModules` and `allowMissingImports` can be set only in the file. Only `scope` is persisted into
 the lockfile/bundle `config` block; `debug`, `childProcess`, `packageJSON`,
 `fs` and `brotliQuality` are run-time flags, and the other keys show only
 through their effects.
@@ -311,6 +312,34 @@ own packages are never excluded. An entry of `entries` may set it for its own
 build, beside the config's. A lazy `stasis github-bundle` tree never fetches
 one Node's resolution reaches; the `--mainFields` and `--metro` resolvers do,
 though the build still leaves it out.
+
+### Allowed missing imports
+
+`allowMissingImports` names, by specifier, imports a JS build may miss: a file
+a build step generates, a dependency imported statically that isn't
+installed, a module the runtime provides:
+
+```json
+{ "allowMissingImports": ["cloudflare?workers", "**/generated/**", "@sentry/*"] }
+```
+
+A miss one matches fails no build, a static `import` and a
+[generator](github-bundle.md#prisma)'s output included, and is warned of
+nowhere: the bundle carries nothing for it, so it falls through at load time.
+A miss that would resolve under
+[`--typescript`](bundle.md#typescript---typescript) is reported all the same,
+and `stasis github-bundle` builds with it.
+
+A pattern matches the specifier as the source spells it, as a
+[module pattern](#allowed-and-disallowed-paths-and-modules) matches a name,
+but of any number of segments: `**/generated/**` matches `./generated/a.js` and
+`../generated/a.js`, `opt` matches `opt` alone. Use `?` for any other
+character (`cloudflare?workers`).
+
+`stasis bundle` reads it from the `stasis.config.json` at the bundle's root
+(the cwd's under `--mainFields`/`--metro`), `stasis github-bundle` from the
+repository's. An entry of `entries` may set it for its own build, beside the
+config's. Other languages, `stasis run` and `stasis build` ignore it.
 
 ## `stasis.lock.json`
 

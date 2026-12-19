@@ -467,8 +467,9 @@ const listed = (items, line = (s) => s) => {
   return items.slice(0, 10).map((x) => `  ${line(x)}`).join('\n') + more
 }
 
-// `carried`: whether the bundle carries a file, the scan's own by default.
-function reportScanIssues(scanner, leftOut, { baseDir, generated, label = '', root, carried = (url) => scanner.files.has(url) }) {
+// `carried`: whether the bundle carries a file, the scan's own by default. A miss the `policies`' allowMissingImports
+// allows is said nothing of, but not one --typescript resolves, on whose failure github-bundle builds with it.
+function reportScanIssues(scanner, leftOut, { baseDir, generated, policies = [], label = '', root, carried = (url) => scanner.files.has(url) }) {
   const where = label ? ` (${label})` : ''
   const show = (url) => displayPath(url, baseDir)
   const staticReachable = eagerlyLinked(scanner)
@@ -476,6 +477,7 @@ function reportScanIssues(scanner, leftOut, { baseDir, generated, label = '', ro
   const tolerated = []
   let typescript = false
   for (const u of scanner.unresolved) {
+    if (u.typescriptURL === undefined && policies.some((policy) => policy?.allowsMissing(u.spec))) continue
     const why = generated?.(u)
     if (why === undefined && !(STATIC_KINDS.has(u.kind) && staticReachable.has(u.parentURL))) tolerated.push(u)
     else {
@@ -537,7 +539,8 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   // --resources replaces the allowlist of the stasis.config.json at the root, as stasis run reads it. A State
   // re-rooted below holds none: it roots only where this one found no stasis file.
   const resourceSet = given ?? state.config.resources
-  const excludes = moduleExcluder([state.config.policy, policy], state.root, host)
+  const policies = [state.config.policy, policy]
+  const excludes = moduleExcluder(policies, state.root, host)
   const scanOptions = { conditions: scanConditions, jsx, flow, define, host, excludes }
   const typescriptOptions = typescriptOf(typescript, absEntries, (typescriptPaths) => [{ ...scanOptions, typescriptPaths }], { baseDir, tsconfig, host, env })
   // --next's Turbopack scans parse each file as this one does.
@@ -565,11 +568,11 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   // Its toolchain's graph beside the app's, which takes a file of both, and its edges. Once it's traced, what the app
   // reaches of a package it carries whole is carried, though no resource of the app's (WASM or data a package of it reads).
   // Its misses there are the toolchain's to quiet.
-  const traced = next ? nextToolchainOf(state, { scanner, reached, baseDir, root, within, host, define, excludes, typescriptOptions, memo }) : { scanned: [], files: [], carried: () => false, quiet: () => false }
+  const traced = next ? nextToolchainOf(state, { scanner, reached, baseDir, root, within, host, define, excludes, policies, typescriptOptions, memo }) : { scanned: [], files: [], carried: () => false, quiet: () => false }
   const carried = (url) => reached.has(url) || traced.carried(url)
   // An import Turbopack resolves by the config's resolveAlias is no miss, though Node's misses it.
   const quiet = (u) => traced.quiet(u) || compiled.aliased(u)
-  reportScanIssues(...heardOf(scanner, leftOut, quiet), { baseDir, generated, root, carried })
+  reportScanIssues(...heardOf(scanner, leftOut, quiet), { baseDir, generated, policies, root, carried })
   // A context's misses and parse errors are Node's scan's to report; a resolution the bundle can't carry breaks `next build`.
   for (const { label, imports } of compiled.contexts) reportScanIssues({ entries: new Set(), files: new Map(), imports, unresolved: [], parseErrors: [] }, [], { baseDir, label, root, carried })
   const reads = packageReads([...reached].map((url) => fileURLToPath(url)), { host, baseDir, within: (path) => isPathWithin(state.root, path), excludes })
@@ -617,7 +620,7 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
 // runs is the app's as its imports are (`bundle`); what only the build reads, NEXT_BUILD's.
 const NEXT_BUILD = 'bundle:next:build'
 
-function nextToolchainOf(state, { scanner, reached, baseDir, root, within, host, define, excludes, typescriptOptions, memo }) {
+function nextToolchainOf(state, { scanner, reached, baseDir, root, within, host, define, excludes, policies, typescriptOptions, memo }) {
   const label = "Next's toolchain"
   const traced = traceNextToolchain('buildJsBundle', [...scanner.entries].map((url) => fileURLToPath(url)), {
     host, root: state.root, define, reached: [...reached], excludes, ...typescriptOptions, memo: memo ? nestedMap(memo, label) : null, shown: (path) => toPosix(relative(baseDir, path)),
@@ -625,7 +628,7 @@ function nextToolchainOf(state, { scanner, reached, baseDir, root, within, host,
   assertUnpacked(memo, host)
   const outside = outsideRoot(baseDir, root, label)
   const { scanner: toolchain, leftOut } = withinRoot(traced.scanner, within, outside)
-  reportScanIssues(...heardOf(toolchain, leftOut, traced.quiet), { baseDir, label, root })
+  reportScanIssues(...heardOf(toolchain, leftOut, traced.quiet), { baseDir, policies, label, root })
   const urls = traced.files.map((file) => pathToFileURL(file).toString())
   const astray = urls.find((url) => !within(url))
   if (astray !== undefined) outside(astray)
@@ -1195,7 +1198,8 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
 
   const scanConditions = cleanConditions(conditions)
   const { resources: resourceSet, packageJSON: withManifests } = fieldBuildOptions('buildResolvedJsBundle', { cwd, scope, resources, packageJSON, host })
-  const excludes = moduleExcluder([parsePolicy(CONFIG_FILE, readConfigFile('buildResolvedJsBundle', baseDir, host)), policy], baseDir, host)
+  const policies = [parsePolicy(CONFIG_FILE, readConfigFile('buildResolvedJsBundle', baseDir, host)), policy]
+  const excludes = moduleExcluder(policies, baseDir, host)
 
   const reached = new Set()
   const resourceRels = new Set()
@@ -1248,7 +1252,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
   const scanWithin = (roots, options, label) => {
     const scanned = scan(roots, { ...options, excludes, memo: memo ? nestedMap(memo, label) : null })
     const { scanner, leftOut } = withinRoot(scanned, (url) => relWithin(pathOf(url)) !== null, (url) => toRel(pathOf(url)))
-    if (!voided()) reportScanIssues(scanner, leftOut, { baseDir, generated, label, root: ' at .' })
+    if (!voided()) reportScanIssues(scanner, leftOut, { baseDir, generated, policies, label, root: ' at .' })
     return { scanner, leftOut }
   }
   for (const platform of platforms) {

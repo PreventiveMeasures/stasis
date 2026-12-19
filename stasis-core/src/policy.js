@@ -6,10 +6,12 @@ import { diskHost } from './host.js'
 import { memoized, relativeEscapes, toPosix } from './util.js'
 
 // Each rule is checked on its own, and an artifact meets every Policy that applies: none overrides another.
-export const POLICY_KEYS = ['allowedPaths', 'disallowedPaths', 'allowedModules', 'disallowedModules', 'excludeModules']
+// allowMissingImports holds no artifact to anything: the build's scan reads it, as it does excludeModules.
+export const POLICY_KEYS = ['allowedPaths', 'disallowedPaths', 'allowedModules', 'disallowedModules', 'excludeModules', 'allowMissingImports']
 const PATH_KEYS = new Set(['allowedPaths', 'disallowedPaths'])
 const ALLOWING = new Set(['allowedPaths', 'allowedModules'])
 const EXCLUDE = 'excludeModules'
+const ALLOW_MISSING = 'allowMissingImports'
 
 const MAX_ALTERNATIVES = 256
 const MAX_LISTED = 20
@@ -80,6 +82,12 @@ function modulePattern(label, pattern) {
   return { pattern, test: (name) => name === pattern || regex.test(name) }
 }
 
+// An import's specifier as the source spells it: `**/generated/**` matches `./generated/a.js`.
+function specifierPattern(label, pattern) {
+  const regex = compile(alternativesOf(label, pattern))
+  return { pattern, test: (spec) => regex.test(spec) }
+}
+
 const listed = (items) => {
   const shown = items.slice(0, MAX_LISTED).join(', ')
   return items.length > MAX_LISTED ? `${shown}, and ${items.length - MAX_LISTED} more` : shown
@@ -141,7 +149,7 @@ class Policy {
       if (!Array.isArray(patterns) || patterns.some((pattern) => typeof pattern !== 'string' || pattern === '')) {
         throw new TypeError(`${label}: ${key} must be an array of non-empty strings`)
       }
-      const compileOne = PATH_KEYS.has(key) ? pathPattern : modulePattern
+      const compileOne = PATH_KEYS.has(key) ? pathPattern : key === ALLOW_MISSING ? specifierPattern : modulePattern
       this.#rules.set(key, patterns.map((pattern) => compileOne(`${label}: ${key}`, pattern)))
       this.#given[key] = [...new Set(patterns)].toSorted()
     }
@@ -163,11 +171,16 @@ class Policy {
     return name === undefined ? undefined : this.#rules.get(EXCLUDE)?.find(({ test }) => test(name))?.pattern
   }
 
+  allowsMissing(spec) {
+    return spec !== undefined && this.#rules.get(ALLOW_MISSING)?.some(({ test }) => test(spec))
+  }
+
   // Refused if a disallowing rule matches either name (or link target), allowed only if allowing rules match both.
   assert({ paths, packages, links = new Map() }, hint = '') {
     const problems = []
     const deps = onePerDir(packages)
     for (const [key, patterns] of this.#rules) {
+      if (key === ALLOW_MISSING) continue
       const allowing = ALLOWING.has(key)
       const isPath = PATH_KEYS.has(key)
       const offenders = []
