@@ -11,7 +11,7 @@ import { parseShard, serializeShard } from './shard.js'
 import { bundledIntegrity, canonicalizePath, inScope, sha512integrity, readFileSyncMaybe, noupsert, realContained, sourceBytes } from './state-util.js'
 import { compressBundleText } from './brotli.js'
 import { parseBundleFile } from './bundle-file.js'
-import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, bundlerKey, isBundlerKey, keyParts, parseKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, consumerBase, entryKeyOf, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, SPLIT_WASM, splitNodeModulesPath, splitSuffix, suffixedURLReason, toPosix, unionImports, upsert, upsertFormat, WASM_EXT, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, mdxFormat, stylesheetFormat } from './util.js'
+import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, bundlerKey, isBundlerKey, keyParts, parseKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, consumerBase, entryKeyOf, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importEdges, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, SPLIT_WASM, splitNodeModulesPath, splitSuffix, suffixedURLReason, toPosix, unionImports, upsert, upsertFormat, WASM_EXT, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, mdxFormat, stylesheetFormat } from './util.js'
 import { detectRepo, inNamespaceOf, invalidPackageConfig, isPackagesManifest, manifestIdentity, namedManifestOf, packageJSONStat, packageJSONText, packageRepo, readModuleManifest, scopeManifestOf, vendoredPackageOf } from './bundle-util.js'
 import { classifiedFiles, expandExtra, fileKind } from './add.js'
 import { linksOn, moduleExcluder } from './policy.js'
@@ -355,7 +355,6 @@ export class State {
       assert.ok(!this.config.full || bundle.entries.size > 0 || !bundle.hasCode,
         `${path}: a full-scope bundle carrying code must declare an entry to run`)
     }
-    // Built afresh on each read of the getter: read once.
     const sources = bundle.sources
     this.#mergeBundleMetadata(bundle, sources)
     for (const [file, content] of sources) {
@@ -395,12 +394,8 @@ export class State {
         for (const rel of Object.keys(info.files)) assert.ok(Object.hasOwn(lockModule.files, rel), `bundle file ${dir}/${rel} missing in lockfile`)
       }
       // Hashes alone don't stop a redirect to another hash-valid file: every edge must match the lockfile's.
-      for (const [key, byParent] of bundle.imports) {
-        for (const [parent, specifiers] of byParent) {
-          for (const [specifier, file] of specifiers) {
-            this.#assertAttestedResolution(this.#lock.imports, 'lockfile', { key, parent, specifier }, file, { what: 'bundle' })
-          }
-        }
+      for (const [key, parent, specifier, file] of importEdges(bundle.imports)) {
+        this.#assertAttestedResolution(this.#lock.imports, 'lockfile', { key, parent, specifier }, file, { what: 'bundle' })
       }
       // A format flip changes how hash-valid bytes parse (module<->commonjs) without touching a hash.
       for (const [file, format] of bundle.formats) this.#assertAttestedFormat(this.#lock.formats, file, format, 'bundle', 'lockfile')

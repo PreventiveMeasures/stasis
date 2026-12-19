@@ -59,7 +59,6 @@ export function literalSpec(node) {
   return null
 }
 
-// A bare specifier's package: `@scope/name` or `name`.
 export const packageName = (spec) => spec.split('/', spec.startsWith('@') ? 2 : 1).join('/')
 
 // The specifier without its query or fragment (`./logo.svg?react`, `./worker.js?worker&url`), as Vite, esbuild and

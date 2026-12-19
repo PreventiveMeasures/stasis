@@ -175,12 +175,9 @@ export function extractCommand({ cwd = process.cwd(), bundleFile, output, lock: 
 
   const withModes = withLockfile && canObserveExecuteBits()
   let chmodFailures = 0
-  const madeDirs = new Set()
   for (const { abs, content, exec } of writes) {
     if (!inPlace.has(abs)) {
-      const dir = dirname(abs)
-      if (!madeDirs.has(dir)) mkdirSync(dir, { recursive: true })
-      madeDirs.add(dir)
+      mkdirSync(dirname(abs), { recursive: true })
       // Exclusive: a file that appeared since the check, or one a case-insensitive disk folds onto another, fails.
       writeFileSync(abs, content, { flag: 'wx' })
     }

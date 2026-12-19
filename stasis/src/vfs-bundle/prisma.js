@@ -721,11 +721,10 @@ export function generatedMiss(expected) {
 
 export function committedWarnings(expected, bundle, root) {
   const skipped = expected.filter(({ path, why }) => path !== undefined && why === SKIPPED && !hasNodeModulesSegment(path))
-  const sources = bundle.sources
-  const files = [...sources.keys()]
+  const files = [...bundle.sources.keys()]
   return skipped.filter(({ path }) => {
     const rel = posix.relative(root, path)
-    return sources.has(rel) || files.some((file) => file.startsWith(`${rel}/`))
+    return bundle.sources.has(rel) || files.some((file) => file.startsWith(`${rel}/`))
   }).map(({ writer, path }) => `[stasis] prisma: ${notGenerating(writer, SKIPPED, path)}`)
 }
 

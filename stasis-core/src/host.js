@@ -55,10 +55,4 @@ export const diskHost = {
   },
 }
 
-export const realpathOr = (path, fallback, host = diskHost) => {
-  try {
-    return host.realpath(path)
-  } catch {
-    return fallback
-  }
-}
+export const realpathOr = (path, fallback, host = diskHost) => { try { return host.realpath(path) } catch { return fallback } }

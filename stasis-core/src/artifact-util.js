@@ -652,7 +652,10 @@ export function parseKey(key) {
   return { conditions: base === '*' ? '*' : listed(base), importAttributes }
 }
 
-// The files an import target names: one, or one per platform.
+export function* importEdges(imports) {
+  for (const [key, byParent] of imports) for (const [parent, specs] of byParent) for (const [spec, target] of specs) yield [key, parent, spec, target]
+}
+// One file, or one per platform.
 export const importTargetFiles = (target) => (target instanceof Map ? target.values() : [target])
 
 export function importTargetsEqual(a, b) {

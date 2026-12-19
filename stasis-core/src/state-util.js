@@ -48,7 +48,6 @@ export function canonicalizePath(p, host = diskHost) {
   return realpathOr(abs, abs, host)
 }
 
-// A getFile source as bytes: a string is UTF-8 text.
 export const sourceBytes = (source) => (Buffer.isBuffer(source) ? source : Buffer.from(source, 'utf8'))
 
 // Over State's public members alone, so a plugin may ask it of a State another stasis-core copy made (State.preload).

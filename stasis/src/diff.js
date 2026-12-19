@@ -1,4 +1,4 @@
-import { ATTESTED_METADATA, compareText, extSetsEqual, importTargetFiles, moduleFileKey, REPO_FIELDS, sameAttested, sameGithub, sortPaths, upsert } from '@exodus/stasis-core/util'
+import { ATTESTED_METADATA, compareText, extSetsEqual, importEdges, importTargetFiles, moduleFileKey, REPO_FIELDS, sameAttested, sameGithub, sortPaths, upsert } from '@exodus/stasis-core/util'
 
 // Never reads disk: a bundle's files are re-hashed to SRI digests by the injected `hash`.
 
@@ -83,13 +83,9 @@ export function diffArtifacts(left, right, { imports = false, hash } = {}) {
 // Unioned over conditions, as a static bundle keys every edge under "*" and a runtime lockfile by precise sets.
 function resolutionsOf(imports) {
   const byPair = new Map()
-  for (const [, byParent] of imports) {
-    for (const [parent, specifiers] of byParent) {
-      for (const [specifier, target] of specifiers) {
-        const targets = upsert(byPair, JSON.stringify([parent, specifier]), () => new Set())
-        for (const f of importTargetFiles(target)) targets.add(f)
-      }
-    }
+  for (const [, parent, specifier, target] of importEdges(imports)) {
+    const targets = upsert(byPair, JSON.stringify([parent, specifier]), () => new Set())
+    for (const f of importTargetFiles(target)) targets.add(f)
   }
   return byPair
 }

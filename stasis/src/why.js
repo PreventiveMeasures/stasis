@@ -1,4 +1,4 @@
-import { ENTRY_REASONS, entryDirOf, hasNodeModulesSegment, importTargetFiles, moduleFileKey, nestedMap, upsert } from '@exodus/stasis-core/util'
+import { ENTRY_REASONS, entryDirOf, hasNodeModulesSegment, importEdges, importTargetFiles, moduleFileKey, nestedMap, upsert } from '@exodus/stasis-core/util'
 import { isEvidenceFile } from './audit-corrections.js'
 import { parseFile } from './parse.js'
 
@@ -50,13 +50,7 @@ function moduleIndex(artifact) {
 }
 
 function* fileEdges(imports) {
-  for (const [, byParent] of imports) {
-    for (const [parent, specifiers] of byParent) {
-      for (const [, target] of specifiers) {
-        for (const t of importTargetFiles(target)) yield [parent, t]
-      }
-    }
-  }
+  for (const [, parent, , target] of importEdges(imports)) for (const t of importTargetFiles(target)) yield [parent, t]
 }
 
 function bucketGraphs(edges, fileToDir, dirInfo, fileReasons) {

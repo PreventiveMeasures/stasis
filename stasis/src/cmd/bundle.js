@@ -22,7 +22,7 @@ import { installedRecords, nameAt, pinInstalled } from '../installed.js'
 import { State } from '@exodus/stasis-core/state'
 import { bundledIntegrity, readFileSyncMaybe } from '@exodus/stasis-core/state-util'
 import { checkoutCommit, detectRepo, normalizeEntries, packageLookup, packageJSONStat, packageType, parseGithubRepository, readJson, readModuleManifest, readPackageJson, readRegularFileOrNull, scopeManifestOf } from '@exodus/stasis-core/bundle-util'
-import { attestsAny, BUNDLE_FILE, bundlerKey, bundlerLookupOf, isBundlerKey, keyParts, METRO_MAIN_FIELDS, viteResolutionOf, bundleFileOf, CONFIG_FILE, ROOT_FILES, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, inResources, importTargetsEqual, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, mdxFormat, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseEntryReason, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo, compareText } from '@exodus/stasis-core/util'
+import { attestsAny, BUNDLE_FILE, bundlerKey, bundlerLookupOf, isBundlerKey, keyParts, METRO_MAIN_FIELDS, viteResolutionOf, bundleFileOf, CONFIG_FILE, ROOT_FILES, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, importEdges, inResources, importTargetsEqual, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, mdxFormat, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseEntryReason, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo, compareText } from '@exodus/stasis-core/util'
 import { diskHost } from '@exodus/stasis-core/host'
 import { linksOn, moduleExcluder, parsePolicy, recordedIn } from '@exodus/stasis-core/policy'
 import { compressBundleText, parseBundleBytes } from '@exodus/stasis-core/brotli'
@@ -48,7 +48,7 @@ import {
   loadLaravelProviderFiles,
 } from '../loaders/php.js'
 import { bundleFormat, stasisTgzOf, summarize, unpackedSummary, writeFile, writeOutput } from './output.js'
-import { OPTION_FLAGS, checkCombinations, configuredBuilds, misusedLanguageFlag, nonEmpty, withConfigDefine } from './bundle-options.js'
+import { LANGUAGE_FLAGS, OPTION_FLAGS, checkCombinations, configuredBuilds, nonEmpty, withConfigDefine } from './bundle-options.js'
 import { withNpmToken } from './tokens.js'
 
 export function outermostDir(paths, cwd) {
@@ -486,12 +486,8 @@ function reportScanIssues(scanner, leftOut, { baseDir, generated, policies = [],
     }
   }
   for (const p of scanner.parseErrors) fatal.push(`parse error in ${show(p.url)}: ${p.message}`)
-  for (const byParent of scanner.imports.values()) {
-    for (const [parentURL, specMap] of byParent) {
-      for (const [spec, childURL] of specMap) {
-        if (!carried(childURL)) fatal.push(`${spec} from ${show(parentURL)} resolves to ${show(childURL)}, which a source bundle can't carry`)
-      }
-    }
+  for (const [, parentURL, spec, childURL] of importEdges(scanner.imports)) {
+    if (!carried(childURL)) fatal.push(`${spec} from ${show(parentURL)} resolves to ${show(childURL)}, which a source bundle can't carry`)
   }
   if (fatal.length > 0) {
     throw Object.assign(new Error(`JS bundle would be broken at load time${where}:\n${listed(fatal)}`), { resolvesUnderTypescript: typescript })
@@ -594,11 +590,7 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
   const missed = new Set(scans.flatMap((one) => [...one.scanner.unresolved, ...one.leftOut]).filter((u) => u.spec !== undefined).map((u) => `${u.parentURL}\0${u.spec}`))
   const byParent = new Map()
   for (const { scanner: { imports } } of scans) {
-    for (const [key, parents] of imports) {
-      for (const [parentURL, specs] of parents) {
-        for (const [spec, childURL] of specs) nestedMap(nestedMap(byParent, parentURL), spec).set(key, childURL)
-      }
-    }
+    for (const [key, parentURL, spec, childURL] of importEdges(imports)) nestedMap(nestedMap(byParent, parentURL), spec).set(key, childURL)
   }
   for (const [parentURL, bySpec] of byParent) {
     for (const [spec, byKey] of bySpec) {
@@ -711,9 +703,7 @@ function turbopackScans(entries, { configs, scanOptions, parses, memo, baseDir, 
       for (const [url, info] of scanner.files) if (!files.has(url)) files.set(url, info)
       redirectsOf(scanner.files, redirects)
       const imports = new Map()
-      for (const [key, byParent] of scanner.imports) {
-        for (const [parentURL, specs] of byParent) for (const [spec, child] of specs) if (!scanner.files.has(child)) nestedMap(nestedMap(imports, key), parentURL).set(spec, child)
-      }
+      for (const [key, parentURL, spec, child] of importEdges(scanner.imports)) if (!scanner.files.has(child)) nestedMap(nestedMap(imports, key), parentURL).set(spec, child)
       contexts.push({ label: what, imports })
       if (aliases !== null) aliasing.push({ aliases, client, reached: scanner.files, missed: new Set(scanner.unresolved.map((u) => `${u.parentURL}\0${u.spec}`)) })
     }
@@ -888,16 +878,12 @@ function packageDirAlong(dir, steps, host) {
 }
 
 export function requireFrom(dir, spec, host) {
+  if (dir === undefined) return undefined
   try {
     return host.resolve(join(dir, 'package.json'), spec, NODE_REQUIRE_CONDITIONS)
   } catch {
     return undefined
   }
-}
-
-function requireAlong(dir, steps, spec, host) {
-  const from = packageDirAlong(dir, steps, host)
-  return from === undefined ? undefined : requireFrom(from, spec, host)
 }
 
 export const parseModule = (file, host, source = host.readFile(file).toString('utf8')) => getParser().parseSync(file, source, { sourceType: 'unambiguous' }).program
@@ -1130,7 +1116,7 @@ const JS_POLYFILLS_VIA = [['@react-native/metro-config'], ['react-native']]
 // As Metro requires it: from the project, else from the first package of `vias` installed.
 function metroRequire(baseDir, spec, host, vias) {
   for (const via of [[], ...vias]) {
-    const file = requireAlong(baseDir, via, spec, host)
+    const file = requireFrom(packageDirAlong(baseDir, via, host), spec, host)
     if (file !== undefined) return file
   }
   return undefined
@@ -1343,7 +1329,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
           if (dir !== undefined && isFile(join(dir, file), host)) return join(dir, file)
           continue
         }
-        const found = requireAlong(baseDir, chain, name, host)
+        const found = requireFrom(packageDirAlong(baseDir, chain, host), name, host)
         if (found !== undefined) return found
       }
       return undefined
@@ -1639,8 +1625,10 @@ function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, mani
     lockfile: lockfile !== undefined, conditions: nonEmpty(conditions), flow, typescript, mainFields: mainFields !== undefined,
     metro: metro || nonEmpty(platforms), vite, jsx, 'package-json': packageJSON, next, resources: nonEmpty(resources), define: parseDefine(name, define).size > 0,
   }
-  const misused = misusedLanguageFlag((only) => only === kind, (one) => on[one])
-  if (misused !== undefined) throw new Error(`${name}: ${misused}`)
+  for (const [only, what, flags] of LANGUAGE_FLAGS) {
+    const flag = only === kind ? undefined : flags.find((one) => on[one])
+    if (flag !== undefined) throw new Error(`${name}: --${flag} is only valid for ${what} bundles`)
+  }
   // Checked here too, so a typo surfaces with the command name rather than deep in the scan.
   if (nonEmpty(resources)) parseResourcesOption(name, resources)
   checkCombinations(`${name}: `, { metro, vite, conditions, mainFields, platforms, metroResolver, babel, babelAliases, typescript, tsconfig, next, scope }, partial)
