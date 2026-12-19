@@ -55,7 +55,9 @@ stasis run --lock=add --bundle=add --mock app.js  # build without the app's side
 - The [`reason`](bundle.md#entry-reasons) of the entry run, of `entries`: the
   run's own consumer in the bundle's `reason` map is `run:build`, `run:tool`
   or `run:test`, not `run`, for [`stasis audit`](audit.md) `--reason=build`,
-  `--reason=tool` or `--reason=test`. The entry is the script given, named by its path from the
+  `--reason=tool` or `--reason=test`; beside a `"metro": true` entry, React
+  Native's CLI and scripts are [`"build"`'s](bundle.md#entry-reasons) where it
+  is unset. The entry is the script given, named by its path from the
   config's directory, or where a link leads (`node_modules/.bin/tool`), else by
   a pattern, which matches nothing in a `node_modules` directory. What a child
   process records is the run's own too; a bundler plugin's consumer (`metro`)

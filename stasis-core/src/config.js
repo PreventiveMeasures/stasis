@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { diskHost } from './host.js'
 import { POLICY_KEYS, parsePolicy } from './policy.js'
 import { canonicalizePath } from './state-util.js'
-import { assertFormatOf, BUNDLE_FORMATS, BUNDLE_MODES, CONFIG_FILE, extSetsEqual, FS_MODES, isBrotliQuality, isPlainObject, LOCK_MODES, parseBrotliQuality, parseEntryReason, parseExtraOption, parseLockfilesOption, parseResourcesOption, SCOPES } from './util.js'
+import { assertFormatOf, BUNDLE_FORMATS, BUNDLE_MODES, CONFIG_FILE, extSetsEqual, FS_MODES, isBrotliQuality, isPlainObject, LOCK_MODES, parseBrotliQuality, configEntryReasons, parseExtraOption, parseLockfilesOption, parseResourcesOption, SCOPES } from './util.js'
 
 export const DEFAULT_LOCK = 'add'
 
@@ -54,10 +54,10 @@ const FILE_FLAGS = ['production', 'installDevDependencies', 'lazyDependencies', 
 const CONFIG_FILE_KEYS = [...OPTION_KEYS.filter((key) => key !== 'lockFile' && key !== 'bundle'), 'extra', 'entries', 'define', ...FILE_FLAGS, 'lockfiles', ...POLICY_KEYS]
 const CONFIG_FILE_LOCK = 'frozen'
 
-// Each entry's key with its `reason`, or none where no entry sets one.
+// Each entry's key with its `reason`, or none where no entry has one.
 function entryReasonsOf(entries) {
   if (!isPlainObject(entries)) return []
-  const reasons = Object.entries(entries).map(([key, options]) => [key, isPlainObject(options) ? parseEntryReason(`${CONFIG_FILE}: entries ${JSON.stringify(key)}`, options.reason) : undefined])
+  const reasons = [...configEntryReasons(entries)]
   return reasons.some(([, reason]) => reason !== undefined) ? reasons : []
 }
 
