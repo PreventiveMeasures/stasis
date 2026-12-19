@@ -1085,6 +1085,21 @@ test('scan records `import x = require(...)` edges (TS-only CJS import form)', w
   t.assert.deepStrictEqual(result.unresolved, [])
 }))
 
+test('scan records no edge for `import type T = require(...)`, which tsc and Node erase', withTmp((t, tmp) => {
+  // Regression: the type-only form was an edge, warned unresolved (or bundling ./types.js where there is one), and its
+  // miss vetoed an implied --typescript, failing a build that passes without the line.
+  writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'ts-import-type-eq', version: '0.0.0' }))
+  writeFileSync(join(tmp, 'entry.cts'), 'import type T = require("./types")\nimport lib = require("./dep.cts")\nexport const v: T = lib.x\n')
+  writeFileSync(join(tmp, 'types.d.cts'), 'declare const t: number\nexport = t\n')
+  writeFileSync(join(tmp, 'dep.cts'), 'exports.x = 1\n')
+  const result = scan([join(tmp, 'entry.cts')]).toRelative(tmp)
+  t.assert.deepStrictEqual(result.files.get('entry.cts').edges, [{ kind: 'require', spec: './dep.cts', child: 'dep.cts' }])
+  t.assert.deepStrictEqual(result.unresolved, [])
+  writeFileSync(join(tmp, 'index.ts'), 'import type T = require("./types")\nimport { a } from "./a.js"\nexport const v: number = a\n')
+  writeFileSync(join(tmp, 'a.ts'), 'export const a = 1\n')
+  t.assert.equal(impliesTypescript([join(tmp, 'index.ts')]), true)
+}))
+
 test('scan erases statement-level type imports only, like Node type stripping (verbatimModuleSyntax)', withTmp((t, tmp) => {
   // `import type` / `export type` statements are erased whole, so no edge. A statement that
   // merely lists inline `type` specifiers (`import { type A }` runs as `import {}`) -- or none
@@ -1300,6 +1315,21 @@ test('scan typescript:true maps a missing ./x.js to its on-disk ./x.ts, keyed by
   t.assert.equal(byParent.get('entry.ts').get('./a.js'), 'a.ts')
 }))
 
+test('scan typescript:true maps a missing ./x.jsx to ./x.tsx, else ./x.ts, as tsc does', withTmp((t, tmp) => {
+  // Regression: a .jsx specifier tried only .tsx, so `./comp.jsx` of a comp.ts tsc resolves was left unresolved.
+  writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'ts-res', version: '0.0.0', type: 'module' }))
+  writeFileSync(join(tmp, 'entry.ts'), 'import { a } from "./comp.jsx"\nimport { b } from "./both.jsx"\nexport const v: number = a + b\n')
+  writeFileSync(join(tmp, 'comp.ts'), 'export const a: number = 1\n')
+  writeFileSync(join(tmp, 'both.ts'), 'export const b: number = 2\n')
+  writeFileSync(join(tmp, 'both.tsx'), 'export const b: number = 3\n')
+  const result = scan([join(tmp, 'entry.ts')], { typescript: true }).toRelative(tmp)
+  t.assert.deepStrictEqual(result.unresolved, [])
+  t.assert.deepStrictEqual(result.files.get('entry.ts').edges, [
+    { kind: 'import', spec: './comp.jsx', child: 'comp.ts' },
+    { kind: 'import', spec: './both.jsx', child: 'both.tsx' },
+  ])
+}))
+
 test('scan typescript:true never remaps a specifier whose literal target resolves (.js wins over its .ts twin)', withTmp((t, tmp) => {
   writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'ts-res', version: '0.0.0', type: 'module' }))
   writeFileSync(join(tmp, 'entry.ts'), 'import { a } from "./a.js"\nexport const v: number = a\n')
@@ -1405,7 +1435,7 @@ test('impliesTypescript: TS entries one of whose imports Node misses and tsc res
     'suffixedts.ts': 'import { a } from "./a.js?raw"\nexport const v: number = a\n',
   })
   const tell = (...entries) => impliesTypescript(entries.map((e) => join(tmp, e)))
-  // .js -> .ts, .mjs -> .mts, .jsx -> .tsx; a type-only import (erased) and a bare one don't count.
+  // .js -> .ts, .mjs -> .mts, .jsx -> .tsx or .ts; a type-only import (erased) and a bare one don't count.
   t.assert.equal(tell('yes.ts'), true)
   t.assert.equal(tell('yes.ts', 'yes2.mts'), true)
   // Extensionless, as tsc's bundler and node10 resolution complete it: Node never lands one on a .ts.
