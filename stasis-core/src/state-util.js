@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { hash } from 'node:crypto'
+import { hash, randomBytes } from 'node:crypto'
 import * as fs from 'node:fs'
-import { join, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { diskHost, realpathOr } from './host.js'
@@ -10,6 +10,43 @@ import { isPathWithin } from './util.js'
 // Not a named import: --fs patches fs, then syncBuiltinESMExports() rebinds named imports to the patched fns.
 export const realReadFileSync = fs.readFileSync
 export const realReadFile = fs.promises.readFile
+// Snapshotted, as state.js takes its own: a write must survive --mock's remock of node:fs.
+const { closeSync, lstatSync, mkdirSync, openSync, renameSync, rmSync, writeSync } = fs
+
+const writeAll = (fd, bytes) => {
+  for (let at = 0; at < bytes.length;) at += writeSync(fd, bytes, at)
+}
+
+// A regular file, or none yet, is written beside and renamed over, so a reader, or a run killed partway, never meets half
+// a file. Anything else is written through, as writeFileSync would: a device, a FIFO, or a link (`/dev/stdout` is one).
+export function writeFileAtomic(path, data) {
+  mkdirSync(dirname(path), { recursive: true })
+  const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data
+  const existing = lstatSync(path, { throwIfNoEntry: false })
+  if (existing !== undefined && !existing.isFile()) {
+    const fd = openSync(path, 'w')
+    try {
+      writeAll(fd, bytes)
+    } finally {
+      closeSync(fd)
+    }
+    return
+  }
+  // Beside it, for the rename to be atomic, but its own short name: the output's may already fill NAME_MAX.
+  const tmp = join(dirname(path), `.stasis-${randomBytes(8).toString('hex')}.tmp`)
+  let fd
+  try {
+    fd = openSync(tmp, 'wx', existing === undefined ? 0o666 : existing.mode & 0o777)
+    writeAll(fd, bytes)
+    closeSync(fd)
+    fd = undefined
+    renameSync(tmp, path)
+  } catch (err) {
+    if (fd !== undefined) closeSync(fd)
+    rmSync(tmp, { force: true })
+    throw err
+  }
+}
 
 let realRootCache
 // Capture-side containment: an in-tree symlink pointing OUT of `root`'s real path would pull external content in.
