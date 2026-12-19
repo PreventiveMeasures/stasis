@@ -51,19 +51,21 @@ function moduleIndex(artifact) {
 
 function bucketGraphs(imports, fileToDir, dirInfo, fileReasons) {
   const graphs = new Map()
-  for (const [, pf, , target] of importEdges(imports)) for (const tf of importTargetFiles(target)) {
-    const pd = fileToDir.get(pf)
-    const td = fileToDir.get(tf)
-    if (pd === undefined || td === undefined || pd === td) continue
-    const tdi = dirInfo.get(td)
-    if (!tdi.dep) continue
-    // A manifest read (react-native scans its siblings' for Haste) or a corrected file is no dependency on the module.
-    if (!isEvidenceFile(tdi.name, tdi.version, tf.slice(td.length + 1))) continue
-    const buckets = fileReasons === null ? [''] : (fileReasons.get(pf) ?? [])
-    const dep = dirInfo.get(pd).dep
-    for (const bucket of buckets) {
-      const graph = upsert(graphs, bucket, () => ({ adjRev: new Map(), srcImporters: new Map() }))
-      upsert(dep ? graph.adjRev : graph.srcImporters, td, () => new Set()).add(dep ? pd : pf)
+  for (const [, pf, , target] of importEdges(imports)) {
+    for (const tf of importTargetFiles(target)) {
+      const pd = fileToDir.get(pf)
+      const td = fileToDir.get(tf)
+      if (pd === undefined || td === undefined || pd === td) continue
+      const tdi = dirInfo.get(td)
+      if (!tdi.dep) continue
+      // A manifest read (react-native scans its siblings' for Haste) or a corrected file is no dependency on the module.
+      if (!isEvidenceFile(tdi.name, tdi.version, tf.slice(td.length + 1))) continue
+      const buckets = fileReasons === null ? [''] : (fileReasons.get(pf) ?? [])
+      const dep = dirInfo.get(pd).dep
+      for (const bucket of buckets) {
+        const graph = upsert(graphs, bucket, () => ({ adjRev: new Map(), srcImporters: new Map() }))
+        upsert(dep ? graph.adjRev : graph.srcImporters, td, () => new Set()).add(dep ? pd : pf)
+      }
     }
   }
   return graphs
