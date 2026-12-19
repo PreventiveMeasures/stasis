@@ -751,11 +751,8 @@ export function withPrismaClients(vfs, outputs) {
   const out = createVfs()
   out.mount(vfs, '/')
   for (const { dir, files, pothos } of outputs) {
-    if (pothos !== undefined) {
-      if (out.isDirectory(dir)) throw new Error(`prisma: ${dir} is a directory, where Pothos's generator writes a file`)
-    } else if (out.isDirectory(dir)) {
-      for (const { type, path } of out.walk(dir).toArray()) if (type === 'file' && isStale(posix.relative(dir, path))) out.unlink(path)
-    }
+    if (pothos !== undefined && out.isDirectory(dir)) throw new Error(`prisma: ${dir} is a directory, where Pothos's generator writes a file`)
+    if (pothos === undefined && out.isDirectory(dir)) for (const { type, path } of out.walk(dir).toArray()) if (type === 'file' && isStale(posix.relative(dir, path))) out.unlink(path)
     out.mount(createVfs(Object.fromEntries([...files].map(([path, text]) => [posix.join(dir, path), text]))), '/', { clash: 'replace' })
   }
   return out

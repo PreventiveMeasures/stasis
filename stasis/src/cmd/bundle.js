@@ -11,7 +11,7 @@ import { assembleBundle, expandExtra, validateFiles } from '@exodus/stasis-core/
 import { getParser, impliesTypescript, isResolvableExt, literalSpec, nodeConditions, scan, scanCounts, URL_KIND, walkAst } from '../scan.js'
 import { METRO_RELEASE_DEFINE, parseDefine } from '../define.js'
 import { METRO_ASSET_EXTS, METRO_ASSET_RESOLUTIONS, METRO_SOURCE_EXTS, createFieldResolver, resolveConditions } from '../resolve-fields.js'
-import { discoverTsconfig, isDir, isFile, loadTsconfigPaths, packageTsconfigPaths, realpathOr, tsconfigOutputsOf } from '../resolve-typescript.js'
+import { discoverTsconfig, isDir, isFile, loadTsconfigPaths, packageTsconfigPaths, realpathOr, tryResolve, tsconfigOutputsOf } from '../resolve-typescript.js'
 import { ASSET_REGISTRIES, createMetroResolver } from '../metro-resolver.js'
 import { isNextConfig, turbopackAliasOf, turbopackResolveOf, withNextEntries } from '../next-entries.js'
 import { traceNextToolchain } from '../next-toolchain.js'
@@ -38,7 +38,7 @@ import { boundaryOf, collectRustBundle, withinRealDir } from '../loaders/rust.js
 import { checkVendorDir, createCargoContext } from '../loaders/cargo.js'
 import { hostMemo, inRounds, untouchedMemo, warningsHeld } from '../vfs-bundle/lazy.js'
 import { packageReads } from '../package-rules.js'
-import { ancestors } from '../loaders/paths.js'
+import { ancestors, utf8Of } from '../loaders/paths.js'
 import {
   buildPhpTree,
   collectPhpFilesFromDisk,
@@ -173,9 +173,9 @@ function codeBundle({
     config: { scope: 'full' },
     entries: new Set(entries),
     modules,
-    formats: new Map([...sources.keys()].map((path) => [path, formats?.get(path) ?? format]).filter(([, fileFormat]) => fileFormat !== undefined)),
+    formats: new Map(sources.keys().map((path) => [path, formats?.get(path) ?? format]).filter(([, fileFormat]) => fileFormat !== undefined)),
     imports: new Map([[conditionKey, new Map(resolutions)], ...keyedResolutions]),
-    executable: new Set([...sources.keys()].filter((path) => observeExecutable(join(baseDir, path), host) === true)),
+    executable: new Set(sources.keys().filter((path) => observeExecutable(join(baseDir, path), host) === true)),
   }).withReason(consumer, consumerFiles)
 }
 
@@ -341,8 +341,7 @@ export async function buildRustBundle({ cwd = process.cwd(), entries, cargo = fa
       const buf = readFileWithinBase(baseDir, realBase, rel, boundaryOf(rel, cargoCtx), host)
       if (buf === null) continue
       cargoCtx.checkVendoredFile(rel, buf)
-      if (!isUtf8(buf)) throw new Error(`Rust manifest is not valid UTF-8: ${rel}`)
-      sources.set(rel, buf.toString('utf8'))
+      sources.set(rel, utf8Of('Rust manifest')(buf, rel))
       formats.set(rel, 'resource')
     }
   }
@@ -878,12 +877,7 @@ function packageDirAlong(dir, steps, host) {
 }
 
 export function requireFrom(dir, spec, host) {
-  if (dir === undefined) return undefined
-  try {
-    return host.resolve(join(dir, 'package.json'), spec, NODE_REQUIRE_CONDITIONS)
-  } catch {
-    return undefined
-  }
+  return dir === undefined ? undefined : tryResolve(join(dir, 'package.json'), spec, host, NODE_REQUIRE_CONDITIONS)
 }
 
 export const parseModule = (file, host, source = host.readFile(file).toString('utf8')) => getParser().parseSync(file, source, { sourceType: 'unambiguous' }).program
@@ -959,12 +953,7 @@ function babelPathCall(node, file, host) {
   const dirs = paths === undefined ? [dirname(file)] : paths.value.type === 'ArrayExpression' ? paths.value.elements.map((element) => staticPath(element, file)) : [null]
   // One only the run knows, or one relative to its cwd: no telling where Node looks.
   if (spec === null || dirs.some((dir) => dir === null || !isAbsolute(dir))) return null
-  for (const dir of dirs) {
-    try {
-      return host.resolve(join(dir, 'index.js'), spec, NODE_REQUIRE_CONDITIONS)
-    } catch { /* not from here: the next */ }
-  }
-  return null
+  return dirs.values().map((dir) => tryResolve(join(dir, 'index.js'), spec, host, NODE_REQUIRE_CONDITIONS)).find((found) => found !== undefined) ?? null
 }
 
 export function readLists(program, lists, entry) {
@@ -1290,7 +1279,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
       const required = new Set(['require', 'default', ...extras])
       // Each asset's other scales (`logo@2x.png`), which Metro reads to build its module: no import names one.
       const scales = assets.flatMap((file) => metroAssetFiles(file, platform, host)).filter((file) => relWithin(host.realpath(file)) !== null)
-      const dynamicImports = [...scanner.files.values()].some((info) => !info.resource && info.edges.some((e) => e.kind === 'dynamic-import'))
+      const dynamicImports = scanner.files.values().some((info) => !info.resource && info.edges.some((e) => e.kind === 'dynamic-import'))
       const kept = keptAcross(`Metro's additions ${platformKey}`, host, memo)
       const added = [...new Set([...metroInsertedFiles(code, { assets, baseDir, babelled, dynamicImports, jsx, resolver: aliasedFor(platform, resolver), platformResolver: resolver, conditions: required, host, kept }), ...scales])]
         .filter((file) => !scanner.files.has(pathToFileURL(file).toString()) && relWithin(file) !== null && present(file))
@@ -1438,10 +1427,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     formatsByRel.set(rel, format)
   }
   const putResource = (rel, buf) => (isUtf8(buf) ? put(rel, buf.toString('utf8'), 'resource') : put(rel, buf.toString('base64'), 'resource:base64'))
-  const putCode = (rel, buf, format, what = 'JS bundle source') => {
-    if (!isUtf8(buf)) throw new Error(`${what} is not valid UTF-8: ${rel}`)
-    put(rel, buf.toString('utf8'), format)
-  }
+  const putCode = (rel, buf, format, what = 'JS bundle source') => put(rel, utf8Of(what)(buf, rel), format)
   const realBase = host.realpath(baseDir)
   if (usesEmpty && metroEmpty !== null) {
     reached.add(metroEmpty)

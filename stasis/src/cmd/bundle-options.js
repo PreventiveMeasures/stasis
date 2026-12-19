@@ -311,7 +311,7 @@ export function bundlePlan({ cwd = process.cwd(), entries, values, config = null
   }
   return { ...output, builds: grouped('', entries.map((entry, i) => {
     const { entry: name, values: flags } = named[i]
-    const unconsented = [...CONSENT_FLAGS.keys()].find((consent) => flags[consent] !== undefined && values[consent] !== flags[consent])
+    const unconsented = CONSENT_FLAGS.keys().find((consent) => flags[consent] !== undefined && values[consent] !== flags[consent])
     if (unconsented !== undefined) {
       const consent = flagText(unconsented, flags[unconsented])
       throw new Error(`${CONFIG_FILE}: entries ${JSON.stringify(name)} sets ${consent.slice(2)}, which runs ${CONSENT_FLAGS.get(unconsented)}: pass ${consent} to allow it`)
@@ -391,7 +391,7 @@ export function configuredBuilds(name, { cwd, host = diskHost, entries, options 
   const built = entries.map((entry, i) => {
     const { entry: written, values } = named[i]
     const what = `${name}: ${CONFIG_FILE}: entries ${JSON.stringify(written)}`
-    const running = [...CONSENT_FLAGS.keys()].find((flag) => values[flag] !== undefined)
+    const running = CONSENT_FLAGS.keys().find((flag) => values[flag] !== undefined)
     if (running !== undefined) throw new Error(`${what} sets ${running}, which runs ${CONSENT_FLAGS.get(running)}, and nothing of the project runs here`)
     const build = entryBuild(`${what}: `, entry, named[i], cwd, { host, production })
     const differing = compared.find((key) => comparable(key, held[key]) !== comparable(key, build.options[key]))

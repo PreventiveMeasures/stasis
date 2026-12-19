@@ -40,7 +40,7 @@ const DECLARATION = /\.d\.[cm]?ts$/u
 // which it compiles the app's React from, either channel; and the externals a compiled route requires.
 const NEXT_BIN = 'dist/bin/next'
 const NEXT_COMMANDS = 'dist/cli'
-const DEPLOYED_ROOTS = [
+const DEPLOYED_ROOTS = new RegExp([
   /^dist\/server\/(?:next-server|next|require-hook|lib\/start-server)\.js$/u,
   /^dist\/cli\/next-start\.js$/u,
   /^dist\/compiled\/next-server\/[^/]+\.runtime\.prod\.js$/u,
@@ -52,10 +52,10 @@ const DEPLOYED_ROOTS = [
   /^dist\/pages\/[^/]+\.js$/u,
   /^dist\/compiled\/(?:react|react-dom|react-server-dom-turbopack|react-server-dom-webpack|scheduler)(?:-experimental)?\/[^/]+\.js$/u,
   /^dist\/(?!esm\/).+\.external\.js$/u,
-]
+].map((re) => re.source).join('|'), 'u')
 // Where it stops for every server (but the CLI's upgrade workflows, which `next start` sets up), and Next's dev server,
 // which `next dev` alone starts.
-const NOT_DEPLOYED = [
+const NOT_DEPLOYED = new RegExp([
   /^dist\/compiled\/next-server\/[^/]+\.dev\.js$/u,
   /^dist\/compiled\/webpack\/[^/]+$/u,
   /^dist\/server\/lib\/route-resolver/u,
@@ -63,7 +63,7 @@ const NOT_DEPLOYED = [
   /^dist\/compiled\/@mswjs\/interceptors\/ClientRequest\/(?:LICENSE$|llhttp\/)/u,
   /^dist\/server\/dev\/next-dev-server\.js$/u,
   /^dist\/server\/lib\/router-utils\/setup-dev-bundler\.js$/u,
-]
+].map((re) => re.source).join('|'), 'u')
 // The packages Next vendors for its build, its dev server and its tooling alone: its bundlers' loaders and plugins,
 // Babel, its CSS tooling and minifiers, its font loaders, tracer and test mode.
 const BUILD_ONLY_VENDORED = [
@@ -352,7 +352,7 @@ function deployedOf(scanner, { nexts, started, reached, host, packageDir, platfo
     if (code.has(url) || !scanner.files.has(url)) return
     const path = fileURLToPath(url)
     const next = nextOf(path)?.dir
-    if (!root && (REACT_DEVELOPMENT.test(toPosix(path)) || (next !== undefined && NOT_DEPLOYED.some((re) => re.test(toPosix(relative(next, path))))))) return
+    if (!root && (REACT_DEVELOPMENT.test(toPosix(path)) || (next !== undefined && NOT_DEPLOYED.test(toPosix(relative(next, path)))))) return
     code.add(url)
     queue.push(url)
   }
@@ -360,7 +360,7 @@ function deployedOf(scanner, { nexts, started, reached, host, packageDir, platfo
   for (const url of scanner.files.keys()) {
     const path = fileURLToPath(url)
     const next = nextOf(path)?.dir
-    if (next !== undefined && DEPLOYED_ROOTS.some((re) => re.test(toPosix(relative(next, path))))) visit(url, true)
+    if (next !== undefined && DEPLOYED_ROOTS.test(toPosix(relative(next, path)))) visit(url, true)
   }
   for (const { dir } of nexts) {
     for (const spec of REQUIRE_HOOK_OVERRIDES) {

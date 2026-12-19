@@ -4,7 +4,7 @@ import { basename, dirname, join, posix, relative, resolve, sep } from 'node:pat
 import { isValidRepoField } from '@exodus/stasis-core/bundle'
 import { NO_ENTRY, invalidPackageConfig, lexists, packageJSONStat, packageJSONText, parseGithubRepository, readJson, readText } from '@exodus/stasis-core/bundle-util'
 import { byName } from '@exodus/stasis-core/host'
-import { archiveIntegrity, ATTESTED_METADATA, CONFIG_FILE, hasNodeModulesSegment, isPathWithin, isPlainObject, memoized, moduleInfo, posixPathEscapes, tarballIntegrityOf } from '@exodus/stasis-core/util'
+import { archiveIntegrity, ATTESTED_METADATA, CONFIG_FILE, hasNodeModulesSegment, isPathWithin, isPlainObject, memoized, moduleInfo, posixPathEscapes, tarballIntegrityOf, upsert } from '@exodus/stasis-core/util'
 import { buildCargoTree } from '@preventive/deptree/cargo.js'
 import { buildNpmTree, findNpmWorkspaces } from '@preventive/deptree/npm.js'
 import { buildPnpmTree, findPnpmProjects } from '@preventive/deptree/pnpm.js'
@@ -278,8 +278,7 @@ export function entryTrees(name, host, cwd, entriesOf, { os, why } = {}) {
     const dir = host.realpath(ancestors(host.stat(at) === null ? at : host.realpath(at)).find((up) => isDir(up, host)))
     const [packageManager, root] = installer(name, host, dir, { os, why })
     const path = posix.relative(real, join(root, lockfileOf(packageManager)))
-    if (!trees.has(path)) trees.set(path, { packageManager, cwd: root, path, installing: new Set() })
-    trees.get(path).installing.add(dir)
+    upsert(trees, path, () => ({ packageManager, cwd: root, path, installing: new Set() })).installing.add(dir)
   }
   return [...trees.values()]
 }

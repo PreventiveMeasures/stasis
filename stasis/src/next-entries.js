@@ -18,7 +18,7 @@ const DOCUMENT_EXTENSIONS = new Set(['.mdx', '.md'])
 
 export const isNextConfig = (entry) => typeof entry === 'string' && CONFIG_FILES.has(basename(entry))
 
-export const nextConfigIn = (dir, host = diskHost) => [...CONFIG_FILES].find((file) => isFile(join(dir, file), host))
+export const nextConfigIn = (dir, host = diskHost) => CONFIG_FILES.values().find((file) => isFile(join(dir, file), host))
 
 // What the app loader takes in each segment, and the (metadata) routes collected, an image route's variants numbered;
 // ROOT_FILES only directly in the app directory.

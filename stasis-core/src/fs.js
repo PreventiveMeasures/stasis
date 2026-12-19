@@ -215,8 +215,7 @@ export function installFsHooks({ async: patchAsync, getState, markAborted, isLoa
           return cb(error)
         }
         // As fs's own: no answer (access's) is no argument.
-        if (answer === undefined) return cb(null)
-        return cb(null, answer)
+        return answer === undefined ? cb(null) : cb(null, answer)
       }
       if (p.args === undefined) return queueMicrotask(finish)
       return realFn(...p.args, finish)

@@ -235,7 +235,7 @@ const CELL_SIZE = '\x1b[16t'
 const BACKGROUND_COLOUR = '\x1b]11;?\x1b\\'
 
 // Text like a reply, without its ESC, is not one.
-const reply = (read, pattern) => [...read.matchAll(pattern)].find(({ index }) => read[index - 1] === '\x1b')
+const reply = (read, pattern) => read.matchAll(pattern).find(({ index }) => read[index - 1] === '\x1b')
 
 const sixelIn = (read) => reply(read, /\[\?([\d;]*)c/gu)?.[1].split(';').slice(1).includes(SIXEL) ?? false
 

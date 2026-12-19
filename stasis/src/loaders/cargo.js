@@ -1026,7 +1026,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
       for (const { dir, key, name, kinds } of resolveBuild().lacking) {
         const m = dirs.has(dir) ? readManifest(dir) : null
         const from = m?.package ? nameVersion(m) : null
-        if (from === null || out.has(`${from}\0${key}`) || ![...kinds].some((k) => counts(k, dir))) continue
+        if (from === null || out.has(`${from}\0${key}`) || !kinds.values().some((k) => counts(k, dir))) continue
         out.set(`${from}\0${key}`, { key, name, from })
       }
       return [...out.values()]

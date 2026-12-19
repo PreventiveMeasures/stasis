@@ -1207,7 +1207,7 @@ export class State {
     const isPlugin = (who) => !['run', 'extra'].includes(consumerBase(who))
     const pluginFiles = new Set(this.#reasonFiles.entries().filter(([who]) => isPlugin(who)).flatMap(([, recorded]) => recorded))
     const fsReadOnly = (file) => this.#fsReadPostPlugin.has(file) && !this.#runOwn.has(file)
-    const claimOf = (who, recorded) => (who === this.#runReason ? [...recorded].filter((file) => !(fsReadOnly(file) && pluginFiles.has(file))) : recorded)
+    const claimOf = (who, recorded) => (who === this.#runReason ? recorded.values().filter((file) => !(fsReadOnly(file) && pluginFiles.has(file))) : recorded)
     const claims = new Map(this.#reasonFiles.entries().map(([who, recorded]) => [who, new Set(claimOf(who, recorded))]))
     const run = claims.get(this.#runReason)
     if (run === undefined || pluginFiles.size === 0 || this.#fsReadPostPlugin.size === 0) return claims
@@ -1421,7 +1421,7 @@ export class State {
       `(preloadRoot=${this.#preloadRoot ?? 'unset'}): ${stasisCoreMissing.slice(0, 3).join(', ')}`)
 
     const PRELOAD_CONDITIONS = ['node', 'import', 'module-sync', 'node-addons']
-    const queue = new Set([...stasisCoreMissing, ...[...this.sources.keys()].filter(isStasisCoreFile)])
+    const queue = new Set([...stasisCoreMissing, ...this.sources.keys().filter(isStasisCoreFile)])
     for (const file of queue) {
       // 'run', as Node evaluated these before registerHooks could see: a consumer-less record can't be sorted.
       if (!this.#bundled(file)) this.addFile(this.#urlOf(file), { reason: 'run' })

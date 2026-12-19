@@ -17,7 +17,7 @@ import { parseSoldeerLockfile } from '@preventive/lockfile/soldeer.js'
 import { parseYarn1Lockfile } from '@preventive/lockfile/yarn1.js'
 import { createVfs } from '@preventive/vfs'
 import { Lockfile } from '@exodus/stasis-core/lockfile'
-import { bundledIntegrity, sha512integrity } from '@exodus/stasis-core/state-util'
+import { bundledIntegrity, sha512integrity, sourceBytes } from '@exodus/stasis-core/state-util'
 
 import { isPatchOf, lfShebang, nameAt, STORE_HASH, resolutionCommit, yarnDirectory } from './installed.js'
 import { findCargoLock } from './loaders/cargo.js'
@@ -124,7 +124,7 @@ export async function fetchPackage(ecosystem, name, version, integrity) {
   const tarball = ecosystem === 'npm'
     ? await getTarball(name, version, integrity === undefined ? undefined : { tarball: `https://registry.npmjs.org${tarballPath(name, version)}`, integrity })
     : await getCrate(name, version, integrity)
-  const files = new Map([...await tarballFiles(tarball)].filter(([, data]) => data instanceof Uint8Array))
+  const files = new Map((await tarballFiles(tarball)).entries().filter(([, data]) => data instanceof Uint8Array))
   if (ecosystem === 'cargo') files.checksum = integrity ?? sha256(tarball)
   return files
 }
@@ -369,12 +369,11 @@ function placed(pkg, dir, locked) {
   if (as === pkg.name) return true
   return locked?.aliased?.(as, named)
 }
-const byText = (key) => (a, b) => compareText(key(a), key(b))
 const KINDS = ['differs', 'unexpected', 'unverified']
 const STATUSES = ['invalid', 'unverified', 'valid']
 const byProblem = (a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || (a.of === 'own' ? 0 : 1) - (b.of === 'own' ? 0 : 1)
-  || byText((problem) => problem.of)(a, b) || byText((problem) => problem.path)(a, b)
-const byPackage = (a, b) => STATUSES.indexOf(a.status) - STATUSES.indexOf(b.status) || byText(packageKey)(a, b)
+  || compareText(a.of, b.of) || compareText(a.path, b.path)
+const byPackage = (a, b) => STATUSES.indexOf(a.status) - STATUSES.indexOf(b.status) || compareText(packageKey(a), packageKey(b))
 const pnpmPatchName = (name, version) => `${name.replace('/', '__')}@${version}.patch`
 
 // A bundle's patch is own code: refused where the repository holds it otherwise (`verdicts`).
@@ -553,7 +552,7 @@ export async function validateBundle(plan, own, { fetch = fetchPackage, locked: 
         notVerified += copy.length
         continue
       }
-      const missing = (candidate) => copy.filter((file) => !matches(file, candidate))
+      const missing = memoized((candidate) => copy.filter((file) => !matches(file, candidate)))
       const patching = published !== undefined && Boolean(lockedPatch || pkg.recorded.has(dir))
       const heldTo = pinned ? [pinned.get(dir)] : patched && patching ? [patched] : candidates
       const held = heldTo.find((candidate) => missing(candidate).length === 0) ?? heldTo[0]
@@ -566,7 +565,7 @@ export async function validateBundle(plan, own, { fetch = fetchPackage, locked: 
       // Of a git dependency, a file its repository hasn't there is one an install may build: unverified.
       const built = lock?.from === 'git' ? misses.filter((file) => !held.has(file.rel)) : []
       notVerified += built.length
-      misses = misses.filter((file) => !built.includes(file))
+      if (built.length > 0) misses = misses.filter((file) => held.has(file.rel))
       for (const file of misses) tell({ path: file.path, kind: checksum(file) || held.has(file.rel) ? 'differs' : 'unexpected', of })
       missed += misses.length
       if (misses.length === 0 && held === patched) asPatched++
@@ -669,7 +668,6 @@ export async function validateBundle(plan, own, { fetch = fetchPackage, locked: 
   }
 }
 
-const bytesOf = (content) => (typeof content === 'string' ? utf8.encode(content) : content)
 // A Pothos output is the one file at `dir`, at ''.
 const relIn = (dir, path) => (dir === '' ? path : path === dir ? '' : path.startsWith(`${dir}/`) ? path.slice(dir.length + 1) : undefined)
 
@@ -678,14 +676,14 @@ function heldToClients(unmatched, clients, verdict) {
   for (const { file, kind, reason } of unmatched) {
     const outputs = clients.map((client) => ({ client, rel: relIn(client.dir, file.path) })).filter(({ rel }) => rel !== undefined)
     const generating = outputs.filter(({ client, rel }) => client.files.has(rel))
-    const by = generating.find(({ client, rel }) => isFile(file, bytesOf(client.files.get(rel))))?.client
+    const by = generating.find(({ client, rel }) => isFile(file, sourceBytes(client.files.get(rel))))?.client
     if (by) {
       verdict(file, 'matched')
       upsert(listed, by, () => ({ output: by.dir, schema: by.schema, generator: by.generator, prisma: by.prisma, ...(by.pothos && { pothos: by.pothos }), files: [] })).files.push(file.path)
     } else if (generating.length > 0 && kind !== 'unverified') verdict(file, 'differs', 'generated')
     else verdict(file, kind, reason ?? (outputs.length > 0 && kind === 'unexpected' ? 'not-generated' : undefined))
   }
-  return [...listed.values()].map((client) => ({ ...client, files: client.files.toSorted() })).toSorted(byText((client) => client.output))
+  return [...listed.values()].map((client) => ({ ...client, files: client.files.toSorted() })).toSorted((a, b) => compareText(a.output, b.output))
 }
 
 export const exitCodeOf = (report, { allowUnverified = false } = {}) => (report.status === 'invalid' ? 1 : report.status === 'incomplete' && !allowUnverified ? 2 : 0)
@@ -701,7 +699,7 @@ export async function repositoryFiles(client, { github, commit, directory = '' }
 
 function filesUnder(entries, dir) {
   const prefix = dir ? `${dir}/` : ''
-  return new Map([...entries].filter(([path, entry]) => path.startsWith(prefix) && entry.data).map(([path, entry]) => [path.slice(prefix.length), entry.data]))
+  return new Map(entries.entries().filter(([path, entry]) => path.startsWith(prefix) && entry.data).map(([path, entry]) => [path.slice(prefix.length), entry.data]))
 }
 
 const LOCKFILES = new Map([['pnpm-lock.yaml', 'npm'], ['npm-shrinkwrap.json', 'npm'], ['package-lock.json', 'npm'], ['yarn.lock', 'npm'], ['Cargo.lock', 'cargo'], ['composer.lock', 'composer'], ['soldeer.lock', 'soldeer']])
@@ -1148,7 +1146,7 @@ export async function validateRepository(plan, { repository = null, commit, dire
     ? listTree([...new Set([...plan.own.map((file) => pathIn(directory, file.path)), pathIn(directory, 'package.json')])].filter(inTree)).then(({ entries, cut }) => {
       const listed = listedEntries(entries)
       const dirs = new Set(entries.map((entry) => posix.dirname(entry.path)))
-      return { entries: listed, cut, dirs, names: Map.groupBy([...listed.keys()].filter((path) => !listed.get(path).submodule), (path) => posix.dirname(path)) }
+      return { entries: listed, cut, dirs, names: Map.groupBy(listed.keys().filter((path) => !listed.get(path).submodule), (path) => posix.dirname(path)) }
     })
     : null
   reading?.catch(() => {})
