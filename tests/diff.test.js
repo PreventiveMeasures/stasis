@@ -339,6 +339,25 @@ test('diffImports unions targets across conditions for a (parent, specifier)', (
   }])
 })
 
+test('diffImports catches per-platform targets swapping files, though the union of files is unchanged', (t) => {
+  // Regression: the targets of a pair were one set of files, their platforms dropped, so a Metro bundle sending
+  // iOS to the Android file and Android to the iOS one diffed as no change and exited 0.
+  const platformLock = (ios, android) => importsLock({ '*': { 'node_modules/foo/index.js': { './Button': { ios, android } } } })
+  const left = platformLock('node_modules/foo/Button.ios.js', 'node_modules/foo/Button.android.js')
+  const swapped = platformLock('node_modules/foo/Button.android.js', 'node_modules/foo/Button.ios.js')
+  const diff = diffArtifacts(lockOf(left), lockOf(swapped), { imports: true })
+  t.assert.deepStrictEqual(diff.imports.changed, [{
+    parent: 'node_modules/foo/index.js', specifier: './Button',
+    from: ['node_modules/foo/Button.android.js (android)', 'node_modules/foo/Button.ios.js (ios)'],
+    to: ['node_modules/foo/Button.android.js (ios)', 'node_modules/foo/Button.ios.js (android)'],
+  }])
+  t.assert.equal(hasDifferences(diff), true)
+  t.assert.equal(hasDifferences(diffArtifacts(lockOf(left), lockOf(left), { imports: true })), false)
+  // A file every platform shares is no platform's own.
+  const shared = importsLock({ '*': { 'node_modules/foo/index.js': { './Button': 'node_modules/foo/Button.ios.js' } } })
+  t.assert.equal(diffArtifacts(lockOf(left), lockOf(shared), { imports: true }).imports.changed.length, 1)
+})
+
 test('a resource-only bundle attests an empty import set (unified format always carries imports)', (t) => {
   // Collapse removed the separate resources-bundle shape: a unified bundle always
   // carries an `imports` map (empty for a resources-only bundle), so it attests an
