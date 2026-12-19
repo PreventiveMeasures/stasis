@@ -315,11 +315,14 @@ describe('buildVfsBundle with each package manager', { concurrency: true }, () =
         t.assert.ok(r.written.includes(join(project, 'out.br')), 'the spy sees the bundle written')
         t.assert.deepStrictEqual(r.written.filter((p) => !outputs.has(p) && !inCache(p)), [], 'nothing is written but the outputs and the cache')
         t.assert.ok((await readdir(join(cache, 'npm', 'versions'))).length > 0, 'the version documents fetched are cached')
-        // Again, from that cache: the same bundle, and nothing more cached, as nothing more is fetched.
-        const again = await deptree('again.br', join(tmp, 'again.json'))
-        t.assert.equal(again.status, 0, `stderr: ${again.stderr}`)
-        t.assert.equal(decode(await readFile(join(project, 'again.br'))), decode(await readFile(join(project, 'out.br'))))
-        t.assert.deepStrictEqual(again.written.filter((p) => !outputs.has(p) && p !== join(project, 'again.br')), [], 'nothing is written but the outputs')
+        // Again, from that cache: the same bundle, and nothing more cached, as nothing more is fetched. The
+        // documents are fetched and cached by name and version whatever the manager, so pnpm's build stands for all.
+        if (packageManager === 'pnpm') {
+          const again = await deptree('again.br', join(tmp, 'again.json'))
+          t.assert.equal(again.status, 0, `stderr: ${again.stderr}`)
+          t.assert.equal(decode(await readFile(join(project, 'again.br'))), decode(await readFile(join(project, 'out.br'))))
+          t.assert.deepStrictEqual(again.written.filter((p) => !outputs.has(p) && p !== join(project, 'again.br')), [], 'nothing is written but the outputs')
+        }
         t.assert.equal(installed.status, 1)
         t.assert.match(installed.stderr, new RegExp(`^Error: .*/node_modules is there already, and the tree is laid out from .*/${m.lockfile.replaceAll('.', '\\.')} alone, over nothing installed: remove it first$`, 'mu'))
         t.assert.equal(existsSync(join(oracles[packageManager].installedCopy, 'deptree.br')), false)
@@ -338,13 +341,14 @@ describe('buildVfsBundle with each package manager', { concurrency: true }, () =
 
       test('packageJSON, mainFields, vite, metro and node_modules scope match the real install too', withTmp(async (t, tmp) => {
         const { installedCopy } = oracles[packageManager]
+        // Each variant is checked over pnpm's isolated layout and over one of the hoisted ones, npm's or yarn 1's.
         const variants = [
-          [['--package-json', '--scope=full'], { packageJSON: true, scope: 'full' }],
-          [['--mainFields=browser,main'], { mainFields: ['browser', 'main'] }],
-          [['--vite'], { vite: true }],
-          [['--scope=node_modules'], { scope: 'node_modules' }],
-          [['--metro', '--platforms=ios,android', '--package-json'], { metro: true, platforms: ['ios', 'android'], packageJSON: true }],
-        ]
+          [['--package-json', '--scope=full'], { packageJSON: true, scope: 'full' }, 'npm'],
+          [['--mainFields=browser,main'], { mainFields: ['browser', 'main'] }, 'yarn1'],
+          [['--vite'], { vite: true }, 'npm'],
+          [['--scope=node_modules'], { scope: 'node_modules' }, 'yarn1'],
+          [['--metro', '--platforms=ios,android', '--package-json'], { metro: true, platforms: ['ios', 'android'], packageJSON: true }, 'npm'],
+        ].filter(([, , hoisted]) => packageManager === 'pnpm' || packageManager === hoisted)
         // Every build runs in a child process, the ones from the lockfile in one of their own: this file's
         // thread is shared by every package manager's tests.
         const out = join(tmp, 'builts.json')

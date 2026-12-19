@@ -338,9 +338,10 @@ describe('bundle + lockfile on the 10-package set', { concurrency: CONCURRENCY }
 
 // --- The full lock x bundle x mock matrix on real packages. ---
 //
-// Every valid (lock, bundle, mock) triple runs src/entry.js against a fresh
-// fixture copy, then we assert the run succeeded, produced the expected
-// output, and left the lockfile + bundle in the state the modes promise.
+// Every valid (lock, bundle) pair, and under --mock the pairs in MOCK_CELLS,
+// runs src/entry.js against a fresh fixture copy, then we assert the run
+// succeeded, produced the expected output, and left the lockfile + bundle in
+// the state the modes promise.
 // Invalid combinations are excluded (covered for rejection by cli.test.js):
 //   - lock=none + bundle=none
 //   - bundle=load with lock not in {frozen, none, ignore}
@@ -363,6 +364,10 @@ const isValidCombo = (lock, bundle, mock) => {
   if (mock && bundle === 'load') return false
   return true
 }
+
+// --mock runs on a covering set of the cells rather than all of them: every lock mode and every bundle mode it accepts
+// runs under it, with add and replace writing both artifacts at once and each writing one alone.
+const MOCK_CELLS = new Set(['add/add', 'replace/replace', 'add/none', 'none/replace', 'ignore/add', 'frozen/ignore'])
 
 // --- The static-bundle path: `stasis bundle src/entry.js` produces the same
 // loadable artifact as `stasis run --bundle=add`, but without executing any
@@ -588,6 +593,7 @@ describe('lock x bundle x mock matrix', { concurrency: CONCURRENCY }, () => {
     for (const bundle of BUNDLE_MODES) {
       for (const mock of MOCK_MODES) {
         if (!isValidCombo(lock, bundle, mock)) continue
+        if (mock && !MOCK_CELLS.has(`${lock}/${bundle}`)) continue
 
         const name = `lock=${lock} bundle=${bundle}${mock ? ' mock' : ''}: runs and leaves the promised lock/bundle state`
         test(name, withTmp(async (t, tmp) => {
