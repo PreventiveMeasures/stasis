@@ -267,6 +267,12 @@ function initState(root) {
   unheldAddons.clear()
 }
 
+// The main entry's directory, which may be gone under bundle=load: the walk up reads only what is there.
+function entryDirOf(specifier) {
+  if (specifier.startsWith('file:')) return dirname(fileURLToPath(specifier))
+  return isAbsolute(specifier) ? dirname(specifier) : process.cwd()
+}
+
 function initStateFromPackage(url) {
   const pkg = findPackageJSON(url)
   assert.equal(basename(pkg), 'package.json')
@@ -389,9 +395,11 @@ function resolve(specifier, context, nextResolve) {
     return res
   }
 
-  // Full-scope load serves the entry from the bundle, so state must exist before nextResolve.
+  // Full-scope load serves the entry from the bundle, so state must exist before nextResolve. From the entry's
+  // directory, where a capture's walk starts too (initStateFromPackage), not the cwd: else a run from elsewhere
+  // loads from another root than it recorded to, or none.
   if (!state && !parentURL && process.env.EXODUS_STASIS_BUNDLE === 'load'
-      && process.env.EXODUS_STASIS_SCOPE !== 'node_modules') initState(process.cwd())
+      && process.env.EXODUS_STASIS_SCOPE !== 'node_modules') initState(entryDirOf(specifier))
 
   const loadMode = state?.config.loadBundle
   // inScope's inNodeModules(), not a raw substring: a symlinked workspace source is read from disk.

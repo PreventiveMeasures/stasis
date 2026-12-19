@@ -1552,8 +1552,9 @@ the sidecar at load.
 
 ## Discovery
 
-Stasis walks up from the run's cwd looking for `package.json`, stopping at a
-`.git` dir, `pnpm-workspace.yaml`, or `$PROJECT_CWD`. Any of the stasis files
+`stasis run` walks up from its entry script's directory, not the cwd, looking
+for `package.json` (under `--bundle=load` too, so it loads from the root it
+recorded to), stopping at a `.git` dir, `pnpm-workspace.yaml`, or `$PROJECT_CWD`. Any of the stasis files
 (`stasis.config.json`, `stasis.lock.json`, the bundle) in a directory without a
 sibling `package.json` is fatal, and they may appear in only one directory along
 the path.
