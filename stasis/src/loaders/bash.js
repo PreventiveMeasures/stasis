@@ -3,19 +3,24 @@
 import { applyToDir, collectFromDisk, isFileIn, utf8Of } from './paths.js'
 
 // Only blanks after the anchor: a newline is an anchor itself, and `\s*` there re-scanned each newline run (quadratic).
+const COMMAND_START = String.raw`(?:^|\n|;|&&|\|\||\x60|\$\()[ \t]*(?:(?:then|do|else|elif|if|while|until|exec|time|!)[ \t]+)*`
 // The capture excludes backtick, `(` and `)` so a ref in a command substitution doesn't swallow its closing delimiter.
-const SOURCE_RE = /(?:^|\n|;|&&|\|\||`|\$\()[ \t]*(?:source|\.)\s+["']?([^\s"';&|#`()]+)["']?/gu
-const EXEC_RE = /(?:^|\n|;|&&|\|\||`|\$\()[ \t]*(?:\/usr\/bin\/env\s+|\/bin\/|\/usr\/bin\/)?(?:ba)?sh\s+["']?([^\s"';&|#`()]+)["']?/gu
-const DIRECT_RE = /(?:^|\n|;|&&|\|\||`|\$\()[ \t]*["']?(\.\.?\/[^\s"';&|#`()]+\.(?:sh|bash))["']?/gu
+const REF = String.raw`["']?([^\s"';&|#\x60()]+)["']?`
+const SOURCE_RE = new RegExp(String.raw`${COMMAND_START}(?:source|\.)\s+${REF}`, 'gu')
+const EXEC_RE = new RegExp(String.raw`${COMMAND_START}(?:/usr/bin/env\s+|/bin/|/usr/bin/)?(?:ba)?sh\s+${REF}`, 'gu')
+const DIRECT_RE = new RegExp(String.raw`${COMMAND_START}["']?(\.\.?/[^\s"';&|#\x60()]+\.(?:sh|bash))["']?`, 'gu')
 const COMMENT_RE = /^# Depends on: ([^ ]+\.(?:sh|bash))( |$)/gmu
-// Pins a dynamically sourced (`$VAR`) file; `source=/dev/null` is shellcheck's "don't follow".
+// Pins a dynamically sourced (`$VAR`) file; `source=/dev/null` is shellcheck's "don't follow". Its leading `SCRIPTDIR`
+// is the script's directory, as shellcheck reads it.
 const SHELLCHECK_SOURCE_RE = /#\s*shellcheck\s[^\n]*?\bsource=["']?([^\s"'#]+)["']?/gu
+const SCRIPTDIR_RE = /^SCRIPTDIR(?=\/)/u
 
 export function extractBashCalls(content) {
   const calls = new Set()
   for (const re of [SOURCE_RE, EXEC_RE, DIRECT_RE, COMMENT_RE, SHELLCHECK_SOURCE_RE]) {
     for (const [, ref] of content.matchAll(re)) {
-      if (!ref.includes('$') && !ref.startsWith('-') && ref !== '/dev/null') calls.add(ref)
+      const call = re === SHELLCHECK_SOURCE_RE ? ref.replace(SCRIPTDIR_RE, '.') : ref
+      if (!call.includes('$') && !call.startsWith('-') && call !== '/dev/null') calls.add(call)
     }
   }
   return [...calls]
@@ -31,12 +36,13 @@ export function resolveBashCall(ref, fromFile, { knownFiles, baseDir } = {}) {
     const stripped = ref.replace(/^\/+/u, '')
     return present(stripped) ? stripped : null
   }
-  // Existence deferred to the caller.
-  if (ref.includes('/')) return resolveRel(ref)
-
   const sibling = resolveRel(ref)
   if (present(sibling)) return sibling
-  if (sibling !== ref && present(ref)) return ref
+  // Bash and shellcheck take it from the cwd, so the root's.
+  const fromRoot = applyToDir('', ref.split('/'))
+  if (present(fromRoot)) return fromRoot
+  // Existence deferred to the caller.
+  if (ref.includes('/')) return sibling
   return knownFiles?.values().find((known) => known.slice(known.lastIndexOf('/') + 1) === ref) ?? null
 }
 

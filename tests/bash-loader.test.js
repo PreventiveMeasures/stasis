@@ -59,6 +59,25 @@ test('extractBashCalls does not treat a trailing bare `.` (current dir) as a sou
   t.assert.deepStrictEqual(extractBashCalls('grep -rn "TODO" .\n'), [])
 })
 
+test('extractBashCalls finds a command after a reserved word such as `then`, `do` or `!`', (t) => {
+  // Regression: `if ...; then source ./config.sh; fi` and the like ran the script unbundled.
+  const script = [
+    'if [ -f ./config.sh ]; then source ./config.sh; fi',
+    'while read -r l; do ./each.sh "$l"; done < list',
+    'if ! ./check.sh; then exit 1; else bash ./fallback.sh; fi',
+    'exec ./serve.sh',
+    '',
+  ].join('\n')
+  t.assert.deepStrictEqual(extractBashCalls(script).toSorted(), ['./check.sh', './config.sh', './each.sh', './fallback.sh', './serve.sh'])
+  // Only where a command starts: not as an argument, nor in a comment.
+  t.assert.deepStrictEqual(extractBashCalls('echo then ./a.sh do ./b.sh\n# then source ./old.sh\n'), [])
+})
+
+test('extractBashCalls reads a shellcheck source= SCRIPTDIR as the script\'s directory', (t) => {
+  t.assert.deepStrictEqual(extractBashCalls('# shellcheck source=SCRIPTDIR/lib.sh\nsource "$(dirname "$0")/lib.sh"\n'), ['./lib.sh'])
+  t.assert.deepStrictEqual(extractBashCalls('# shellcheck source=SCRIPTDIR/../lib/x.sh\n'), ['./../lib/x.sh'])
+})
+
 test('resolveBashCall resolves relative paths against the calling file (validation deferred)', (t) => {
   const knownFiles = new Set(['main.sh', 'lib.sh'])
   t.assert.equal(resolveBashCall('./lib.sh', 'main.sh', { knownFiles }), 'lib.sh')
@@ -169,6 +188,21 @@ test('buildBashTree tolerates unresolved absolute, escaping, and extensionless r
     ['main.sh', 'source /etc/x.sh\nsource ../outside.sh\nsource ./env\nsource config\n'],
   ]))
   t.assert.deepStrictEqual(tree.missing, [])
+})
+
+test('buildBashTree takes a path absent beside the script from the project root, where bash and shellcheck look', (t) => {
+  // Regression: `# shellcheck source=lib/common.sh` in bin/main.sh (shellcheck reads it from the cwd) was refused as
+  // a missing bin/lib/common.sh.
+  const tree = buildBashTree(new Map([
+    ['bin/main.sh', '# shellcheck source=lib/common.sh\nsource "$ROOT/lib/common.sh"\n./bin/helper.sh\n'],
+    ['bin/helper.sh', 'true\n'],
+    ['lib/common.sh', 'true\n'],
+  ]))
+  t.assert.deepStrictEqual(tree.missing, [])
+  t.assert.deepStrictEqual(Object.fromEntries(tree.resolutions.get('bin/main.sh')), { 'lib/common.sh': 'lib/common.sh', './bin/helper.sh': 'bin/helper.sh' })
+  const beside = buildBashTree(new Map([['bin/main.sh', 'source lib/x.sh\nsource lib/gone.sh\n'], ['bin/lib/x.sh', ''], ['lib/x.sh', '']]))
+  t.assert.equal(beside.resolutions.get('bin/main.sh').get('lib/x.sh'), 'bin/lib/x.sh')
+  t.assert.deepStrictEqual(beside.missing, [{ spec: 'lib/gone.sh', from: 'bin/main.sh' }])
 })
 
 test('buildBashTree drops self-references without reporting them missing', (t) => {
