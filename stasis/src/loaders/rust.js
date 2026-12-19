@@ -97,7 +97,9 @@ function charLiteral(content, i) {
   let end = i + 2
   if (content[i + 1] === '\\') {
     end = i + 3
-    if (content[i + 2] === 'u' && content[i + 3] === '{') {
+    // `'\x41'`: two hex digits.
+    if (content[i + 2] === 'x') end = i + 5
+    else if (content[i + 2] === 'u' && content[i + 3] === '{') {
       const close = content.indexOf('}', i + 2)
       if (close === -1 || close - i - 2 > 10) return null
       end = close + 1
@@ -141,7 +143,9 @@ const EXTERN_CRATE_RE = /extern\s+crate\s+(?:r#)?(\w+)(?:\s+as\s+(?:r#)?(\w+))?\
 const MACRO_EXPORT_RE = /^\s*macro_export\s*(?:\([\s\S]*\))?\s*$/u
 // Run over the masked view, so string contents can't fake a path.
 const LEAD_PATH_RE = /\b([a-z_]\w*)(?:::\w+)+/gu
-const ATTR_PATH_RE = /^\s*path\s*=\s*"([^"]*)"\s*$/u
+// A raw string (`r"…"`, `r#"…"#`) too, as rustc takes one.
+const ATTR_PATH_RE = /^\s*path\s*=\s*(?:"([^"]*)"|r(#*)"([\s\S]*?)"\2)\s*$/u
+const attrPath = (match) => match[1] ?? match[3]
 const CFG_ATTR_RE = /^\s*cfg\s*\(([\s\S]*)\)\s*$/u
 
 const joinCfgs = (preds) => (preds.length === 0 ? null : (preds.length === 1 ? preds[0] : `all(${preds.join(', ')})`))
@@ -157,7 +161,7 @@ function parseAttr(text, masked) {
   if (MACRO_EXPORT_RE.test(text)) return attr({ macroExport: true })
   if (/^\s*macro_use\s*$/u.test(text)) return attr({ macroUse: true })
   const path = ATTR_PATH_RE.exec(text)
-  if (path) return attr({ paths: [{ path: path[1], cfg: null }] })
+  if (path) return attr({ paths: [{ path: attrPath(path), cfg: null }] })
   if (/^\s*test\s*$/u.test(text)) return attr({ cfg: 'test' })
   const cfg = CFG_ATTR_RE.exec(text)
   if (cfg) return attr({ cfg: normalizeCfg(cfg[1]) })
@@ -165,7 +169,7 @@ function parseAttr(text, masked) {
   if (!cfgAttr) return attr({})
   const parts = splitTopLevel(cfgAttr[1])
   const pred = normalizeCfg(parts.shift() ?? '')
-  const paths = parts.map((part) => ATTR_PATH_RE.exec(part)).filter(Boolean).map((m) => ({ path: m[1], cfg: pred }))
+  const paths = parts.map((part) => ATTR_PATH_RE.exec(part)).filter(Boolean).map((m) => ({ path: attrPath(m), cfg: pred }))
   const inner = parts.map((part) => CFG_ATTR_RE.exec(part)).filter(Boolean).map((m) => normalizeCfg(m[1]))
   const macroExport = parts.some((part) => MACRO_EXPORT_RE.test(part))
   return attr({ cfg: inner.length === 0 ? null : `any(not(${pred}), ${joinCfgs(inner)})`, paths, pred, macroExport })
@@ -558,8 +562,8 @@ export function scanRustItems(content, { features = null, maybeFeatures = null, 
         continue
       }
       if (masked[k] === '{') {
-        // `#[path = "dir"] mod m { mod a; }` finds `a` under `dir/`, not `m/`.
-        const dir = attrs.flatMap((a) => a.paths).find((p) => p.cfg === null)?.path ?? name
+        // `#[path = "dir"] mod m { mod a; }` finds `a` under `dir/`, not `m/`: the first whose predicate holds, as for `mod a;`.
+        const dir = attrs.flatMap((a) => a.paths).find((p) => p.cfg === null || verdict(p.cfg) === true)?.path ?? name
         depth++
         if (own !== null) openScope(own)
         stack.push({ name, dir, depth, conditional, start: k + 1, vis })
@@ -702,9 +706,9 @@ function includeTarget(inc, file, ctx) {
 
 export function resolveModDecl(decl, fromFile, opts = {}) {
   const o = { ...opts, inlinePath: decl.inlineDirs ?? decl.inlinePath }
-  const unconditional = decl.paths.find((p) => p.cfg === null)
-  if (unconditional) {
-    const file = resolveExplicitModPath(unconditional.path, fromFile, o)
+  // Alone only where it is the one path: after an undecided variant (`cfg_attr(windows, path = …)`) it is the rest's.
+  if (decl.paths.length === 1 && decl.paths[0].cfg === null) {
+    const file = resolveExplicitModPath(decl.paths[0].path, fromFile, o)
     return file ? [{ cfg: null, file, explicit: true }] : []
   }
   const out = []
