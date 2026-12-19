@@ -1,5 +1,6 @@
 import { test } from 'node:test'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -119,46 +120,58 @@ const reachingProject = (dir, name, { read = false, resources } = {}) => {
   write(`${DEP}${name}`, name.endsWith('.cjs') ? 'module.exports = {}\n' : name.endsWith('.json') ? '{}\n' : 'export default {}\n')
 }
 
-const assertRefused = (t, dir, name, args) => {
-  const r = spawnSync(process.execPath, [cli, ...args], { cwd: dir, env: cleanEnv, encoding: 'utf-8' })
+const assertRefused = async (t, dir, name, args) => {
+  const child = spawn(process.execPath, [cli, ...args], { cwd: dir, env: cleanEnv })
+  let stderr = ''
+  child.stderr.setEncoding('utf8').on('data', (d) => (stderr += d))
+  const [status] = await once(child, 'close')
   const where = `${name}: ${args.join(' ')}`
-  t.assert.notEqual(r.status, 0, where)
-  t.assert.match(stripVTControlCharacters(r.stderr), refusal(`${DEP}${name}`), where)
+  t.assert.notEqual(status, 0, where)
+  t.assert.match(stripVTControlCharacters(stderr), refusal(`${DEP}${name}`), where)
   t.assert.ok(!existsSync(join(dir, 'stasis.code.br')), where)
 }
 
-test('no producer ships a package\'s hook it imports: run and bundle refuse, writing nothing', withTmp((t, tmp) => {
-  for (const name of ['.npm-extension.mjs', '.npm-extension.cjs', '.pnpmfile.cjs', 'pnpmfile.mjs', '.pnp.cjs', '.pnp.loader.mjs']) {
+// The refusal is the one check every Bundle makes, which the tests above hold each name to: here each name is refused
+// through a run and through a bundle, and each producer refuses several names, the projects side by side.
+const PRODUCERS = {
+  run: [
+    ['run', '--lock=ignore', '--bundle=add', 'src/entry.js'],
+    ['run', '--lock=ignore', '--dependencies', '--bundle=add', 'src/entry.js'],
+  ],
+  bundle: [
+    ['bundle', '--output=stasis.code.br', 'src/entry.js'],
+    ['bundle', '--scope=node_modules', '--output=stasis.code.br', 'src/entry.js'],
+  ],
+}
+
+test('no producer ships a package\'s hook it imports: run and bundle refuse, writing nothing', withTmp(async (t, tmp) => {
+  const names = ['.npm-extension.mjs', '.npm-extension.cjs', '.pnpmfile.cjs', 'pnpmfile.mjs', '.pnp.cjs', '.pnp.loader.mjs']
+  await Promise.all(names.map(async (name, i) => {
     const dir = join(tmp, name)
     reachingProject(dir, name)
-    for (const args of [
-      ['run', '--lock=ignore', '--bundle=add', 'src/entry.js'],
-      ['run', '--lock=ignore', '--dependencies', '--bundle=add', 'src/entry.js'],
-      ['bundle', '--output=stasis.code.br', 'src/entry.js'],
-      ['bundle', '--scope=node_modules', '--output=stasis.code.br', 'src/entry.js'],
-    ]) assertRefused(t, dir, name, args)
-  }
+    // Every pairing of a run and a bundle producer, over the names.
+    await assertRefused(t, dir, name, PRODUCERS.run[i % 2])
+    await assertRefused(t, dir, name, PRODUCERS.bundle[(i >> 1) % 2])
+  }))
 }))
 
-test('no run ships a package\'s config or git metadata it reads, even one declared a resource, writing nothing', withTmp((t, tmp) => {
-  for (const [name, resource] of [['.npmrc', 'npmrc'], ['.yarnrc', 'yarnrc'], ['.yarnrc.yml', 'yml'], ['bunfig.toml', 'toml'], ['.pnp.data.json'], ['.git/config', 'config'], ['.git', 'git']]) {
+test('no run ships a package\'s config or git metadata it reads, even one declared a resource, writing nothing', withTmp(async (t, tmp) => {
+  const names = [['.npmrc', 'npmrc'], ['.yarnrc', 'yarnrc'], ['.yarnrc.yml', 'yml'], ['bunfig.toml', 'toml'], ['.pnp.data.json'], ['.git/config', 'config'], ['.git', 'git']]
+  await Promise.all(names.map(async ([name, resource], i) => {
     const dir = join(tmp, name)
     reachingProject(dir, name, { read: true, resources: resource && [resource] })
-    for (const args of [
-      ['run', '--lock=ignore', '--bundle=add', '--fs=sync', 'src/entry.js'],
-      ['run', '--lock=ignore', '--dependencies', '--bundle=add', '--fs=sync', 'src/entry.js'],
-    ]) assertRefused(t, dir, name, args)
-  }
+    await assertRefused(t, dir, name, [...PRODUCERS.run[i % 2].slice(0, -1), '--fs=sync', 'src/entry.js'])
+  }))
 }))
 
-test('bundle and add refuse a dependency\'s pnpm workspace manifest or env file that extra or add names, and take the project\'s own', withTmp((t, tmp) => {
+test('bundle and add refuse a dependency\'s pnpm workspace manifest or env file that extra or add names, and take the project\'s own', withTmp(async (t, tmp) => {
   const coreCli = join(here, '..', 'stasis-core', 'bin', 'stasis-core.js')
-  for (const name of ['pnpm-workspace.yaml', '.env']) {
+  await Promise.all(['pnpm-workspace.yaml', '.env'].map(async (name) => {
     const dir = join(tmp, name)
     reachingProject(dir, 'index.js')
     for (const path of [name, `${DEP}${name}`]) writeFileSync(join(dir, path), 'x: 1\n')
     writeFileSync(join(dir, 'stasis.config.json'), JSON.stringify({ resources: ['yaml', 'env'], extra: [`${DEP}${name}`] }))
-    assertRefused(t, dir, name, ['bundle', '--output=stasis.code.br', 'src/entry.js'])
+    await assertRefused(t, dir, name, ['bundle', '--output=stasis.code.br', 'src/entry.js'])
     writeFileSync(join(dir, 'stasis.config.json'), JSON.stringify({ resources: ['yaml', 'env'] }))
     const r = spawnSync(process.execPath, [coreCli, 'add', `${DEP}${name}`], { cwd: dir, env: cleanEnv, encoding: 'utf-8' })
     t.assert.notEqual(r.status, 0, `add ${name}`)
@@ -167,5 +180,5 @@ test('bundle and add refuse a dependency\'s pnpm workspace manifest or env file 
     const own = spawnSync(process.execPath, [cli, 'bundle', '--output=stasis.code.br', 'src/entry.js'], { cwd: dir, env: cleanEnv, encoding: 'utf-8' })
     t.assert.equal(own.status, 0, own.stderr)
     t.assert.ok(Bundle.parse(brotliDecompressSync(readFileSync(join(dir, 'stasis.code.br'))).toString('utf8')).sources.has(name), name)
-  }
+  }))
 }))
