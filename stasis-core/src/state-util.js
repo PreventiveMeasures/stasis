@@ -10,6 +10,19 @@ import { isPathWithin } from './util.js'
 // Not a named import: --fs patches fs, then syncBuiltinESMExports() rebinds named imports to the patched fns.
 export const realReadFileSync = fs.readFileSync
 export const realReadFile = fs.promises.readFile
+// writeFileSync looks openSync up on the fs object, which --mock denies to write with: these are snapshots.
+const { closeSync, openSync, writeSync } = fs
+
+// As writeFileSync, by the snapshots.
+export function realWriteFileSync(path, data) {
+  const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data
+  const fd = openSync(path, 'w')
+  try {
+    for (let at = 0; at < bytes.length;) at += writeSync(fd, bytes, at)
+  } finally {
+    closeSync(fd)
+  }
+}
 
 let realRootCache
 // Capture-side containment: an in-tree symlink pointing OUT of `root`'s real path would pull external content in.

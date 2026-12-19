@@ -7603,3 +7603,16 @@ cliTest('CLI: stasis bundle --package-json includes module manifests; rejected f
 describe('stasis CLI (spawned, concurrent)', { concurrency: CONCURRENCY }, () => {
   for (const args of cliTests) test(...args)
 })
+
+test('buildBundle refuses an entry spelled inside the root that a link leads out of it, as any file outside is', withTmp(async (t, tmp) => {
+  const cwd = join(tmp, 'app')
+  mkdirSync(join(cwd, 'pages'), { recursive: true })
+  mkdirSync(join(tmp, 'outside'))
+  writeFileSync(join(tmp, 'outside', 'creds.js'), 'export const token = "secret"\n')
+  writeFileSync(join(tmp, 'package.json'), '{"name":"above","version":"1.0.0","type":"module"}\n')
+  writeFileSync(join(cwd, 'package.json'), '{"name":"app","version":"1.0.0","type":"module"}\n')
+  writeFileSync(join(cwd, 'stasis.config.json'), '{}\n')
+  writeFileSync(join(cwd, 'index.js'), 'export {}\n')
+  symlinkSync(join(tmp, 'outside'), join(cwd, 'pages', 'ext'), 'dir')
+  await t.assert.rejects(() => buildBundle({ cwd, entries: ['index.js', 'pages/ext/creds.js'] }), /pages\/ext\/creds\.js is outside the project root/u)
+}))

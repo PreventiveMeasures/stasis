@@ -53,11 +53,12 @@ async function importEsbuild() {
   return typeof mod.build === 'function' ? mod : mod.default
 }
 
+// From the filesystem root: a cwd's `.npmrc` (`prefix`) or `.yarnrc` (`yarn-path`) would pick what runs, or what loads.
 function resolveGlobalEsbuild() {
   for (const [cmd, args] of [['npm', ['root', '-g']], ['pnpm', ['root', '-g']], ['yarn', ['global', 'dir']]]) {
     let out
     try {
-      out = spawnSync(cmd, args, { encoding: 'utf8' })
+      out = spawnSync(cmd, args, { cwd: resolve('/'), encoding: 'utf8' })
     } catch {
       continue
     }

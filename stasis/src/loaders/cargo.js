@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from 'node:path'
 
-import { readText } from '@exodus/stasis-core/bundle-util'
+import { readRegularFileOrNull, readText } from '@exodus/stasis-core/bundle-util'
 import { diskHost } from '@exodus/stasis-core/host'
 import { canonicalizePath } from '@exodus/stasis-core/state-util'
 import { archiveIntegrity, fromEntries, isPlainObject, memoized, posixPathEscapes, relativeEscapes, toPosix, upsert } from '@exodus/stasis-core/util'
@@ -371,14 +371,12 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   const targetInfo = target === null ? null : (typeof target === 'string' ? rustcTargetCfgs(target, baseDir) : target)
   const hostInfo = target === 'host' ? targetInfo : host
   const baseAbs = resolve(baseDir)
+  // Null only when nothing is there: an unreadable manifest (EACCES) is no absent one, and a FIFO or `/dev/zero` throws.
+  const readOwn = (file) => readRegularFileOrNull(join(baseDir, file), file, files)
   const tableOf = memoized((dir) => {
     const file = posix.join(dir, 'Cargo.toml')
-    let buf
-    try {
-      buf = files.readFile(join(baseDir, file))
-    } catch {
-      return null
-    }
+    const buf = readOwn(file)
+    if (buf === null) return null
     const text = buf.toString('utf8')
     return { file, text, buf, doc: readToml(text, file) }
   })
@@ -386,7 +384,12 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   const rootOf = (dir, doc) => {
     if (isTomlTable(doc.workspace) || isVendoredDir(dir)) return null
     const named = table(doc.package)?.workspace
-    if (typeof named === 'string') return normalizeRel(dir, named) ?? outerWorkspace(join(baseAbs, dir, named)) ?? null
+    if (typeof named === 'string') {
+      // Only a manifest with a `[workspace]` is a root, as cargo has it: else `workspace = ".."` both ways recursed forever.
+      const rel = normalizeRel(dir, named)
+      if (rel !== null) return isTomlTable(tableOf(rel)?.doc?.workspace) ? rel : null
+      return outerWorkspace(join(baseAbs, dir, named)) ?? null
+    }
     const pkgAbs = join(baseAbs, dir)
     for (const d of ancestors(dir).drop(1)) {
       const ws = tableOf(d)?.doc
@@ -487,7 +490,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   // A git checkout's copy has no `package` checksum.
   const checksumOf = memoized((dir) => {
     const file = posix.join(dir, '.cargo-checksum.json')
-    const text = readText(files, join(baseDir, file))
+    const text = readOwn(file)?.toString('utf8') ?? null
     if (text === null) return null
     let value
     try {
@@ -549,7 +552,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   }
   const lockfile = memoized(() => {
     const file = buildLockPath()
-    const text = file === null ? null : readText(files, join(baseDir, file))
+    const text = file === null ? null : (readOwn(file)?.toString('utf8') ?? null)
     if (text === null) return null
     const lock = readNamed(file, () => parseCargoLock(text))
     const byId = Map.groupBy(Object.keys(lock.packages), (key) => `${normName(lock.packages[key].name)} ${lock.packages[key].version}`)

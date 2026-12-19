@@ -1,9 +1,9 @@
 import { isUtf8 } from 'node:buffer'
 import { basename, dirname, join, posix, relative, sep } from 'node:path'
 
-import { readJson } from '@exodus/stasis-core/bundle-util'
+import { NO_ENTRY, readJson } from '@exodus/stasis-core/bundle-util'
 import { diskHost } from '@exodus/stasis-core/host'
-import { CODE_EXTENSIONS, classifyFormat, isAutoExcludedDir, isBinaryPlist, isDotEnvFile, isExcludedNativeFile, isNativeArtifact, metroFormat, nameFormat, pathExt, toPosix, upsert } from '@exodus/stasis-core/util'
+import { CODE_EXTENSIONS, classifyFormat, isAutoExcludedDir, isBinaryPlist, isDotEnvFile, isExcludedNativeFile, isForbiddenFile, isNativeArtifact, metroFormat, nameFormat, pathExt, toPosix, upsert } from '@exodus/stasis-core/util'
 
 // Shared by the Metro plugin's capture and `stasis bundle --metro` so the two carry the same files.
 
@@ -13,8 +13,10 @@ export const AUTO_INCLUDES = ['@react-native-community/cli/setup_env.sh']
 export function listing(dir, fs) {
   try {
     return fs.readdir(dir)
-  } catch {
-    return []
+  } catch (err) {
+    // Only an absent dir has no entries: one unreadable would drop native inputs without a word.
+    if (NO_ENTRY.has(err?.code)) return []
+    throw err
   }
 }
 
@@ -33,8 +35,8 @@ const NATIVE_BUILD_OUTPUT_DIRS = new Set(['node_modules', 'build', '.gradle', '.
 const isSkippedNativeWalkDir = (name) => NATIVE_BUILD_OUTPUT_DIRS.has(name) || isAutoExcludedDir(name) || isNativeArtifact(name)
 
 export function classifyNativeCapture(name, { win32 = process.platform === 'win32', content } = {}) {
-  // `.env` files carry secrets: an automated capture must never sweep them in.
-  if (isExcludedNativeFile(name, { win32 }) || isDotEnvFile(name)) return { action: 'skip' }
+  // `.env` files carry secrets, and no bundle may carry a forbidden one: an automated capture must never sweep them in.
+  if (isExcludedNativeFile(name, { win32 }) || isDotEnvFile(name) || isForbiddenFile(name)) return { action: 'skip' }
   // Metro owns JS-family files, but name-matched code is a native build input even where its tag is a Node format.
   if (nameFormat(name) === undefined && CODE_EXTENSIONS.has(pathExt(name))) return { action: 'skip' }
   const format = classifyFormat(name, { content })
