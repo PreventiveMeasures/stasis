@@ -19,7 +19,7 @@ is printed to stderr first.
 | `--bundle-file=path` | The bundle to use instead of `stasis.code.br` in the project root, or a [`.stasis.tgz`](#a-stasistgz). Needs `--bundle`. |
 | `--resources-bundle-file=path` | Keep non-code files in this separate bundle. Needs `--bundle=add\|replace\|load\|frozen`. |
 | `--dependencies` | `node_modules` scope: attest the dependencies only, not the project's own files. |
-| `--child-process` | Also attest what forked child processes load, see [Child processes](#child-processes---child-process). |
+| `--child-process` | Also attest what forked child processes and worker threads load, see [Child processes](#child-processes---child-process). |
 | `--package-json` | Also bundle each module's `package.json`, and the nearest one above each bundled file. Needs `--bundle=add\|replace`. |
 | `--mock` | Deny the app's side effects, see [Mock](#mock---mock). Not with `--bundle=load`. |
 | `--import=module` | A preload module, run after stasis's loader; repeatable. See [Preloads](#preloads---import). |
@@ -156,6 +156,8 @@ network and timers throw. Reads are allowed.
 ## Child processes (`--child-process`)
 
 `--child-process` also attests the modules forked child processes load, such as
-Metro's transform workers: each child sends the paths and edges it captured to
-the root process, which reads their content from disk. It takes effect with a
-writing `--lock` or `--bundle` mode.
+Metro's transform workers, and those `worker_threads` workers load: each child
+sends the paths and edges it captured to the root process, which reads their
+content from disk. It takes effect with a writing `--lock` or `--bundle` mode.
+Without it, what a child or a worker loads is not recorded, so a frozen run, or
+one under `--bundle=load`, refuses it.
