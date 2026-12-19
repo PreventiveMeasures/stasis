@@ -74,7 +74,8 @@ test('readConfigEntries reads each entry\'s options as the flags they alias', wi
   })
   t.assert.deepStrictEqual([...readConfigEntries(tmp)], [
     ['src/index.js', { entry: './src/index.js', values: { metro: true, 'metro-resolver': true, flow: true, platforms: ['ios,android'], resources: 'png,svg' } }],
-    ['node_modules/@react-native-community/cli/build/bin.js', { entry: 'node_modules/@react-native-community/cli/build/bin.js', values: { conditions: 'node,require' } }],
+    // React Native's CLI beside a `metro: true` entry: the build's.
+    ['node_modules/@react-native-community/cli/build/bin.js', { entry: 'node_modules/@react-native-community/cli/build/bin.js', values: { conditions: 'node,require' }, reason: 'build' }],
   ])
 }))
 
@@ -673,6 +674,29 @@ cliTest('an entry\'s reason suffixes its own consumer; what its build pulls in k
   t.assert.deepStrictEqual(bundlePlan({ cwd: tmp, entries: configEntries(config), values: {}, config }).builds.map((build) => [build.entries, build.reason]), [[['index.js'], 'build'], [['cli.js'], undefined]])
   writeTree(tmp, { 'stasis.config.json': { entries: { 'cli.js': { reason: 'runtime' } } } })
   t.assert.throws(() => readConfigEntries(tmp), { message: 'stasis.config.json: entries "cli.js": reason must be "build", "tool" or "test", got "runtime"' })
+  // Beside a `metro: true` entry, React Native's CLI and scripts are the build's where no reason is set.
+  writeTree(tmp, {
+    'node_modules/react-native/package.json': { name: 'react-native', version: '1.0.0' },
+    'node_modules/react-native/cli.js': '', 'node_modules/react-native/scripts/bundle.js': '', 'node_modules/react-native/scripts/codegen.js': '',
+    'node_modules/@react-native-community/cli/package.json': { name: '@react-native-community/cli', version: '1.0.0' },
+    'node_modules/@react-native-community/cli/build/bin.js': '',
+    'node_modules/other/package.json': { name: 'other', version: '1.0.0' }, 'node_modules/other/cli.js': '',
+  })
+  const reasonsOf = (entries) => {
+    writeTree(tmp, { 'stasis.config.json': { entries } })
+    return Object.fromEntries([...readConfigEntries(tmp)].map(([key, { reason }]) => [key, reason]))
+  }
+  const tools = {
+    './node_modules/react-native/cli.js': {}, './node_modules/react-native/scripts/bundle.js': {},
+    './node_modules/react-native/scripts/codegen.js': { reason: 'tool' }, 'node_modules/@react-native-community/cli/build/*.js': {},
+    'node_modules/other/cli.js': {}, 'cli.js': {},
+  }
+  t.assert.deepStrictEqual(reasonsOf({ 'index.js': { metro: true, platforms: ['ios'] }, ...tools }), {
+    'index.js': undefined, 'node_modules/react-native/cli.js': 'build', 'node_modules/react-native/scripts/bundle.js': 'build',
+    'node_modules/react-native/scripts/codegen.js': 'tool', 'node_modules/@react-native-community/cli/build/*.js': 'build',
+    'node_modules/other/cli.js': undefined, 'cli.js': undefined,
+  })
+  t.assert.deepStrictEqual(Object.values(reasonsOf(tools)), [undefined, undefined, 'tool', undefined, undefined, undefined])
   // The config's alone: no flag gives it.
   writeTree(tmp, { 'stasis.config.json': {} })
   const refused = await runCli(['bundle', '--reason=build', 'cli.js'], tmp)

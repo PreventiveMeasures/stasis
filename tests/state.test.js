@@ -1050,6 +1050,7 @@ test('a run is named by its main script\'s entry reason in stasis.config.json: r
       'package.json': { name: 'p', version: '1.0.0' },
       'app.js': '', 'tools/gen.js': '', 'tools/lint.js': '', 'lib.js': '',
       'node_modules/x/package.json': { name: 'x', version: '1.0.0' }, 'node_modules/x/cli.js': '',
+      'node_modules/react-native/package.json': { name: 'react-native', version: '1.0.0' }, 'node_modules/react-native/cli.js': '',
     }
     for (const [rel, content] of Object.entries(files)) {
       mkdirSync(dirname(join(dir, rel)), { recursive: true })
@@ -1073,6 +1074,12 @@ test('a run is named by its main script\'s entry reason in stasis.config.json: r
     t.assert.equal(reasonOf('app.js'), undefined)
     // A link is named by where it leads.
     t.assert.deepStrictEqual(reasonOf('node_modules/.bin/x', 'node_modules/x/cli.js'), { 'run:build': ['lib.js', 'node_modules/x/cli.js'] })
+    // React Native's CLI is the build's beside a `metro: true` entry, where no reason is set.
+    config({ 'app.js': { metro: true }, 'node_modules/react-native/cli.js': {} })
+    t.assert.deepStrictEqual(reasonOf('node_modules/react-native/cli.js'), { 'run:build': ['lib.js', 'node_modules/react-native/cli.js'] })
+    config({ 'app.js': {}, 'node_modules/react-native/cli.js': {} })
+    t.assert.equal(reasonOf('node_modules/react-native/cli.js'), undefined)
+    config({ 'tools/gen.js': { reason: 'build' }, 'tools/*.js': { reason: 'tool' }, 'app.js': {}, 'node_modules/x/cli.js': { reason: 'build' } })
     // A plugin's consumer keeps its name.
     t.assert.deepStrictEqual(reasonOf('tools/gen.js', 'tools/gen.js', (s) => s.addFile(url('app.js'), { format: 'commonjs', reason: 'metro' })), {
       'metro': ['app.js'], 'run:build': ['lib.js', 'tools/gen.js'],

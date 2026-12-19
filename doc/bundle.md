@@ -300,6 +300,26 @@ Here `index.js`'s files are `bundle:metro`'s, what its configs reach
 would be `bundle:metro:tool`'s beside `bundle:metro:build`; with
 `"reason": "build"`, all of them `bundle:metro:build`'s.
 
+Beside a `"metro": true` entry, an entry in `react-native` or in
+`@react-native-community/cli` (or one of its `cli-*` packages) with no
+`reason` is `"build"`'s: React Native's CLI and its bundle and codegen scripts
+build the app.
+
+```json
+{
+  "entries": {
+    "index.js": { "metro": true, "platforms": ["ios", "android"] },
+    "./node_modules/react-native/cli.js": {},
+    "./node_modules/@react-native-community/cli/build/bin.js": {},
+    "./node_modules/react-native/scripts/bundle.js": {},
+    "./node_modules/react-native/scripts/generate-codegen-artifacts.js": {}
+  }
+}
+```
+
+Here all four scripts are `bundle:build`'s, and `stasis run` of any of them
+`run:build`'s. A `reason` set on one of them still wins.
+
 [`stasis run`](run.md) of an entry with a `reason` names its own consumer alike:
 `run:build`, `run:tool` or `run:test`, not `run`.
 

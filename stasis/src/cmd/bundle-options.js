@@ -2,7 +2,7 @@ import { basename, isAbsolute, relative, resolve } from 'node:path'
 
 import { diskHost } from '@exodus/stasis-core/host'
 import { POLICY_KEYS, parsePolicy } from '@exodus/stasis-core/policy'
-import { CONFIG_FILE, entryGlob, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, mdxFormat, parseBrotliQuality, parseEntryReason, parseResourcesOption, relativeEscapes, SCOPES, sortedByPath, stylesheetFormat, toPosix } from '@exodus/stasis-core/util'
+import { CONFIG_FILE, entryGlob, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, mdxFormat, parseBrotliQuality, configEntryReasons, parseResourcesOption, relativeEscapes, SCOPES, sortedByPath, stylesheetFormat, toPosix } from '@exodus/stasis-core/util'
 import { parseFeatureList } from '../loaders/cargo.js'
 import { PRODUCTION_DEFINE, parseDefineFlags } from '../define.js'
 import { directoryEntryError, isProduction, isSolidityEntry, readConfigFile } from './bundle.js'
@@ -264,13 +264,14 @@ export function readConfigEntries(cwd = process.cwd(), host = diskHost) {
   if (entries === undefined) return null
   if (!isPlainObject(entries)) throw new Error(`${CONFIG_FILE}: entries must be an object of each entry's stasis bundle options`)
   const named = new Map()
+  const reasons = configEntryReasons(entries)
   for (const [entry, options] of Object.entries(entries)) {
     const what = `${CONFIG_FILE}: entries ${JSON.stringify(entry)}`
     const keys = keysNamed(what, cwd, entry, host)
     if (keys === null) throw new Error(`${what}: an entry must be a path relative to the directory of ${CONFIG_FILE}, within it`)
     const values = entryFlags(what, options)
     const policy = parsePolicy(what, options)
-    const reason = parseEntryReason(what, options.reason)
+    const reason = reasons.get(entry)
     for (const key of keys) {
       const same = named.get(key)
       if (same !== undefined) throw new Error(`${what} names the same entry as ${JSON.stringify(same.entry)}: ${key}`)
