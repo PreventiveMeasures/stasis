@@ -2477,3 +2477,14 @@ test('buildRustTree resolves a file no build compiles -- its own cfgs contradict
   t.assert.ok(target instanceof Map)
   t.assert.deepStrictEqual([...target.values()].toSorted(), ['src/as_mutex.rs', 'src/native.rs'])
 })
+
+test('scanRustItems leaves an include rustc would refuse unfollowed, and reads a long concat! tail in linear time', (t) => {
+  const bad = scanRustItems('const A: &str = include_str!("a\\u{110000}b");\nconst B: &str = include_str!("a\\u{d800}b");\n')
+  t.assert.deepStrictEqual(bad.includes, [])
+  t.assert.equal(bad.unfollowed, 2)
+  const spaced = scanRustItems(`const C: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/x.txt" ,${' '.repeat(5)}));`)
+  t.assert.deepStrictEqual(spaced.includes, [{ kind: 'include_str', path: 'x.txt', base: 'manifest', conditional: false }])
+  const started = performance.now()
+  scanRustItems(`const D: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "a"${' '.repeat(200_000)}b));`)
+  t.assert.ok(performance.now() - started < 2000, 'a whitespace run in a concat! tail must not be re-scanned from each space')
+})
