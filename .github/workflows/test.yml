@@ -71,6 +71,11 @@ jobs:
       # compile cache keeps V8's code for them on disk for every later process to load instead (~10%
       # of the suite's CPU, which bounds its time: the runner's cores are busy throughout). An entry
       # is used only for the very source it was compiled from.
+      #
+      # Each of those processes also starts V8's pool of background threads, four by default, which compile and
+      # collect garbage beside it. With every core already running the suite's processes they only contend for the
+      # cores: with one thread a process, the suite spends ~4% less CPU, and its time with it.
       - run: node --run test
         env:
           NODE_COMPILE_CACHE: ${{ runner.temp }}/node-compile-cache
+          NODE_OPTIONS: --v8-pool-size=1

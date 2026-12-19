@@ -85,17 +85,20 @@ function commonjs(main, given, globals = {}) {
 
 const engineMessage = (message) => { try { return JSON.parse(message).message ?? message } catch { return message } }
 
-// One engine per schema, its panic hook its own: a panic leaves an instance in a state none was built for.
+// One engine per schema, its panic hook its own: a panic leaves an instance in a state none was built for. The module
+// it instantiates is compiled once, as an engine's state is its instance's alone.
 function schemaEngines(near) {
   const glue = near.resolve('@prisma/prisma-schema-wasm')
   const fs = { readFileSync: memoized((file) => readFileSync(file)) }
+  const wasmModule = memoized((bytes) => new WebAssembly.Module(bytes))
+  const webAssembly = Object.create(WebAssembly, { Module: { value: function Module(bytes) { return wasmModule(bytes) } } })
   const dmmf = near.resolve('@prisma/get-dmmf')
   const besideDmmf = createRequire(dmmf)
   const dmmfGiven = Object.fromEntries(['@prisma/debug', '@streamparser/json', 'pluralize'].map((id) => [id, besideDmmf(id)]))
   const getDmmf = (engine) => commonjs(dmmf, { ...dmmfGiven, '@prisma/prisma-schema-wasm': engine })
   const schemaEngine = () => {
     let panic
-    const engine = commonjs(glue, { fs }, { global: { PRISMA_WASM_PANIC_REGISTRY: { set_message: (message) => { panic = message } } } })
+    const engine = commonjs(glue, { fs }, { global: { PRISMA_WASM_PANIC_REGISTRY: { set_message: (message) => { panic = message } } }, WebAssembly: webAssembly })
     const { getDMMF } = getDmmf(engine)
     const calling = (run) => (files) => {
       try {
