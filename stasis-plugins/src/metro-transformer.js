@@ -1,10 +1,9 @@
-import { Buffer } from 'node:buffer'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, resolve as resolvePath } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { State } from '@exodus/stasis-core/state'
-import { servedByBundle } from '@exodus/stasis-core/state-util'
+import { servedByBundle, sourceBytes } from '@exodus/stasis-core/state-util'
 import { upsert } from '@exodus/stasis-core/util'
 import { transformContext } from './metro-babel-transformer.js'
 
@@ -71,8 +70,7 @@ export async function transform(config, projectRoot, filename, data, options) {
     const absolute = resolvePath(projectRoot, filename)
     // getFile re-verifies the hash and throws on a file the bundle doesn't carry: no disk fallback.
     if (servedByBundle(state, absolute)) {
-      const { source } = state.getFile(pathToFileURL(absolute).toString())
-      data = Buffer.isBuffer(source) ? source : Buffer.from(source)
+      data = sourceBytes(state.getFile(pathToFileURL(absolute).toString()).source)
     }
   }
   if (typeof config.babelTransformerPath !== 'string') return base.transformer.transform(config, projectRoot, filename, data, options)

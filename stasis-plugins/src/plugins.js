@@ -145,9 +145,7 @@ export class PluginState {
 
   // Dedupe is by path, so a rebuild with new bytes would emit them while the bundle and lockfile keep the old ones.
   startBuild(refusal = `${this.label}: watch/rebuild is not supported for capture -- run a one-shot build`) {
-    this.#builds += 1
-    if (this.#builds === 1) return undefined
-    return refusal
+    return ++this.#builds === 1 ? undefined : refusal
   }
 
   classify(path, what = `'${path}'`) {

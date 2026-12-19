@@ -362,6 +362,8 @@ const FORBIDDEN = /(?:^|\/)(?:\.git(?:\/|$)|(?:\.npm-extension\.[cm]?[jt]s|\.?pn
 const FORBIDDEN_IN_PACKAGE = /(?:^|\/)node_modules\/(?:[^/]*\/)*(?:pnpm-workspace\.yaml|\.env\.[^/]*|[^/]*\.env)$/iu
 export const isForbiddenFile = (path) => isLockfileName(path) || FORBIDDEN.test(path) || FORBIDDEN_IN_PACKAGE.test(path)
 
+export const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+
 function compareSegments(al, bl) {
   let i = 0
   while (i < al.length && al[i] === bl[i]) i++
@@ -378,9 +380,9 @@ function compareSegments(al, bl) {
   if (al[i] === 'node_modules') return 1
   if (bl[i] === 'node_modules') return -1
 
-  // Prefer example/ over example-something/
-  const an = al.slice(i).join('\0')
-  const bn = bl.slice(i).join('\0')
+  // Prefer example/ over example-something/: past segment i, the rest can't decide the order.
+  const an = `${al[i]}\0`
+  const bn = `${bl[i]}\0`
   if (an < bn) return -1
   if (an > bn) return 1
   throw new Error('Unreachable')
@@ -649,6 +651,9 @@ export function parseKey(key) {
   if (at !== -1) return { conditions: listed(base.slice(0, at)), mainFields: listed(base.slice(at + MAIN_FIELDS.length, -1)), importAttributes }
   return { conditions: base === '*' ? '*' : listed(base), importAttributes }
 }
+
+// The files an import target names: one, or one per platform.
+export const importTargetFiles = (target) => (target instanceof Map ? target.values() : [target])
 
 export function importTargetsEqual(a, b) {
   if (!(a instanceof Map) || !(b instanceof Map)) return a === b

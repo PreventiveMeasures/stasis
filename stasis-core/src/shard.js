@@ -1,6 +1,6 @@
 // Child->root forwarding: the root re-derives content and exec bits from its OWN disk, so a shard can't forge them.
 
-import { assertScope, isArtifactKey, KNOWN_FORMATS, assert, isPlainObject, objectToMaps } from './artifact-util.js'
+import { assertScope, importTargetFiles, isArtifactKey, KNOWN_FORMATS, assert, isPlainObject, objectToMaps } from './artifact-util.js'
 
 export const SHARD_VERSION = 1
 
@@ -39,7 +39,7 @@ function assertShard(files, formats, imports) {
       assertKey(parent, 'shard import parent')
       assert(specs instanceof Map, `shard imports for ${parent}: expected a specifier map`)
       for (const [, target] of specs) {
-        for (const file of target instanceof Map ? target.values() : [target]) assertKey(file, `shard import target from ${parent}`)
+        for (const file of importTargetFiles(target)) assertKey(file, `shard import target from ${parent}`)
       }
     }
   }

@@ -1,4 +1,4 @@
-import { ATTESTED_METADATA, extSetsEqual, moduleFileKey, REPO_FIELDS, sameAttested, sameGithub, sortPaths, upsert } from '@exodus/stasis-core/util'
+import { ATTESTED_METADATA, compareText, extSetsEqual, importTargetFiles, moduleFileKey, REPO_FIELDS, sameAttested, sameGithub, sortPaths, upsert } from '@exodus/stasis-core/util'
 
 // Never reads disk: a bundle's files are re-hashed to SRI digests by the injected `hash`.
 
@@ -87,15 +87,14 @@ function resolutionsOf(imports) {
     for (const [parent, specifiers] of byParent) {
       for (const [specifier, target] of specifiers) {
         const targets = upsert(byPair, JSON.stringify([parent, specifier]), () => new Set())
-        for (const f of target instanceof Map ? target.values() : [target]) targets.add(f)
+        for (const f of importTargetFiles(target)) targets.add(f)
       }
     }
   }
   return byPair
 }
 
-const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
-const cmpPair = (a, b) => sortPaths(a.parent, b.parent) || cmpStr(a.specifier, b.specifier)
+const cmpPair = (a, b) => sortPaths(a.parent, b.parent) || compareText(a.specifier, b.specifier)
 
 // A side attesting no imports (a lockfile predating attestation) skips the diff, not reporting a whole graph as added.
 export function diffImports({ artifact: left }, { artifact: right }) {

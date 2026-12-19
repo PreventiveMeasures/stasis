@@ -4,7 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { PluginState, fileURL, resolvePluginState } from './plugins.js'
-import { realReadFileSync, servedByBundle } from '@exodus/stasis-core/state-util'
+import { realReadFileSync, servedByBundle, sourceBytes } from '@exodus/stasis-core/state-util'
 import { upsert } from '@exodus/stasis-core/util'
 
 const require = createRequire(import.meta.url)
@@ -61,7 +61,7 @@ export class StasisWebpack {
 
     const wrappedReadFile = (p, options, callback) => {
       if (typeof options === 'function') { callback = options; options = undefined }
-      if (served(p)) return fromBundle(p, callback, (src) => (Buffer.isBuffer(src) ? src : Buffer.from(src)))
+      if (served(p)) return fromBundle(p, callback, sourceBytes)
       // CachedInputFileSystem.readFile is (path, callback): an undefined middle arg would land in the callback slot.
       return options === undefined ? orig.readFile(p, callback) : orig.readFile(p, options, callback)
     }

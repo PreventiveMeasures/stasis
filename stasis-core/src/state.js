@@ -8,14 +8,14 @@ import { Config } from './config.js'
 import { Bundle, mergeRepo } from './bundle.js'
 import { Lockfile } from './lockfile.js'
 import { parseShard, serializeShard } from './shard.js'
-import { bundledIntegrity, canonicalizePath, inScope, sha512integrity, readFileSyncMaybe, noupsert, realContained } from './state-util.js'
+import { bundledIntegrity, canonicalizePath, inScope, sha512integrity, readFileSyncMaybe, noupsert, realContained, sourceBytes } from './state-util.js'
 import { compressBundleText } from './brotli.js'
 import { parseBundleFile } from './bundle-file.js'
 import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, bundlerKey, isBundlerKey, keyParts, parseKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, consumerBase, entryKeyOf, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, SPLIT_WASM, splitNodeModulesPath, splitSuffix, suffixedURLReason, toPosix, unionImports, upsert, upsertFormat, WASM_EXT, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, mdxFormat, stylesheetFormat } from './util.js'
 import { detectRepo, inNamespaceOf, invalidPackageConfig, isPackagesManifest, manifestIdentity, namedManifestOf, packageJSONStat, packageJSONText, packageRepo, readModuleManifest, scopeManifestOf, vendoredPackageOf } from './bundle-util.js'
 import { classifiedFiles, expandExtra, fileKind } from './add.js'
 import { linksOn, moduleExcluder } from './policy.js'
-import { diskHost } from './host.js'
+import { diskHost, realpathOr } from './host.js'
 import corePackage from './package.cjs'
 
 // Snapshotted, so writes survive --mock's syncBuiltinESMExports() remock of node:fs.
@@ -355,8 +355,10 @@ export class State {
       assert.ok(!this.config.full || bundle.entries.size > 0 || !bundle.hasCode,
         `${path}: a full-scope bundle carrying code must declare an entry to run`)
     }
-    this.#mergeBundleMetadata(bundle)
-    for (const [file, content] of bundle.sources) {
+    // Built afresh on each read of the getter: read once.
+    const sources = bundle.sources
+    this.#mergeBundleMetadata(bundle, sources)
+    for (const [file, content] of sources) {
       if (half === 'resources' || Bundle.isResourceFormat(bundle.formats.get(file))) this.resources.set(file, content)
       else this.sources.set(file, content)
     }
@@ -373,12 +375,12 @@ export class State {
     // So a bundle=add re-run preserves other consumers' attribution. A bundle of no map is a lone `run`'s, as
     // #bundleReason leaves it out.
     if (!this.config.writeBundle) return
-    for (const [consumer, files] of Object.entries(bundle.reason ?? { run: [...bundle.sources.keys()] })) {
+    for (const [consumer, files] of Object.entries(bundle.reason ?? { run: [...sources.keys()] })) {
       for (const file of files) this.#recordReason(consumer, file)
     }
   }
 
-  #mergeBundleMetadata(bundle) {
+  #mergeBundleMetadata(bundle, sources) {
     if (this.#lock !== null) {
       if (bundle.entries.size > 0) {
         assert.deepStrictEqual([...bundle.entries].toSorted(), [...this.entries].toSorted(), 'bundle/lockfile entries mismatch')
@@ -403,7 +405,7 @@ export class State {
       // A format flip changes how hash-valid bytes parse (module<->commonjs) without touching a hash.
       for (const [file, format] of bundle.formats) this.#assertAttestedFormat(this.#lock.formats, file, format, 'bundle', 'lockfile')
       // Inverse: omitting a resource tag would route the base64 payload through this.sources to the loader.
-      for (const file of bundle.sources.keys()) {
+      for (const file of sources.keys()) {
         const lockFormat = this.#lock.formats.get(file)
         if (!Bundle.isResourceFormat(lockFormat)) continue
         assert.equal(bundle.formats.get(file), lockFormat, `bundle file ${file} must declare format='${lockFormat}' to match the lockfile`)
@@ -571,8 +573,7 @@ export class State {
     const absolute = this.absolute(splitSuffix(url)[0])
     const file = this.#keyOf(absolute)
     if (file === undefined || !splitNodeModulesPath(file)) return { absolute, file }
-    let real
-    try { real = this.#host.realpath(absolute) } catch { return { absolute, file } }
+    const real = realpathOr(absolute, absolute, this.#host)
     const realFile = this.#keyOf(real)
     if (real === absolute || realFile === undefined || splitNodeModulesPath(realFile)) return { absolute, file }
     return { absolute: real, file: realFile }
@@ -944,8 +945,7 @@ export class State {
 
   getFsFile(url) {
     if (!this.hasFsFileContent(url)) return undefined
-    const { source } = this.getFile(url)
-    return Buffer.isBuffer(source) ? source : Buffer.from(source, 'utf8')
+    return sourceBytes(this.getFile(url).source)
   }
 
   getFsDir(url) {

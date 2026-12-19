@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { hash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from 'node:path'
@@ -507,7 +507,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     if (verified.has(fileRel)) return
     const listed = checksumOf(dir)?.files[fileRel.slice(dir.length + 1)]
     if (typeof listed === 'string') {
-      const actual = createHash('sha256').update(buf).digest('hex')
+      const actual = hash('sha256', buf)
       if (actual !== listed) throw new Error(`${fileRel} isn't the file ${dir}/.cargo-checksum.json lists (sha256 ${actual}, listed ${listed}): changed since \`cargo vendor\``)
     }
     verified.add(fileRel)

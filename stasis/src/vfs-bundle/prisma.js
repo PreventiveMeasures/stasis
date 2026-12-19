@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { dirname, posix } from 'node:path'
 import { compileFunction } from 'node:vm'
 
-import { readJson } from '@exodus/stasis-core/bundle-util'
+import { NO_ENTRY, readJson } from '@exodus/stasis-core/bundle-util'
 import { CODE_EXTENSIONS, hasNodeModulesSegment, isPathWithin, isPlainObject, memoized, pathExt } from '@exodus/stasis-core/util'
 import { createVfs } from '@preventive/vfs'
 import { isDir, isFile, loadTsconfigCompilerOptions } from '../resolve-typescript.js'
@@ -346,6 +346,7 @@ const flatFiles = (map, at = '') => Object.entries(map).flatMap(([name, content]
 const readingSchema = (path, what) => Promise.try(what).catch((cause) => { throw new Error(`prisma: ${path}: ${cause.message}`, { cause }) })
 
 const outputOf = (generator, path) => posix.resolve(posix.dirname(generator.sourceFilePath ?? path), generator.output.value)
+const envOutput = (generator) => `env("${generator.output.fromEnvVar}"), which stasis doesn't read`
 
 // The bundle takes what it reaches there as committed, however stale.
 function committedOutput(host, generator, path) {
@@ -387,7 +388,7 @@ function pothosClient(generator, generators, path) {
     const client = of(PROVIDER) ?? of('prisma-client-js')
     if (client === undefined) throw new Error(`prisma: ${path}: generator ${generator.name} names no clientOutput, and no "prisma-client" or "prisma-client-js" generator beside it has a client to import`)
     if (client.output === null) return { why: `it imports generator ${client.name}'s client, whose default output stasis doesn't resolve` }
-    if (client.output.fromEnvVar !== null) return { why: `it imports generator ${client.name}'s client, whose output is env("${client.output.fromEnvVar}"), which stasis doesn't read` }
+    if (client.output.fromEnvVar !== null) return { why: `it imports generator ${client.name}'s client, whose output is ${envOutput(client)}` }
     location = outputOf(client, path)
   }
   if (typeof location !== 'string') throw new Error(`prisma: ${path}: generator ${generator.name}'s clientOutput is no string`)
@@ -409,7 +410,7 @@ function linkOnTheWay(host, output) {
     try {
       link = host.readlink(at)
     } catch (error) {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined
+      if (NO_ENTRY.has(error.code)) return undefined
       throw error
     }
     if (link !== null) return `its output ${output} runs through the link ${at}, which stasis doesn't write through`
@@ -601,7 +602,7 @@ async function generateSchema({ host, dir, path, prisma, say, skip, reasons }) {
   for (const generator of clients) {
     if (generator.output === null) throw new Error(`prisma: ${path}: generator ${generator.name} names no output`)
     if (generator.output.fromEnvVar !== null) {
-      skip(`${path}'s generator ${generator.name}`, `its output is env("${generator.output.fromEnvVar}"), which stasis doesn't read`)
+      skip(`${path}'s generator ${generator.name}`, `its output is ${envOutput(generator)}`)
       continue
     }
     const outputDir = outputOf(generator, path)
@@ -632,7 +633,7 @@ async function generateSchema({ host, dir, path, prisma, say, skip, reasons }) {
       continue
     }
     if (generator.output.fromEnvVar !== null) {
-      skip(writer, `its output is env("${generator.output.fromEnvVar}"), which stasis doesn't read`)
+      skip(writer, `its output is ${envOutput(generator)}`)
       continue
     }
     const output = outputOf(generator, path)
@@ -720,10 +721,11 @@ export function generatedMiss(expected) {
 
 export function committedWarnings(expected, bundle, root) {
   const skipped = expected.filter(({ path, why }) => path !== undefined && why === SKIPPED && !hasNodeModulesSegment(path))
-  const files = [...bundle.sources.keys()]
+  const sources = bundle.sources
+  const files = [...sources.keys()]
   return skipped.filter(({ path }) => {
     const rel = posix.relative(root, path)
-    return bundle.sources.has(rel) || files.some((file) => file.startsWith(`${rel}/`))
+    return sources.has(rel) || files.some((file) => file.startsWith(`${rel}/`))
   }).map(({ writer, path }) => `[stasis] prisma: ${notGenerating(writer, SKIPPED, path)}`)
 }
 

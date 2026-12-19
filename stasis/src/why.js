@@ -1,4 +1,4 @@
-import { ENTRY_REASONS, entryDirOf, hasNodeModulesSegment, moduleFileKey, nestedMap, upsert } from '@exodus/stasis-core/util'
+import { ENTRY_REASONS, entryDirOf, hasNodeModulesSegment, importTargetFiles, moduleFileKey, nestedMap, upsert } from '@exodus/stasis-core/util'
 import { isEvidenceFile } from './audit-corrections.js'
 import { parseFile } from './parse.js'
 
@@ -53,7 +53,7 @@ function* fileEdges(imports) {
   for (const [, byParent] of imports) {
     for (const [parent, specifiers] of byParent) {
       for (const [, target] of specifiers) {
-        for (const t of target instanceof Map ? target.values() : [target]) yield [parent, t]
+        for (const t of importTargetFiles(target)) yield [parent, t]
       }
     }
   }

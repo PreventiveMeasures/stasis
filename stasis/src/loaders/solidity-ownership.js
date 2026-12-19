@@ -7,7 +7,7 @@ import { utf8toString } from '@exodus/bytes/utf8.js'
 import { LockfileError, parseGitmodules } from '@preventive/lockfile/foundry.js'
 import { NO_ENTRY, lexists, readRegularFileOrNull } from '@exodus/stasis-core/bundle-util'
 import { diskHost } from '@exodus/stasis-core/host'
-import { hasNodeModulesSegment, memoized, relativeEscapes, toPosix, upsert } from '@exodus/stasis-core/util'
+import { hasNodeModulesSegment, memoized, relativeEscapes, toPosix, upsert, withoutBom } from '@exodus/stasis-core/util'
 import { isDir } from '../resolve-typescript.js'
 
 // Only Windows' separator: on POSIX a `\\` is part of a name, and must not read as a directory boundary.
@@ -171,7 +171,7 @@ const GIT_ESCAPES = { __proto__: null, t: '\t', b: '\b', n: '\n', '\\': '\\', '"
 
 // As git's config.c reads it, refusing what git refuses and nothing more.
 function readGitConfig(text) {
-  const src = text.startsWith('\uFEFF') ? text.slice(1) : text // a byte-order mark git skips
+  const src = withoutBom(text) // a byte-order mark git skips
   let pos = 0
   let last = 0
   let line = 1

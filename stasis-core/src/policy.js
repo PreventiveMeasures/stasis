@@ -2,7 +2,7 @@ import { join, posix, relative, resolve } from 'node:path'
 
 import { dependencyEcosystem, hasNodeModulesSegment, moduleFileKeys, posixPathEscapes, sortedByPath, splitNodeModulesPath } from './artifact-util.js'
 import { readPackageJson } from './bundle-util.js'
-import { diskHost } from './host.js'
+import { diskHost, realpathOr } from './host.js'
 import { memoized, relativeEscapes, toPosix } from './util.js'
 
 // Each rule is checked on its own, and an artifact meets every Policy that applies: none overrides another.
@@ -35,10 +35,8 @@ function alternativesOf(label, pattern) {
   return out
 }
 
-const escapeRegExp = (text) => text.replaceAll(/[$()*+.?[\\\]^{|}]/gu, '\\$&')
-
 // `*` and `?` match a dotfile's characters too, so `.env` doesn't slip past `**`.
-const segmentSource = (segment) => segment.replaceAll(/[*?]|[^*?]+/gu, (part) => (part === '*' ? '[^/]*' : part === '?' ? '[^/]' : escapeRegExp(part)))
+const segmentSource = (segment) => segment.replaceAll(/[*?]|[^*?]+/gu, (part) => (part === '*' ? '[^/]*' : part === '?' ? '[^/]' : RegExp.escape(part)))
 
 function patternSource(pattern) {
   const segments = pattern.split('/').filter((segment, i, all) => !(segment === '**' && all[i - 1] === '**'))
@@ -110,16 +108,8 @@ const packageText = ({ dir, name, version, via }) => {
 
 export const recordedIn = (path) => ` -- recorded in ${path} already`
 
-const realpathOf = (host, path) => {
-  try {
-    return host.realpath(path)
-  } catch {
-    return undefined
-  }
-}
-
 export function linksOn(root, host = diskHost) {
-  const realRoot = realpathOf(host, root)
+  const realRoot = realpathOr(root, undefined, host)
   if (realRoot === undefined) return () => undefined
   const manifestOf = memoized((dir) => {
     const manifest = readPackageJson(realRoot, `${dir}/package.json`, { host })
@@ -128,7 +118,7 @@ export function linksOn(root, host = diskHost) {
   })
   return memoized((path) => {
     const absolute = resolve(root, path)
-    const real = realpathOf(host, absolute)
+    const real = realpathOr(absolute, undefined, host)
     if (real === undefined || real === absolute) return undefined
     const rel = toPosix(relative(realRoot, real)) || '.'
     if (rel === path || relativeEscapes(rel)) return undefined
@@ -230,7 +220,7 @@ export const excludedText = ({ label, dir, pattern }) => `${label}: excludeModul
 export function moduleExcluder(policies, root, host = diskHost) {
   const excluding = policies.filter((policy) => policy?.excludesModules)
   if (excluding.length === 0) return null
-  const bases = [root, realpathOf(host, root)].filter((base) => base !== undefined)
+  const bases = [root, realpathOr(root, undefined, host)].filter((base) => base !== undefined)
   const fromRoot = (absolute) => bases.map((base) => toPosix(relative(base, absolute))).find((rel) => !relativeEscapes(rel))
   // `rel` may be the dependency directory itself.
   const dirOf = (rel) => {
@@ -239,13 +229,13 @@ export function moduleExcluder(policies, root, host = diskHost) {
   }
   // A package's own directory, which a lazy tree reads without fetching it.
   const realDir = memoized((dir) => {
-    const real = dir && realpathOf(host, join(root, dir))
+    const real = dir && realpathOr(join(root, dir), undefined, host)
     const rel = real && fromRoot(real)
     return rel && dirOf(`${rel}/package.json`)
   })
   const nameOf = memoized((dir) => manifestName(readPackageJson(root, `${dir}/package.json`, { host })))
   return (absolute, { installed = false } = {}) => {
-    const real = installed ? undefined : realpathOf(host, absolute)
+    const real = installed ? undefined : realpathOr(absolute, undefined, host)
     const dir = real === undefined ? realDir(dirOf(fromRoot(absolute))) : dirOf(fromRoot(real))
     if (dir === undefined) return undefined
     for (const policy of excluding) {

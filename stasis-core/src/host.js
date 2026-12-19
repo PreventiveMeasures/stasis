@@ -54,3 +54,11 @@ export const diskHost = {
     return lastRequire.resolve(specifier, { conditions })
   },
 }
+
+export const realpathOr = (path, fallback, host = diskHost) => {
+  try {
+    return host.realpath(path)
+  } catch {
+    return fallback
+  }
+}

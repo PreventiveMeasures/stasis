@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 
 import { isAssetFile } from '@preventive/rn/metro-assets.js'
 import { createMetroResolver, defaults as metroDefaults } from '@preventive/rn/metro-resolver.js'
-import { memoized, toPosix } from '@exodus/stasis-core/util'
+import { memoized, toPosix, upsert } from '@exodus/stasis-core/util'
 import {
   fromOutputSource,
   inNodeModules,
@@ -34,7 +34,15 @@ const packageEntry = (pkg, mainFields) =>
   mainFields.map((name) => pkg[name]).find((entry) => typeof entry === 'string' && entry.length > 0) ?? 'index'
 
 // Earlier mainFields win on conflict. Keys are verbatim: `./x` relative vs bare `x`.
+// Read only, and of a manifest object as parsed: kept per (manifest, mainFields), as each resolution reads them anew.
+const redirectMaps = new WeakMap()
 function mergeRedirectMap(pkg, mainFields) {
+  if (pkg === null || typeof pkg !== 'object') return redirectMapOf(pkg, mainFields)
+  const byFields = upsert(redirectMaps, pkg, () => new WeakMap())
+  return upsert(byFields, mainFields, () => redirectMapOf(pkg, mainFields))
+}
+
+function redirectMapOf(pkg, mainFields) {
   const map = new Map()
   for (const name of mainFields.toReversed()) {
     const field = pkg?.[name]

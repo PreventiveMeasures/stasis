@@ -60,11 +60,19 @@ export const OPTION_FLAGS = {
   mappingFile: 'mapping', manifests: 'manifests', scope: 'scope', conditions: 'conditions', mainFields: 'mainFields', metro: 'metro', vite: 'vite', metroResolver: 'metro-resolver', babel: 'babel', babelAliases: 'babel-aliases', platforms: 'platforms', jsx: 'jsx', flow: 'flow', typescript: 'typescript', tsconfig: 'tsconfig', resources: 'resources', define: 'define', packageJSON: 'package-json', next: 'next', cargo: 'cargo', cargoFeatures: 'cargo-features', cargoNoDefaultFeatures: 'cargo-no-default-features', cargoAllFeatures: 'cargo-all-features', cargoWorkspace: 'cargo-workspace', cargoTarget: 'cargo-target', cargoManifests: 'cargo-manifests',
 }
 // By entriesLanguage key, bundle.js's KINDS'.
-export const LANGUAGE_FLAGS = [
+const LANGUAGE_FLAGS = [
   ['sol', '.sol', ['mapping', 'manifests']],
   ['rust', 'Rust', ['cargo', 'cargo-features', 'cargo-no-default-features', 'cargo-all-features', 'cargo-workspace', 'cargo-target', 'cargo-manifests']],
   ['js', 'JS', ['scope', 'lockfile', 'conditions', 'flow', 'typescript', 'mainFields', 'metro', 'vite', 'jsx', 'package-json', 'next', 'resources', 'define']],
 ]
+// The refusal of the first flag set that only another language's bundle takes, if any.
+export function misusedLanguageFlag(isLanguage, isOn) {
+  for (const [only, what, flags] of LANGUAGE_FLAGS) {
+    const flag = isLanguage(only) ? undefined : flags.find(isOn)
+    if (flag !== undefined) return `--${flag} is only valid for ${what} bundles`
+  }
+  return undefined
+}
 const flagText = (name, value) => (value === true ? `--${name}` : `--${name}=${value}`)
 const isStrings = (value) => typeof value === 'string' || (Array.isArray(value) && value.every((v) => typeof v === 'string'))
 export const nonEmpty = (list) => Array.isArray(list) && list.length > 0
@@ -147,11 +155,9 @@ function buildOptions(values, lang) {
   const options = Object.fromEntries(Object.entries(OPTION_FLAGS).map(([key, flag]) => [key, BUNDLE_FLAGS[flag].type === 'boolean' ? Boolean(values[flag]) : values[flag]]))
   const { metro, scope } = options
   options.platforms = [...new Set((values.platforms ?? []).flatMap((p) => p.split(',')).map((s) => s.trim()).filter(Boolean))]
-  for (const [only, what, flags] of LANGUAGE_FLAGS) {
-    // --platforms counts as --metro.
-    const flag = lang[only] ? undefined : flags.find((name) => (name === 'metro' ? metro || options.platforms.length > 0 : values[name]))
-    if (flag !== undefined) throw new Error(`--${flag} is only valid for ${what} bundles`)
-  }
+  // --platforms counts as --metro.
+  const misused = misusedLanguageFlag((only) => lang[only], (name) => (name === 'metro' ? metro || options.platforms.length > 0 : values[name]))
+  if (misused !== undefined) throw new Error(misused)
   options.cargoFeatures = parseFeatureList(values['cargo-features'] ?? [])
   if (values['cargo-features'] !== undefined && options.cargoFeatures.length === 0) {
     throw new Error('--cargo-features must list at least one feature')

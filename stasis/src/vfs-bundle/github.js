@@ -9,11 +9,11 @@ import { vfsFromEntries } from '@preventive/vfs'
 import { buildVfsBundle, configuredLockfiles, debugTimed, prismaClientsOf, readConfigFile } from '../cmd/bundle.js'
 import { bundleFormat } from '../cmd/output.js'
 import { ancestors } from '../loaders/paths.js'
+import { MAX_TAR_BYTES } from '../parse.js'
 import { checkAhead, defaultEntries, entriesTrees, entryPattern, expandEntries } from './entries.js'
 import { checkNonEmpty, checkTree, detectPackageManager, listsFile, lockfilesListed, lockfilesManagers, noLockfile, packageManagerOf, vfsHost } from './tree.js'
 
 // As upstream's tree verification bounds a tarball's unpacked size.
-const MAX_TAR_BYTES = 2 ** 30
 // Upstream's verification refuses anything else from GitHub.
 const TREE_TYPES = new Set(['file', 'directory', 'symlink'])
 const LOCKFILE_ESCAPE = /(?:link:|file:|directory: |["'])\.\.(?![^/"'\s])/u

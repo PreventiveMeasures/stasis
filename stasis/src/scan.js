@@ -59,6 +59,9 @@ export function literalSpec(node) {
   return null
 }
 
+// A bare specifier's package: `@scope/name` or `name`.
+export const packageName = (spec) => spec.split('/', spec.startsWith('@') ? 2 : 1).join('/')
+
 // The specifier without its query or fragment (`./logo.svg?react`, `./worker.js?worker&url`), as Vite, esbuild and
 // webpack resolve one; null where it has none. A leading `#` names an `imports` entry, no fragment.
 export function withoutSuffix(spec) {
@@ -403,7 +406,7 @@ export class Scan {
     const dir = dirname(resolved.path)
     if (readJson(join(dir, 'package.json'), this.host)?.name !== NODE_GYP_BUILD) return null
     const split = join(dir, 'node-gyp-build.js')
-    return this.host.stat(split)?.isFile() ? realpathOr(split, this.host) : resolved.path
+    return isFile(split, this.host) ? realpathOr(split, this.host) : resolved.path
   }
 
   // What node-gyp-build may load of the package at `dir`: each `prebuilds/<platform>-<arch>/*.node`, any platform's.
@@ -563,7 +566,7 @@ export class Scan {
   // Before Node reads the package (a lazy tree fetches it); not for a self-reference, which goes through its own exports.
   #excludedPackage(parentFile, spec) {
     if (this.excludes === null || isPathRequest(spec) || spec.startsWith('#')) return undefined
-    const name = spec.split('/', spec.startsWith('@') ? 2 : 1).join('/')
+    const name = packageName(spec)
     const dir = dirname(parentFile)
     const excluded = upsert(this.#excludedPackages, `${dir}\0${name}`, () => {
       const found = locatePackage(dir, name, this.host)

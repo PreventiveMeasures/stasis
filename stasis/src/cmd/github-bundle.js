@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { hash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 
@@ -20,7 +20,7 @@ export function githubBundleFile({ github, directory, commit }, suffix = BUNDLE_
   if (!directory) return `${repo}${tail}`
   const room = NAME_MAX - `${repo}.${tail}`.length
   let dir = portable(directory.replaceAll('/', '-'))
-  if (dir.length > room) dir = `${dir.slice(0, room - 9)}_${createHash('sha256').update(directory).digest('hex').slice(0, 8)}`
+  if (dir.length > room) dir = `${dir.slice(0, room - 9)}_${hash('sha256', directory).slice(0, 8)}`
   return `${repo}.${dir}${tail}`
 }
 
