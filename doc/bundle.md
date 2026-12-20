@@ -301,9 +301,10 @@ would be `bundle:metro:tool`'s beside `bundle:metro:build`; with
 `"reason": "build"`, all of them `bundle:metro:build`'s.
 
 Beside a `"metro": true` entry, an entry in `react-native` or in
-`@react-native-community/cli` (or one of its `cli-*` packages) with no
-`reason` is `"build"`'s: React Native's CLI and its bundle and codegen scripts
-build the app.
+`@react-native-community/cli` (or one of its `cli-*` packages) is Metro's, and
+`"build"`'s where no `reason` is set: React Native's CLI and its bundle and
+codegen scripts build the app with Metro. Its consumer is
+`bundle:metro:build`, beside what the Metro configs and toolchain reach.
 
 ```json
 {
@@ -317,8 +318,9 @@ build the app.
 }
 ```
 
-Here all four scripts are `bundle:build`'s, and `stasis run` of any of them
-`run:build`'s. A `reason` set on one of them still wins.
+Here all four scripts are `bundle:metro:build`'s, and `stasis run` of any of
+them `run:build`'s. A `reason` set on one of them still wins, under Metro:
+`"reason": "tool"` makes it `bundle:metro:tool`'s.
 
 [`stasis run`](run.md) of an entry with a `reason` names its own consumer alike:
 `run:build`, `run:tool` or `run:test`, not `run`.
