@@ -179,6 +179,12 @@ export function readPackageJson(baseDir, rel, { strict = false, check, host = di
   }
 }
 
+// What a bundle records the project as. Strict: a broken package.json would record `workspace@0.0.0`.
+export function projectIdentity(baseDir, host = diskHost) {
+  const pkg = readPackageJson(baseDir, 'package.json', { strict: true, host }) ?? {}
+  return { name: pkg.name ?? 'workspace', version: pkg.version ?? '0.0.0' }
+}
+
 export function normalizeEntries(entries, cwd) {
   const baseDir = resolve(cwd)
   return entries.map((e) => {

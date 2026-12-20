@@ -1246,6 +1246,12 @@ test('buildBundle refuses a package.json it can\'t read on the walk up to a buck
   await t.assert.rejects(build, { code: 'ERR_INVALID_PACKAGE_CONFIG' })
 }))
 
+test('buildBundle --mainFields refuses a root package.json that does not parse rather than recording workspace@0.0.0', withTmp(async (t, tmp) => {
+  // Read nowhere else: a pnpm workspace's root (no tsconfig lookup reads it), an .mjs entry (no type lookup).
+  writeProject(tmp, { 'pnpm-workspace.yaml': 'packages: []\n', 'package.json': '{"name":"root",}', 'index.mjs': 'export {}\n' })
+  await t.assert.rejects(() => buildBundle({ cwd: tmp, entries: ['index.mjs'], mainFields: ['main'] }), /^Error: package\.json is not valid JSON/u)
+}))
+
 test('buildSolidityBundle never stalls on a package.json that isn\'t a regular file', withTmp(async (t, tmp) => {
   writeProject(tmp, { 'contracts/A.sol': 'import "pkg/P.sol";\n', 'node_modules/pkg/P.sol': 'contract P {}\n' })
   // A FIFO: read blocking, it would wait for a writer forever.

@@ -5,7 +5,7 @@ import { Readable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { brotliCompressSync, brotliDecompressSync, constants } from 'node:zlib'
 
-import { parseBundleBytes } from '@exodus/stasis-core/brotli'
+import { MAX_BUNDLE_BYTES, parseBundleBytes } from '@exodus/stasis-core/brotli'
 import { Bundle } from '@exodus/stasis-core/bundle'
 import { readBundle } from '@exodus/stasis/bundle-reader'
 import { collectComponents } from '../stasis/src/sbom.js'
@@ -456,4 +456,12 @@ test('readBundle stops reading as soon as the JSON goes bad, and honors an abort
   t.assert.ok(pulled < chunks / 4, `pulled ${pulled} of ${chunks} chunks`)
 
   await t.assert.rejects(readBundle(buf, { signal: AbortSignal.abort() }), { name: 'AbortError' })
+})
+
+test('readBundle refuses output past MAX_BUNDLE_BYTES', async (t) => {
+  // Whitespace, which the parser takes without holding any of it.
+  const json = Buffer.alloc(MAX_BUNDLE_BYTES + 1, 0x20)
+  json[0] = 0x7b
+  const bomb = brotliCompressSync(json, { params: { [constants.BROTLI_PARAM_QUALITY]: 1 } })
+  await t.assert.rejects(readBundle(bomb), { code: 'ERR_BUFFER_TOO_LARGE' })
 })

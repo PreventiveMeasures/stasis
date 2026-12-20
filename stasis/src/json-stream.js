@@ -97,7 +97,8 @@ export class JsonStreamParser {
       } else if (state === NUMBER || state === LITERAL) {
         i = this.#scanWord(bytes, i)
       } else if (isWhitespace(bytes[i])) {
-        i += 1
+        do i += 1
+        while (i < n && isWhitespace(bytes[i]))
       } else {
         i = this.#structural(bytes[i], i)
       }

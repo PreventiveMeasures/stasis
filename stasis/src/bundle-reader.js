@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 import { createBrotliDecompress } from 'node:zlib'
 
-import { trailingJunkError } from '@exodus/stasis-core/brotli'
+import { MAX_BUNDLE_BYTES, tooLargeError, trailingJunkError } from '@exodus/stasis-core/brotli'
 import { Bundle, assertWellFormed } from '@exodus/stasis-core/bundle'
 import { assert } from '@exodus/stasis-core/util'
 
@@ -61,8 +61,11 @@ export async function readBundle(source, { onFile, signal } = {}) {
     }
   }
   let drained = false
+  let inflated = 0
   await pipeline(counted, decompress, async (chunks) => {
     for await (const chunk of chunks) {
+      inflated += chunk.length
+      if (inflated > MAX_BUNDLE_BYTES) throw tooLargeError()
       parser.write(chunk)
       for (const [file, contents, format] of pending.splice(0)) {
         signal?.throwIfAborted() // one chunk can queue many files

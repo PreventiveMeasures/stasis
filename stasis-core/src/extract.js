@@ -178,6 +178,7 @@ export function extractCommand({ cwd = process.cwd(), bundleFile, output, lock: 
 
   const bundleId = fileId(bigStat(bundleAbs))
   if (lockText !== null && fileId(bigStat(lockAbs)) === bundleId) throw new Error(`extract: ${LOCK_FILE} is the bundle being extracted`)
+  const withModes = withLockfile && canObserveExecuteBits()
   const checkedDirs = new Set()
   const inPlace = new Set()
   for (const { abs, content, file } of writes) {
@@ -189,10 +190,15 @@ export function extractCommand({ cwd = process.cwd(), bundleFile, output, lock: 
       if (!stats?.isDirectory()) throw new Error(`extract: ${relative(outDir, d) || '.'} is in the way of ${file}: not a directory`)
       checkedDirs.add(d)
     }
-    if (alreadyInPlace(abs, file, content, bundleId)) inPlace.add(abs)
+    if (!alreadyInPlace(abs, file, content, bundleId)) continue
+    inPlace.add(abs)
+    // A hard link's mode is every name's, so applyMode would refuse it: before anything is written.
+    const stats = lstatSync(abs)
+    if (withModes && !stats.isSymbolicLink() && stats.nlink > 1 && stats.mode & 0o7000) {
+      throw new Error(`extract: ${file} is a hard link with the setuid, setgid or sticky bit set`)
+    }
   }
 
-  const withModes = withLockfile && canObserveExecuteBits()
   let chmodFailures = 0
   for (const { abs, content, exec, file } of writes) {
     if (!inPlace.has(abs)) {
