@@ -23,7 +23,7 @@ export const trailingJunkError = () => Object.assign(
   new TypeError('Trailing junk found after the end of the compressed stream'),
   { code: 'ERR_TRAILING_JUNK_AFTER_STREAM_END' })
 
-// As a .stasis.tgz's tar: a few KiB of brotli can expand to GiBs, and no bundle past this decodes to a string anyway.
+// A few KiB of brotli can expand to GiBs; no bundle past this decodes to a string anyway.
 export const MAX_BUNDLE_BYTES = 2 ** 30
 
 // The engine's bytesWritten counts the input it consumed, which stops where the stream does.

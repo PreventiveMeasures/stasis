@@ -157,7 +157,9 @@ function assertSymlinkInternal({ root, realBoundary, label }, linkPath) {
 // Symlinks are checked, never followed.
 function* walkFiles(nmRoots, ctx) {
   for (const nmRoot of nmRoots) {
-    if (!existsSync(nmRoot)) continue
+    // Never a linked one: its target may be outside the project.
+    const stats = lstatSync(nmRoot, { throwIfNoEntry: false })
+    if (!stats || stats.isSymbolicLink()) continue
     for (const { entry, full } of walk(nmRoot, () => true)) {
       if (entry.isSymbolicLink()) assertSymlinkInternal(ctx, full)
       else if (entry.isFile()) yield { full, nmRoot }
@@ -186,8 +188,7 @@ export function prune({ root = process.cwd() } = {}) {
   root = resolve(root)
   // In a workspace a dep legitimately links to a sibling package's source dir, so the boundary widens to it.
   const workspace = existsSync(join(root, 'pnpm-workspace.yaml'))
-  // A linked one is skipped here too: walked, its link's target (outside the project, say) would be pruned.
-  const nmRoots = workspace ? nodeModulesDirs(root) : [join(root, 'node_modules')].filter((dir) => !lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink())
+  const nmRoots = workspace ? nodeModulesDirs(root) : [join(root, 'node_modules')]
   const boundary = workspace ? root : join(root, 'node_modules')
   const ctx = {
     root,
@@ -246,7 +247,7 @@ export function prune({ root = process.cwd() } = {}) {
   for (const [i, { full, text }] of toMinimize.entries()) {
     // Write+rename, never in place: a dep's package.json is often a hardlink into pnpm's store (shared inode).
     const tmp = `${full}.stasis-${process.pid}-${i}.tmp`
-    // `wx`: a link planted at the temp name is refused, never written through.
+    // `wx`: never through a link planted at the temp name.
     writeFileSync(tmp, text, { flag: 'wx' })
     renameSync(tmp, full)
   }

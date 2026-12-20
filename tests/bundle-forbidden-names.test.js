@@ -183,29 +183,24 @@ test('bundle and add refuse a dependency\'s pnpm workspace manifest or env file 
   }))
 }))
 
+const withFile = (key, content = 'x\n') => {
+  const json = JSON.parse(bundleWith('src/b.js').serialize())
+  json.sources['.'].files[key] = content
+  return JSON.stringify(json)
+}
+
 test('Bundle.parse refuses a forbidden name spelled through Unicode case folding or HFS+-ignored characters', (t) => {
-  const withFile = (key) => {
-    const json = JSON.parse(bundleWith('src/b.js').serialize())
-    json.sources['.'].files[key] = 'x\n'
-    return JSON.stringify(json)
-  }
   for (const key of ['ſtasis.lock.json', 'a.ſtasis.lock.json', 'STASIS.LOCK.JSON', '.g\u200cit/config', '.npm\ufeffrc']) {
-    t.assert.throws(() => Bundle.parse(withFile(key)), /is a file no bundle may carry/u, JSON.stringify(key))
+    t.assert.throws(() => Bundle.parse(withFile(key)), refusal(key), JSON.stringify(key))
   }
 })
 
 test('Bundle.parse refuses a key or content that is not well-formed, holds a control character or is too long', (t) => {
-  const withFile = (key, content = 'x\n') => {
-    const json = JSON.parse(bundleWith('src/b.js').serialize())
-    json.sources['.'].files[key] = content
-    return JSON.stringify(json)
-  }
   for (const key of ['a\ud800.js', 'a\u001b[2K.js', 'a\u202e.js', 'a\u2028.js']) {
     t.assert.throws(() => Bundle.parse(withFile(key)), /not well-formed Unicode, or holds a control or formatting character/u, JSON.stringify(key))
   }
   t.assert.throws(() => Bundle.parse(withFile(`${'a'.repeat(256)}.js`)), /has a segment longer than 255/u)
   t.assert.throws(() => Bundle.parse(withFile(`${'a/'.repeat(2100)}a.js`)), /longer than 4096 bytes/u)
-  // Hashed, a lone surrogate is U+FFFD's bytes: a tampered file would pass the lockfile and run otherwise.
   t.assert.throws(() => Bundle.parse(withFile('src/c.js', "'\ud800'\n")), /holds content that is not well-formed Unicode/u)
   t.assert.ok(Bundle.parse(withFile('src/ok.js', "'\ufffd'\n")).sources.has('src/ok.js'))
 })
