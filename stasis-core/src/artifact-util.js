@@ -362,9 +362,11 @@ const FORBIDDEN = /(?:^|\/)(?:\.git(?:\/|$)|(?:\.npm-extension\.[cm]?[jt]s|\.?pn
 // The project's own may be carried; a dependency's would root a pnpm workspace, or be loaded as the project's env.
 const FORBIDDEN_IN_PACKAGE = /(?:^|\/)node_modules\/(?:[^/]*\/)*(?:pnpm-workspace\.yaml|\.env\.[^/]*|[^/]*\.env)$/iu
 // Ignored in names by HFS+ (and git's is_hfs_dotgit): `.g\u200cit` is `.git` there.
-const HFS_IGNORED = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu
+const HFS_IGNORED = '\\u200c-\\u200f\\u202a-\\u202e\\u206a-\\u206f\\ufeff'
+const HFS_IGNORED_ALL = new RegExp(`[${HFS_IGNORED}]`, 'gu')
+// Stripped too, for a walk that skips such files (next-toolchain's) rather than refusing them as keys.
 export const isForbiddenFile = (raw) => {
-  const path = raw.replaceAll(HFS_IGNORED, '')
+  const path = raw.replaceAll(HFS_IGNORED_ALL, '')
   return isLockfileName(path) || FORBIDDEN.test(path) || FORBIDDEN_IN_PACKAGE.test(path)
 }
 
@@ -714,9 +716,9 @@ export const mergeExecutableSets = (a, b, bModules, scope) =>
   (a.size === 0 ? new Set(b) : new Set(b).union(a.difference(moduleFileKeys(bModules, { scope }))))
 
 const NON_CANONICAL_SEGMENT = /(?:^|\/)\.{0,2}(?:\/|$)/u
-// A lone surrogate lands on disk as U+FFFD (two keys, one file); a control, separator or bidi character rewrites the
-// line a message prints it on.
-const UNSAFE_KEY = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u
+// A lone surrogate lands on disk as U+FFFD, and HFS+ drops an ignored character (two keys, one file); a control,
+// separator or bidi character rewrites the line a message prints it on.
+const UNSAFE_KEY = new RegExp(`[\\p{Cc}\\p{Zl}\\p{Zp}\\p{Bidi_Control}${HFS_IGNORED}]`, 'u')
 const PATH_MAX = 4096
 const NAME_MAX = 255
 // UTF-8 is at most 3 bytes per UTF-16 unit.

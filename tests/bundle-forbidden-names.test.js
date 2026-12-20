@@ -189,14 +189,15 @@ const withFile = (key, content = 'x\n') => {
   return JSON.stringify(json)
 }
 
-test('Bundle.parse refuses a forbidden name spelled through Unicode case folding or HFS+-ignored characters', (t) => {
-  for (const key of ['ſtasis.lock.json', 'a.ſtasis.lock.json', 'STASIS.LOCK.JSON', '.g\u200cit/config', '.npm\ufeffrc']) {
+test('Bundle.parse refuses a forbidden name spelled through Unicode case folding', (t) => {
+  for (const key of ['ſtasis.lock.json', 'a.ſtasis.lock.json', 'STASIS.LOCK.JSON']) {
     t.assert.throws(() => Bundle.parse(withFile(key)), refusal(key), JSON.stringify(key))
   }
 })
 
 test('Bundle.parse refuses a key or content that is not well-formed, holds a control character or is too long', (t) => {
-  for (const key of ['a\ud800.js', 'a\u001b[2K.js', 'a\u202e.js', 'a\u2028.js']) {
+  // HFS+ drops some, so that `.g\u200cit` is `.git` there.
+  for (const key of ['a\ud800.js', 'a\u001b[2K.js', 'a\u202e.js', 'a\u2028.js', '.g\u200cit/config', '.npm\ufeffrc', 'a\u206a.js']) {
     t.assert.throws(() => Bundle.parse(withFile(key)), /not well-formed Unicode, or holds a control or formatting character/u, JSON.stringify(key))
   }
   t.assert.throws(() => Bundle.parse(withFile(`${'a'.repeat(256)}.js`)), /has a segment longer than 255/u)

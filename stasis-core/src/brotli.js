@@ -25,6 +25,10 @@ export const trailingJunkError = () => Object.assign(
 
 // A few KiB of brotli can expand to GiBs; no bundle past this decodes to a string anyway.
 export const MAX_BUNDLE_BYTES = 2 ** 30
+// As brotliDecompressSync's own, past it.
+export const tooLargeError = () => Object.assign(
+  new RangeError(`Cannot create a Buffer larger than ${MAX_BUNDLE_BYTES} bytes`),
+  { code: 'ERR_BUFFER_TOO_LARGE' })
 
 // The engine's bytesWritten counts the input it consumed, which stops where the stream does.
 export function brotliDecompressStrict(bytes) {

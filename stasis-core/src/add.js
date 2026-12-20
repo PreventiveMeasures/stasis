@@ -6,7 +6,7 @@ import { Bundle } from './bundle.js'
 import { Lockfile } from './lockfile.js'
 import { bundleFileBytes, parseBundleFile } from './bundle-file.js'
 import { lockfileFromBundle } from './extract.js'
-import { detectRepo, normalizeEntries, packageLookup, packageType, readJson, readPackageJson, statStrict } from './bundle-util.js'
+import { detectRepo, normalizeEntries, packageLookup, packageType, readJson, projectIdentity, statStrict } from './bundle-util.js'
 import { diskHost } from './host.js'
 import { excludedText, linksOn, moduleExcluder, parsePolicy, recordedIn } from './policy.js'
 import { bundledIntegrity, canonicalizePath } from './state-util.js'
@@ -236,9 +236,8 @@ export function addCommand({ cwd = process.cwd(), entries, lockfileOnly = false,
   const links = linksOn(baseDir)
   const check = policy && ((artifact, hint) => policy.assertArtifact(artifact, { hint, links }))
 
-  // Strict: a broken one would record the project as `workspace@0.0.0`.
-  const rootPkg = readPackageJson(baseDir, 'package.json', { strict: true }) ?? {}
-  const assemble = (files, repo) => assembleBundle(baseDir, files, rootPkg.name ?? 'workspace', rootPkg.version ?? '0.0.0', repo)
+  const project = projectIdentity(baseDir)
+  const assemble = (files, repo) => assembleBundle(baseDir, files, project.name, project.version, repo)
 
   const lockPath = join(baseDir, LOCK_FILE)
   const hasLock = existsSync(lockPath)

@@ -21,7 +21,7 @@ import { AUTO_INCLUDES, RN_CORE_INCLUDE_FILES, linkedNativePackages, linkedPacka
 import { installedRecords, nameAt, pinInstalled } from '../installed.js'
 import { State } from '@exodus/stasis-core/state'
 import { bundledIntegrity, readFileSyncMaybe } from '@exodus/stasis-core/state-util'
-import { checkoutCommit, detectRepo, normalizeEntries, packageLookup, packageJSONStat, packageType, parseGithubRepository, readJson, readModuleManifest, readPackageJson, readRegularFileOrNull, scopeManifestOf } from '@exodus/stasis-core/bundle-util'
+import { checkoutCommit, detectRepo, normalizeEntries, packageLookup, packageJSONStat, packageType, parseGithubRepository, readJson, readModuleManifest, readPackageJson, readRegularFileOrNull, scopeManifestOf, projectIdentity } from '@exodus/stasis-core/bundle-util'
 import { attestsAny, BUNDLE_FILE, bundlerKey, bundlerLookupOf, isBundlerKey, keyParts, METRO_MAIN_FIELDS, viteResolutionOf, bundleFileOf, CONFIG_FILE, ROOT_FILES, EMPTY_MODULE_PATH, assertRealPathWithinBase, classifyFormat, dependencyEcosystem, ecosystemFamily, fileInBucket, archiveIntegrity, hasNodeModulesSegment, heldToAccounts, importEdges, inResources, importTargetsEqual, isDotEnvFile, isPathWithin, isPlainObject, JS_EXTENSIONS, LOCK_FILE, mdxFormat, memoized, metroFormat, moduleFileKey, moduleFileKeys, moduleInfo, nestedMap, observeExecutable, parseEntryReason, parseExtraOption, parseLockfilesOption, parseResourcesOption, posixPathEscapes, relativeEscapes, splitNodeModulesPath, stylesheetFormat, toPosix, upsert, withAttestedOf, withMetadataOf, sameGithub, stampedRepo, compareText } from '@exodus/stasis-core/util'
 import { diskHost } from '@exodus/stasis-core/host'
 import { linksOn, moduleExcluder, parsePolicy, recordedIn } from '@exodus/stasis-core/policy'
@@ -1584,10 +1584,10 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
     }
   }
 
-  const rootPkg = readJson(join(baseDir, 'package.json'), host) ?? {}
+  const project = projectIdentity(baseDir, host)
   const assembled = codeBundle({
-    baseDir, entries: normalized, sources, resolutions, keyedResolutions, formats: formatsByRel, workspaceName: rootPkg.name ?? 'workspace',
-    workspaceVersion: rootPkg.version ?? '0.0.0', conditionKey: '*', host, packageOf, consumer: metro ? 'bundle:metro' : 'bundle',
+    baseDir, entries: normalized, sources, resolutions, keyedResolutions, formats: formatsByRel, workspaceName: project.name,
+    workspaceVersion: project.version, conditionKey: '*', host, packageOf, consumer: metro ? 'bundle:metro' : 'bundle',
     consumerFiles: [...sources.keys()].filter((rel) => !configOnly.has(rel)),
   })
   // What the configs reach is the Metro build's, not the app's: `bundle:metro:build`.
@@ -1679,8 +1679,8 @@ function withExtra(built, cwd, { outputs = [], resources, host = diskHost, name 
   let extraLock
   if (files.size > 0) {
     const { codeFiles, resourceFiles } = validateFiles({ baseDir, realBase: host.realpath(baseDir), files, resources: allowlist, label: 'extra', host })
-    const rootPkg = readJson(join(baseDir, 'package.json'), host) ?? {}
-    const extra = assembleBundle(baseDir, new Map([...codeFiles, ...resourceFiles]), rootPkg.name ?? 'workspace', rootPkg.version ?? '0.0.0', undefined, { reason: 'extra', buckets: bundle.modules, host })
+    const project = projectIdentity(baseDir, host)
+    const extra = assembleBundle(baseDir, new Map([...codeFiles, ...resourceFiles]), project.name, project.version, undefined, { reason: 'extra', buckets: bundle.modules, host })
     extraLock = deferredLockfile(extra)
     // The files are the build's own, so its `repo`, which a merge with a side lacking one would drop.
     extra.repo = bundle.repo
