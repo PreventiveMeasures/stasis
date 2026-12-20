@@ -9,7 +9,7 @@ import { isGzip, isTgzName, misnamedTgz } from '@exodus/stasis-core/util'
 import { pack, unpack } from '@preventive/archive/tar.js'
 
 // As upstream's tree verification bounds a tarball.
-export const MAX_TAR_BYTES = 2 ** 30
+export const MAX_TAR_BYTES = 2 ** 31
 
 export function parseFileWithKind(file) {
   if (file instanceof Lockfile) return { kind: 'lockfile', artifact: file }
