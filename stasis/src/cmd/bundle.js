@@ -1908,6 +1908,20 @@ async function builtByRoot(builder, build, entries, rootOf, args) {
 
 const innermost = (dirs, path) => dirs.filter((dir) => isPathWithin(dir, path)).reduce((inner, dir) => (inner === undefined || isPathWithin(inner, dir) ? dir : inner), undefined)
 
+// As `stasis bundle` takes JS and Solidity entries given together: built apart, then merged.
+export function entryParts(entries, cwd, host) {
+  if (!Array.isArray(entries) || entries.some((entry) => typeof entry !== 'string')) return [entries]
+  const parts = Map.groupBy(entries, (entry) => KINDS.js.is(entry))
+  if (parts.size < 2 || !parts.get(false).every((entry) => isSolidityEntry(entry, cwd, host))) return [entries]
+  return [...parts.values()]
+}
+
+// The Prisma Clients are the tree's, for its JS builds.
+export function checkGenerate(name, generate, kinds) {
+  if (generate !== undefined && (!Array.isArray(generate) || generate.some((step) => step !== 'prisma'))) throw new TypeError(`${name}: generate must be an array of 'prisma'`)
+  if (generate?.length > 0 && !kinds.includes('js')) throw new Error(`${name}: --generate is only valid for JS bundles`)
+}
+
 // Before anything is fetched (`host` an empty tree's, with `fetched: false`).
 export function checkVfsOptions(name, options) {
   const kind = classifyEntries(name, options)
@@ -1917,9 +1931,7 @@ export function checkVfsOptions(name, options) {
   // cargo and rustc run on the disk too.
   if (options.cargo) throw new Error(`${name}: cargo is not supported`)
   if (options.cargoTarget !== undefined && options.cargoTarget !== null) throw new Error(`${name}: cargoTarget is not supported`)
-  const { generate } = options
-  if (generate !== undefined && (!Array.isArray(generate) || generate.some((step) => step !== 'prisma'))) throw new TypeError(`${name}: generate must be an array of 'prisma'`)
-  if (generate?.length > 0 && kind !== 'js') throw new Error(`${name}: --generate is only valid for JS bundles`)
+  checkGenerate(name, options.generate, [kind])
   return kind
 }
 
@@ -1991,7 +2003,8 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   // A real path, as every file the scan reaches is.
   cwd = project.realpath(posix.resolve('/', cwd))
   const configured = plan === undefined ? configuredBuilds(name, { cwd, host: project, entries: options.entries, options }) : null
-  const { builds: planned, bundleExtra } = plan ?? { builds: configured?.builds ?? [withConfigDefine(name, options, { cwd, host: project })], bundleExtra: configured !== null }
+  const given = plan === undefined && configured === null ? entryParts(options.entries, cwd, project).map((entries) => withConfigDefine(name, { ...options, entries }, { cwd, host: project })) : undefined
+  const { builds: planned, bundleExtra } = plan ?? { builds: configured?.builds ?? given, bundleExtra: configured !== null || given.length > 1 }
   if (planned.length === 0) throw new Error(`${name}: no entries given, and ${CONFIG_FILE}'s entries name none`)
   const specs = await treeSpecs(name, project, cwd, { packageManager, packageManagerVersion, os, why, entriesOf: () => planned.flatMap((build) => build.entries ?? []) })
   const packageManagers = specs.map((spec) => spec.packageManager)
@@ -2008,10 +2021,11 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   const vfsJs = vfs !== undefined && pms.some((pm) => pm.kind === 'js')
   const prismaGeneration = generate?.includes('prisma') ? 'asked' : !vfsJs ? null : generate === undefined && generatePrisma ? 'detected' : 'off'
   const kinds = builds.map((build) => {
-    const kind = checkVfsOptions(name, { ...build, lockfile: options.lockfile, generate, cwd, host: project })
+    const kind = checkVfsOptions(name, { ...build, lockfile: options.lockfile, cwd, host: project })
     checkKind(name, kind, packageManagers)
     return kind
   })
+  checkGenerate(name, generate, kinds)
   builds = builds.map(viteResolved)
   // Checked before anything is fetched; a Solidity entry that is no .sol file is a directory, skipped where missing.
   const installs = new Set(pms.map((pm) => pm.installs))
@@ -2061,7 +2075,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
     const strict = prismaGeneration === 'asked'
     // By its real path, as the scan reaches it, where the project holds it.
     const entryPath = (entry) => realpathOr(posix.resolve(cwd, entry), project)
-    const reached = () => prisma.reachedProjects(project, tree.root, tree.projects, builds.flatMap((build) => build.entries.map(entryPath)))
+    const reached = () => prisma.reachedProjects(project, tree.root, tree.projects, builds.filter((_, i) => kinds[i] === 'js').flatMap((build) => build.entries.map(entryPath)))
     const projects = strict || withSchema.size === 0 ? withSchema : withSchema.intersection(reached())
     if (projects.size > 0) {
       const off = prismaGeneration === 'off' ? `generation is off: ${generate === undefined ? `${CONFIG_FILE}'s generatePrisma is false` : 'generate is [] (--no-generate)'}` : undefined
@@ -2121,11 +2135,12 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   assertPolicies(name, { builds, builts: built.builts, bundle, root, host: project, files: built.host, label: `${name}: ${CONFIG_FILE}` })
   if (prismaGeneration === 'detected') for (const warning of prisma.committedWarnings(expected, bundle, root)) console.warn(warning)
   if (repo !== undefined) bundle.repo = repo
-  const accounts = pinFromTree(bundle, root, tree)
+  const realOf = (dir) => posix.relative(root, realpathOr(posix.join(root, dir), built.host))
+  const accounts = pinFromTree(bundle, root, tree, realOf)
   const unpacked = unpackedOf(tree)
   // Built when first read: `stasis github-bundle` and `stasis bundle --deptree` read it for --lockfile alone.
   let lock
-  return { bundle, get lockfile() { return (lock ??= lockfile && withAttested(lockfile(), bundle)) }, stats: { ...tree.stats, unpacked }, packageManager: packageManagers.length === 1 ? packageManagers[0] : undefined, packageManagers, root, accounts, accountsOf: (modules) => pinFromTree({ modules }, root, tree), builds: built.builds, builts: built.builts }
+  return { bundle, get lockfile() { return (lock ??= lockfile && withAttested(lockfile(), bundle)) }, stats: { ...tree.stats, unpacked }, packageManager: packageManagers.length === 1 ? packageManagers[0] : undefined, packageManagers, root, accounts, accountsOf: (modules) => pinFromTree({ modules }, root, tree, realOf), builds: built.builds, builts: built.builts }
 }
 
 // `to` is a Lockfile or a Bundle: a build's lockfile, taken before its bundle was pinned, with the bundle's.

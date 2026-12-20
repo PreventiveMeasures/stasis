@@ -24,7 +24,7 @@ stasis github-bundle (owner/name[/path]|--github=owner/name [--directory=path]) 
 | `--sha=commit` / `--tag=name` | The commit to bundle, or the tag naming it; not both. Default: the default branch's head. A `--sha` commit must be in the history of one of the repo's own branches or tags, as in [`stasis validate`](validate.md#the-commit), else it is refused before anything is fetched. |
 | `--branch=name` | The branch whose head to bundle. With `--sha`, the commit's branch, see [A commit's branch](#a-commits-branch---branch). Not with `--tag`. |
 | `--directory=path` | With `--github` only: a directory in the repo to bundle. The entries, the lockfile and the bundle's paths are its. |
-| `--package-manager` | `pnpm`, `yarn1`, `npm`, `soldeer` (for `.sol` entries), or `cargo` (for `.rs` entries). Default: the one whose lockfile installs the directory, if only one does, or if the [entries](#entries) tell it: of more than one, `Cargo.lock` where they are all `.rs`, and the others where none is (a Rust build reads no other tree, and no other build Cargo's); or one tree for each of its `stasis.config.json` [`lockfiles`](#several-lockfiles-lockfiles), with which the flag is refused; or, if none installs it, one tree for each lockfile [installing an entry](#the-entries-lockfiles). |
+| `--package-manager` | `pnpm`, `yarn1` or `npm` (for JS and `.sol` entries), `soldeer` (for `.sol` entries), or `cargo` (for `.rs` entries). Default: the one whose lockfile installs the directory, if only one does, or if the [entries](#entries) tell it: of more than one, `Cargo.lock` where they are all `.rs`, and the others where none is (a Rust build reads no other tree, and no other build Cargo's); or one tree for each of its `stasis.config.json` [`lockfiles`](#several-lockfiles-lockfiles), with which the flag is refused; or, if none installs it, one tree for each lockfile [installing an entry](#the-entries-lockfiles). |
 | `--package-manager-version` | With `--package-manager` only: the version whose layout to reproduce. Otherwise the root `package.json`'s `packageManager` pin, else pnpm 10.33.4, yarn 1.22.22, npm 11.21.0 (never pinned by `packageManager`), Soldeer 0.12.0 or cargo 1.99.0 (never pinned: a `rust-toolchain` pins the compiler, and cargo 1.94 to 1.99 vendor alike). |
 | `--no-lazy` | Fetch and unpack every package the tree installs before the build. Without it, a pnpm or npm tree is lazy, see [Lazy](#lazy---no-lazy). |
 | `--generate=prisma` / `--no-generate` | Generate every project's Prisma Client (and Pothos types) first, warning of what can't be generated; or none. Without either, those of the projects the entries reach are generated, silently. See [Prisma](#prisma). |
@@ -86,6 +86,13 @@ crate already in cargo's own download cache (`$CARGO_HOME/registry/cache`) is
 read from there, never written there. All of it is cached in the user cache directory, as for
 [audit](audit.md#repository-advisories).
 
+A pnpm, yarn or npm tree builds `.sol` entries too, their imports read from its
+`node_modules` as Hardhat's and forge's are. JS and `.sol` entries, given
+together or in `stasis.config.json`, are built apart of the one tree and merged,
+as [`stasis bundle`](bundle.md#other-languages) builds them; a JS-only flag
+(`--typescript`, `--conditions`) is then refused, and
+[`--generate`](#prisma) applies to the JS entries.
+
 A private (scoped) npm package is fetched with the first set of
 `PREVENTIVE_MEASURES_NPM_TOKEN`, `STASIS_NPM_TOKEN` and `NPM_TOKEN`, else with
 the npm registry token from the last `~/.npmrc` line that is exactly
@@ -131,8 +138,8 @@ Solidity and Rust entries are bundled together:
   them is refused.
 
 Without [entries](#entries) given or in the config, they are those of the kind
-its lockfiles' package managers build, or none if they build more than one
-kind.
+of tree its lockfiles lay out (JS for a JS one), or none if they lay out more
+than one kind.
 
 ### The entries' lockfiles
 
@@ -388,7 +395,8 @@ config:
 
 A file given as `owner/name/path/to/file` is bundled from the nearest directory
 at or above it holding a `package.json` (for a `.sol` file, a `foundry.toml` or
-`soldeer.toml`; for a `.rs` file, a `Cargo.lock`, its Cargo workspace's root),
+`soldeer.toml`, else a `package.json`, a Hardhat project's; for a `.rs` file, a
+`Cargo.lock`, its Cargo workspace's root),
 else from the repo root. That directory is the `--directory`
 and the file its first entry; any other entries given are relative to it too:
 

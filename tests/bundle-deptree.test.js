@@ -135,8 +135,8 @@ describe('stasis bundle --deptree refusals, before anything is fetched', { concu
     writeTree(soldeer, { 'a.js': '' })
     await t.assert.rejects(bundleCommand({ cwd: soldeer, entries: ['a.js'], deptree: true, env: {} }), /^Error: bundleCommand: only Solidity bundles are built with soldeer$/u)
     const pnpm = pnpmProject(join(tmp, 'pnpm'))
-    writeTree(pnpm, { 'a.sol': '' })
-    await t.assert.rejects(bundleCommand({ cwd: pnpm, entries: ['a.sol'], deptree: true, env: {} }), /^Error: bundleCommand: only JS bundles are built with pnpm$/u)
+    writeTree(pnpm, { 'a.rs': '' })
+    await t.assert.rejects(bundleCommand({ cwd: pnpm, entries: ['a.rs'], deptree: true, env: {} }), /^Error: bundleCommand: only JS and Solidity bundles are built with pnpm$/u)
   }))
 
   test('with node_modules where the tree installs, a link to nowhere too: it is laid out over nothing installed', withTmp(async (t, tmp) => {

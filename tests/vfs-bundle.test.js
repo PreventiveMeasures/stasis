@@ -546,7 +546,7 @@ test('buildVfsBundle refuses layouts and options it cannot reproduce', async (t)
   noLock.rm('/pnpm-lock.yaml')
   await t.assert.rejects(build({ vfs: noLock }), /no pnpm-lock\.yaml found/u)
   await t.assert.rejects(build({ vfs: projectVfs('pnpm'), packageManager: 'yarn1' }), /no yarn\.lock found/u)
-  await t.assert.rejects(build({ vfs: new Vfs(), entries: ['a.sol'] }), /^Error: buildVfsBundle: only JS bundles are built with pnpm$/u)
+  await t.assert.rejects(build({ vfs: new Vfs(), entries: ['a.rs'] }), /^Error: buildVfsBundle: only JS and Solidity bundles are built with pnpm$/u)
   await t.assert.rejects(build({ vfs: new Vfs(), entries: ['a.js'], metro: true, metroResolver: true, platforms: ['ios'] }), /^Error: buildVfsBundle: metroResolver is not supported/u)
   await t.assert.rejects(build({ vfs: new Vfs(), entries: ['a.js'], metro: true, babel: true, platforms: ['ios'] }), /^Error: buildVfsBundle: babel is not supported/u)
   // The project's own stasis.config.json, read from the Vfs before anything is fetched.

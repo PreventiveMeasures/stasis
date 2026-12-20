@@ -320,12 +320,15 @@ export function packageManagerFor(name, host, cwd, { packageManager, packageMana
 export const KIND_LABELS = { js: 'JS', sol: 'Solidity', rust: 'Rust' }
 export const andList = (items) => new Intl.ListFormat('en', { type: 'conjunction' }).format(items)
 
+// A JS tree's node_modules serves Solidity imports too, as Hardhat and forge read them.
+const kindsBuilt = (packageManager) => (PACKAGE_MANAGERS[packageManager].kind === 'js' ? ['js', 'sol'] : [PACKAGE_MANAGERS[packageManager].kind])
+
 export function checkKind(name, kind, names = PACKAGE_MANAGER_NAMES) {
-  const builders = Map.groupBy(names, (pm) => PACKAGE_MANAGERS[pm].kind)
-  if (builders.has(kind)) return
-  throw new Error(names.length === 1
-    ? `${name}: only ${KIND_LABELS[PACKAGE_MANAGERS[names[0]].kind]} bundles are built with ${names[0]}`
-    : `${name}: only ${andList([...builders].map(([of, pms]) => `${KIND_LABELS[of]} bundles (${pms.join(', ')})`))} are built`)
+  if (names.some((pm) => kindsBuilt(pm).includes(kind))) return
+  const label = (kinds) => andList(kinds.map((of) => KIND_LABELS[of]))
+  if (names.length === 1) throw new Error(`${name}: only ${label(kindsBuilt(names[0]))} bundles are built with ${names[0]}`)
+  const builders = Object.keys(KIND_LABELS).map((of) => [of, names.filter((pm) => kindsBuilt(pm).includes(of))]).filter(([, pms]) => pms.length > 0)
+  throw new Error(`${name}: only ${andList(builders.map(([of, pms]) => `${label([of])} bundles (${pms.join(', ')})`))} are built`)
 }
 
 export function packageManagerOf(name, packageManager, names = PACKAGE_MANAGER_NAMES) {
@@ -576,8 +579,9 @@ const githubRoot = (url) => {
   return github === null ? undefined : { github, directory: '' }
 }
 
-export function pinFromTree(bundle, root, tree) {
-  if (tree.trees !== undefined) return new Map(tree.trees.flatMap((one) => [...pinFromTree(bundle, root, one)]))
+// `realOf` gives a dir's real one: a Solidity build names a pnpm package by its link.
+export function pinFromTree(bundle, root, tree, realOf = (dir) => dir) {
+  if (tree.trees !== undefined) return new Map(tree.trees.flatMap((one) => [...pinFromTree(bundle, root, one, realOf)]))
   const { root: from, installed, packageManager } = tree
   const fromRoot = (path) => posix.relative(root, posix.join(from, path))
   const byDir = new Map(installed.map((pkg) => [fromRoot(pkg.path), pkg]))
@@ -585,7 +589,7 @@ export function pinFromTree(bundle, root, tree) {
   const locked = ({ integrity, checksum }) => (PACKAGE_MANAGERS[packageManager].kind !== 'js' ? archiveIntegrity(packageManager, checksum) : (integrities?.has(tarballIntegrityOf(integrity)) ?? true) ? integrity : undefined)
   const accounts = new Map()
   for (const [dir, info] of bundle.modules) {
-    const pkg = byDir.get(dir)
+    const pkg = byDir.get(dir) ?? byDir.get(realOf(dir))
     if (pkg === undefined) continue
     const at = isValidRepoField('commit', pkg.commit) ? info.repo ?? githubRoot(pkg.git) : undefined
     const directory = pkg.directory === undefined ? undefined : fromRoot(pkg.directory) || '.'
