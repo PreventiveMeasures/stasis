@@ -140,7 +140,11 @@ stasis bundle --deptree --lockfile=stasis.lock.json src/index.js
 
 - The lockfile is whichever of `pnpm-lock.yaml`, `yarn.lock`,
   `package-lock.json`, `soldeer.lock` and `Cargo.lock` installs the cwd; none, more than one,
-  or the other language's (a `soldeer.lock` for JS entries) is refused. The
+  or the other language's (a `soldeer.lock` for JS entries) is refused. Of more
+  than one, entries all `.rs` take `Cargo.lock`, and entries none of which is
+  `.rs` the others, as a Rust build reads no other tree and no other build
+  Cargo's: `src/index.js` beside a `package-lock.json` and a `Cargo.lock` is
+  built of the `package-lock.json`. The
   config's [`lockfiles`](github-bundle.md#several-lockfiles-lockfiles) replace
   it; where none installs the cwd, those
   [installing the entries](github-bundle.md#the-entries-lockfiles) do.

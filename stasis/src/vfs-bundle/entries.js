@@ -218,8 +218,10 @@ export function defaultEntries(name, host, dir, packageManagers, options) {
   return { entries: kind.entries(host, dir, viteResolved(options)), none: kind.none, options: kind.options }
 }
 
+export const entriesOf = (name, host, dir, options) => options.entries ?? configuredBuilds(name, { cwd: dir, host, options })?.entries
+
 // Where no lockfile installs dir, the tree of each lockfile installing an entry given, else one its config names.
-export const entriesTrees = (name, host, dir, options, where = name) => entryTrees(where, host, dir, () => options.entries ?? configuredBuilds(name, { cwd: dir, host, options })?.entries, { os: options.os })
+export const entriesTrees = (name, host, dir, options, where = name) => entryTrees(where, host, dir, () => entriesOf(name, host, dir, options), { os: options.os })
 
 export function checkAhead(name, packageManager, options) {
   checkVersion(name, { packageManager, ...options })

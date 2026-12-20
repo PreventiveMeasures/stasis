@@ -24,7 +24,7 @@ stasis github-bundle (owner/name[/path]|--github=owner/name [--directory=path]) 
 | `--sha=commit` / `--tag=name` | The commit to bundle, or the tag naming it; not both. Default: the default branch's head. A `--sha` commit must be in the history of one of the repo's own branches or tags, as in [`stasis validate`](validate.md#the-commit), else it is refused before anything is fetched. |
 | `--branch=name` | The branch whose head to bundle. With `--sha`, the commit's branch, see [A commit's branch](#a-commits-branch---branch). Not with `--tag`. |
 | `--directory=path` | With `--github` only: a directory in the repo to bundle. The entries, the lockfile and the bundle's paths are its. |
-| `--package-manager` | `pnpm`, `yarn1`, `npm`, `soldeer` (for `.sol` entries), or `cargo` (for `.rs` entries). Default: the one whose lockfile installs the directory, if only one does; or one tree for each of its `stasis.config.json` [`lockfiles`](#several-lockfiles-lockfiles), with which the flag is refused; or, if none installs it, one tree for each lockfile [installing an entry](#the-entries-lockfiles). |
+| `--package-manager` | `pnpm`, `yarn1`, `npm`, `soldeer` (for `.sol` entries), or `cargo` (for `.rs` entries). Default: the one whose lockfile installs the directory, if only one does, or if the [entries](#entries) tell it: of more than one, `Cargo.lock` where they are all `.rs`, and the others where none is (a Rust build reads no other tree, and no other build Cargo's); or one tree for each of its `stasis.config.json` [`lockfiles`](#several-lockfiles-lockfiles), with which the flag is refused; or, if none installs it, one tree for each lockfile [installing an entry](#the-entries-lockfiles). |
 | `--package-manager-version` | With `--package-manager` only: the version whose layout to reproduce. Otherwise the root `package.json`'s `packageManager` pin, else pnpm 10.33.4, yarn 1.22.22, npm 11.21.0 (never pinned by `packageManager`), Soldeer 0.12.0 or cargo 1.99.0 (never pinned: a `rust-toolchain` pins the compiler, and cargo 1.94 to 1.99 vendor alike). |
 | `--no-lazy` | Fetch and unpack every package the tree installs before the build. Without it, a pnpm or npm tree is lazy, see [Lazy](#lazy---no-lazy). |
 | `--generate=prisma` / `--no-generate` | Generate every project's Prisma Client (and Pothos types) first, warning of what can't be generated; or none. Without either, those of the projects the entries reach are generated, silently. See [Prisma](#prisma). |
@@ -152,7 +152,8 @@ stasis github-bundle owner/name/app/src/index.js # app/, see A file's project
 
 An entry is installed as the nearest directory at or above it in the tree, or,
 for a symlink, above its target, which Node loads in its place. One that none
-installs, or more than one, is refused as the directory is, and so is
+installs, or more than one, is refused as the directory is (a `.rs` entry takes
+its `Cargo.lock` of them, another entry the others), and so is
 one in a package of its own that is none of its lockfile's projects.
 `--package-manager` names the directory's package manager, so it lays out none
 of these. A `stasis.config.json` with no `package.json` beside it is still
@@ -249,10 +250,18 @@ stasis github-bundle owner/name/programs/vault/src/lib.rs --package-manager=carg
   and `--cargo` and `--cargo-target` are refused. `RUSTFLAGS` and the
   environment's other cargo settings are not read: the repo is built as it is.
 
-Detection, as for a Foundry project, does not look at the entries' language: a
-Cargo workspace below a JS project's root, whose lockfile installs that
-directory too, needs `--package-manager=cargo` or the config's
-[`lockfiles`](#several-lockfiles-lockfiles) to name `Cargo.lock`.
+A Cargo workspace below a JS project's root, whose lockfile installs that
+directory too, is built of its `Cargo.lock` where the entries (given, or the
+config's) are all `.rs`, and of the JS lockfile where none is: a Rust build
+reads no other tree, and no other build Cargo's. Entries of both kinds, or none
+given there, need `--package-manager` or the config's
+[`lockfiles`](#several-lockfiles-lockfiles). A Foundry project's `soldeer.lock`
+beside a JS lockfile is still refused, entries or not, as a Solidity build may
+read `node_modules` too.
+
+```sh
+stasis github-bundle owner/name/programs/vault/src/lib.rs   # Cargo.lock, not the root's pnpm-lock.yaml
+```
 
 ### Electron
 

@@ -254,11 +254,28 @@ const NOT_GIVEN = 'no packageManager given'
 
 const installers = (host, real, names, os) => names.map((pm) => [pm, rootOf(host, PACKAGE_MANAGERS[pm], real, os)]).filter(([, root]) => root !== null)
 
-function installer(name, host, cwd, { names = PACKAGE_MANAGER_NAMES, os, why = NOT_GIVEN } = {}) {
+// Unknown for a pattern of no extension (`src/*`).
+export function entriesAreRust(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return undefined
+  if (entries.some((entry) => typeof entry !== 'string' || (entry.includes('*') && !/^\.[^*]+$/u.test(posix.extname(entry))))) return undefined
+  const rust = new Set(entries.map((entry) => posix.extname(entry) === '.rs'))
+  return rust.size === 1 ? rust.has(true) : undefined
+}
+
+// A Rust build reads Cargo's tree alone, and no other build reads it.
+export function forEntries(packageManagers, entriesOf) {
+  if (packageManagers.length < 2) return packageManagers
+  const rust = entriesAreRust(entriesOf?.())
+  return rust === undefined ? packageManagers : packageManagers.filter((pm) => (PACKAGE_MANAGERS[pm].kind === 'rust') === rust)
+}
+
+function installer(name, host, cwd, { names = PACKAGE_MANAGER_NAMES, os, why = NOT_GIVEN, entriesOf } = {}) {
   const real = host.realpath(cwd)
   const found = installers(host, real, names, os)
   if (found.length === 1) return found[0]
   if (found.length === 0) throw noLockfile(name, real, names, why)
+  const taken = forEntries(found.map(([pm]) => pm), entriesOf)
+  if (taken.length === 1) return found.find(([pm]) => pm === taken[0])
   throw new Error(`${name}: ${why}, and more than one lockfile installs ${real}: ${found.map(([pm, root]) => `${join(root, lockfileOf(pm))} (${pm})`).join(', ')}`)
 }
 
@@ -276,7 +293,7 @@ export function entryTrees(name, host, cwd, entriesOf, { os, why } = {}) {
     // Where the build reads it: a link's target, as the scanner follows it.
     const at = posix.resolve(real, entry)
     const dir = host.realpath(ancestors(host.stat(at) === null ? at : host.realpath(at)).find((up) => isDir(up, host)))
-    const [packageManager, root] = installer(name, host, dir, { os, why })
+    const [packageManager, root] = installer(name, host, dir, { os, why, entriesOf: () => [entry] })
     const path = posix.relative(real, join(root, lockfileOf(packageManager)))
     upsert(trees, path, () => ({ packageManager, cwd: root, path, installing: new Set() })).installing.add(dir)
   }
@@ -293,9 +310,9 @@ export function checkVersion(name, { packageManager, packageManagerVersion }) {
   if (packageManagerVersion !== undefined && packageManager === undefined) throw new TypeError(`${name}: packageManagerVersion is only valid with packageManager`)
 }
 
-export function packageManagerFor(name, host, cwd, { packageManager, packageManagerVersion, os, why }, names = PACKAGE_MANAGER_NAMES) {
+export function packageManagerFor(name, host, cwd, { packageManager, packageManagerVersion, os, why, entriesOf }, names = PACKAGE_MANAGER_NAMES) {
   checkVersion(name, { packageManager, packageManagerVersion })
-  if (packageManager === undefined) return detectPackageManager(name, host, cwd, { names, os, why })
+  if (packageManager === undefined) return detectPackageManager(name, host, cwd, { names, os, why, entriesOf })
   packageManagerOf(name, packageManager, names)
   return packageManager
 }
