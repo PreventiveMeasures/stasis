@@ -78,21 +78,29 @@ function alreadyInPlace(abs, file, content, bundleId) {
   return true
 }
 
-// Only the execute bit is attested, so only it is touched: never widen a 0600 target's rw bits.
-function applyMode(abs, exec) {
+// Only the execute bit is attested, so only it is touched: never widen a 0600 target's rw bits. False where the chmod
+// failed, as on a mode-less filesystem (vfat/exFAT/CIFS); setuid, setgid or sticky left set is refused.
+function applyMode(abs, exec, file) {
   const stats = lstatSync(abs)
   // Never chmod through a symlink: +x on a link's target could make an arbitrary file outside outDir runnable.
-  if (stats.isSymbolicLink()) return
+  if (stats.isSymbolicLink()) return true
   const perms = stats.mode & 0o7777
-  // Nor a file in place with other names (pnpm's store, shared by every project): left as is, unless setuid and the like.
-  if (stats.nlink > 1) {
-    if (perms & 0o7000) throw new Error('a hard link')
-    return
-  }
   const rwx = perms & 0o777
   // Execute wherever readable, with owner-execute as a floor so an aggressive umask can't defeat it.
   const want = exec ? rwx | ((rwx & 0o444) >> 2) | 0o100 : rwx & ~EXECUTE_BITS
-  if (want !== perms) chmodSync(abs, want)
+  if (want === perms) return true
+  let cause
+  // Nor a hard link (pnpm's store): its mode is every name's.
+  if (stats.nlink === 1) {
+    try {
+      chmodSync(abs, want)
+      return true
+    } catch (error) {
+      cause = error
+    }
+  }
+  if (perms & 0o7000) throw new Error(`extract: could not clear the setuid, setgid or sticky bit of ${file}`, { cause })
+  return cause === undefined
 }
 
 export function extractCommand({ cwd = process.cwd(), bundleFile, output, lock: lockMode, logLabel = 'stasis-core' } = {}) {
@@ -186,15 +194,7 @@ export function extractCommand({ cwd = process.cwd(), bundleFile, output, lock: 
       // Exclusive: a file that appeared since the check, or one a case-insensitive disk folds onto another, fails.
       writeFileSync(abs, content, { flag: 'wx' })
     }
-    if (!withModes) continue
-    // Tolerated per file: a mode-less filesystem (vfat/exFAT/CIFS) accepts the write and rejects the chmod.
-    try {
-      applyMode(abs, exec)
-    } catch (cause) {
-      // Only a mode bit's loss is tolerated: setuid, setgid or sticky left on a file in place is refused.
-      if ((lstatSync(abs, { throwIfNoEntry: false })?.mode ?? 0) & 0o7000) throw new Error(`extract: could not clear the setuid, setgid or sticky bit of ${file}`, { cause })
-      chmodFailures += 1
-    }
+    if (withModes && !applyMode(abs, exec, file)) chmodFailures += 1
   }
   mkdirSync(outDir, { recursive: true }) // for an empty bundle, where no write created it
   if (lockText !== null) writeFileSync(lockAbs, lockText)

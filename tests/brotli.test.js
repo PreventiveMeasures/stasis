@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants } from 'node:zlib'
 
-import { DEFAULT_BROTLI_QUALITY, brotliDecompressStrict, brotliOptions } from '@exodus/stasis-core/brotli'
+import { DEFAULT_BROTLI_QUALITY, MAX_BUNDLE_BYTES, brotliDecompressStrict, brotliOptions } from '@exodus/stasis-core/brotli'
 
 // Save/restore EXODUS_STASIS_BROTLI_QUALITY across tests so env-driven tests don't leak.
 const withEnv = (value, fn) => (t) => {
@@ -95,7 +95,7 @@ test('brotliDecompressStrict decompresses one brotli stream and refuses any byte
 })
 
 test('brotliDecompressStrict refuses output past 1 GiB rather than inflating a bomb', (t) => {
-  const bomb = brotliCompressSync(Buffer.alloc(2 ** 30 + 1), { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 1 } })
+  const bomb = brotliCompressSync(Buffer.alloc(MAX_BUNDLE_BYTES + 1), { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 1 } })
   t.assert.ok(bomb.length < 2 ** 20)
   t.assert.throws(() => brotliDecompressStrict(bomb), { code: 'ERR_BUFFER_TOO_LARGE' })
 })

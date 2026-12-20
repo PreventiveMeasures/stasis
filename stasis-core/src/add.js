@@ -236,7 +236,7 @@ export function addCommand({ cwd = process.cwd(), entries, lockfileOnly = false,
   const links = linksOn(baseDir)
   const check = policy && ((artifact, hint) => policy.assertArtifact(artifact, { hint, links }))
 
-  // Strict: one that doesn't parse (or can't be read) would record the project as `workspace@0.0.0`.
+  // Strict: a broken one would record the project as `workspace@0.0.0`.
   const rootPkg = readPackageJson(baseDir, 'package.json', { strict: true }) ?? {}
   const assemble = (files, repo) => assembleBundle(baseDir, files, rootPkg.name ?? 'workspace', rootPkg.version ?? '0.0.0', repo)
 

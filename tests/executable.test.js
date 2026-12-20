@@ -800,7 +800,6 @@ test('extract never chmods through a symlink', posixOnly, withTmp('exec-symlink'
   t.assert.equal(perms(victim), 0o644, 'the link target is not made executable')
 }))
 
-// A file in place with other names (a pnpm store's hard link) shares its inode with them: a chmod would change them all.
 test('extract never chmods a file in place through its other hard links, and refuses one left setuid', posixOnly, withTmp('exec-hardlink')((t, tmp) => {
   const out = join(tmp, 'out')
   mkdirSync(out)
