@@ -18,8 +18,10 @@ import { linksOn, moduleExcluder } from './policy.js'
 import { diskHost, realpathOr } from './host.js'
 import corePackage from './package.cjs'
 
-// Snapshotted, so writes survive --mock's syncBuiltinESMExports() remock of node:fs.
-const { rmSync } = fs
+// Snapshotted, so writes survive --mock's syncBuiltinESMExports() remock of node:fs. Not exported: code under --mock may
+// import this module.
+const realFs = { ...fs }
+const { rmSync } = realFs
 
 const VERSION = corePackage.version
 const CAN_OBSERVE_EXECUTE_BITS = canObserveExecuteBits()
@@ -1457,7 +1459,7 @@ export class State {
     for (const [path, text, compressed] of texts) {
       if (text === null) rmSync(path, { force: true })
       else if (text !== this.#written.get(path)) {
-        writeFileAtomic(path, compressed ? compressBundleText(text, this.config.brotliQuality) : text)
+        writeFileAtomic(path, compressed ? compressBundleText(text, this.config.brotliQuality) : text, realFs)
       }
       this.#written.set(path, text)
     }

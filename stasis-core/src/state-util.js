@@ -10,25 +10,23 @@ import { isPathWithin } from './util.js'
 // Not a named import: --fs patches fs, then syncBuiltinESMExports() rebinds named imports to the patched fns.
 export const realReadFileSync = fs.readFileSync
 export const realReadFile = fs.promises.readFile
-// Snapshotted, as state.js takes its own: a write must survive --mock's remock of node:fs.
-const { closeSync, lstatSync, mkdirSync, openSync, renameSync, rmSync, writeSync } = fs
-
-const writeAll = (fd, bytes) => {
-  for (let at = 0; at < bytes.length;) at += writeSync(fd, bytes, at)
+const writeAll = (io, fd, bytes) => {
+  for (let at = 0; at < bytes.length;) at += io.writeSync(fd, bytes, at)
 }
 
 // A regular file, or none yet, is written beside and renamed over, so a reader, or a run killed partway, never meets half
 // a file. Anything else is written through, as writeFileSync would: a device, a FIFO, or a link (`/dev/stdout` is one).
-export function writeFileAtomic(path, data) {
-  mkdirSync(dirname(path), { recursive: true })
+// By `io`, node:fs as it is now unless given: --mock's denials hold for any code that imports this.
+export function writeFileAtomic(path, data, io = fs) {
+  io.mkdirSync(dirname(path), { recursive: true })
   const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data
-  const existing = lstatSync(path, { throwIfNoEntry: false })
+  const existing = io.lstatSync(path, { throwIfNoEntry: false })
   if (existing !== undefined && !existing.isFile()) {
-    const fd = openSync(path, 'w')
+    const fd = io.openSync(path, 'w')
     try {
-      writeAll(fd, bytes)
+      writeAll(io, fd, bytes)
     } finally {
-      closeSync(fd)
+      io.closeSync(fd)
     }
     return
   }
@@ -36,14 +34,16 @@ export function writeFileAtomic(path, data) {
   const tmp = join(dirname(path), `.stasis-${randomBytes(8).toString('hex')}.tmp`)
   let fd
   try {
-    fd = openSync(tmp, 'wx', existing === undefined ? 0o666 : existing.mode & 0o777)
-    writeAll(fd, bytes)
-    closeSync(fd)
+    fd = io.openSync(tmp, 'wx', 0o666)
+    // Not by openSync's mode, which the umask narrows; by path, as the permission model (--mock) disables fchmod.
+    if (existing !== undefined) io.chmodSync(tmp, existing.mode & 0o777)
+    writeAll(io, fd, bytes)
+    io.closeSync(fd)
     fd = undefined
-    renameSync(tmp, path)
+    io.renameSync(tmp, path)
   } catch (err) {
-    if (fd !== undefined) closeSync(fd)
-    rmSync(tmp, { force: true })
+    if (fd !== undefined) io.closeSync(fd)
+    io.rmSync(tmp, { force: true })
     throw err
   }
 }
