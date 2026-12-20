@@ -218,7 +218,6 @@ export function defaultEntries(name, host, dir, packageManagers, options) {
   return { entries: kind.entries(host, dir, viteResolved(options)), none: kind.none, options: kind.options }
 }
 
-// The entries given, else those dir's config names.
 export const entriesOf = (name, host, dir, options) => options.entries ?? configuredBuilds(name, { cwd: dir, host, options })?.entries
 
 // Where no lockfile installs dir, the tree of each lockfile installing an entry given, else one its config names.

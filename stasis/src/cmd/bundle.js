@@ -1937,8 +1937,7 @@ export async function buildVfsBundle({ lock, ...options } = {}) {
   return built
 }
 
-// `entriesOf` is read only where no lockfile installs cwd, for a tree of each lockfile installing one of them, or where
-// more than one does, to choose between Cargo.lock and the others.
+// `entriesOf` is read only where no lockfile, or more than one, installs cwd.
 async function treeSpecs(name, project, cwd, { packageManager, packageManagerVersion, os, why, entriesOf }) {
   const { checkVersion, entryTrees, lockfileSpecs, packageManagerFor } = await import('../vfs-bundle/tree.js')
   const lockfiles = configuredLockfiles(name, cwd, project)

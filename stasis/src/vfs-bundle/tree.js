@@ -254,8 +254,7 @@ const NOT_GIVEN = 'no packageManager given'
 
 const installers = (host, real, names, os) => names.map((pm) => [pm, rootOf(host, PACKAGE_MANAGERS[pm], real, os)]).filter(([, root]) => root !== null)
 
-// Whether the entries are all .rs files (true) or none is (false); undefined where it can't be told: none, both, or a
-// pattern naming no extension (`src/*`).
+// Unknown for a pattern of no extension (`src/*`).
 export function entriesAreRust(entries) {
   if (!Array.isArray(entries) || entries.length === 0) return undefined
   if (entries.some((entry) => typeof entry !== 'string' || (entry.includes('*') && !/^\.[^*]+$/u.test(posix.extname(entry))))) return undefined
@@ -263,9 +262,7 @@ export function entriesAreRust(entries) {
   return rust.size === 1 ? rust.has(true) : undefined
 }
 
-// Cargo's tree is read by a Rust bundle alone, and a Rust bundle reads no other: of more than one package manager whose
-// lockfile installs a directory, entries all .rs take cargo, and entries none of which is take the others. `entriesOf`
-// is read only then.
+// A Rust build reads Cargo's tree alone, and no other build reads it.
 export function forEntries(packageManagers, entriesOf) {
   if (packageManagers.length < 2) return packageManagers
   const rust = entriesAreRust(entriesOf?.())

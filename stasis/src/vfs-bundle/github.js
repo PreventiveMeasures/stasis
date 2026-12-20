@@ -108,7 +108,6 @@ async function listedPackageManager(list, { directory, entries, where }) {
   const linked = (entry) => listings[0].some((item) => item.path === entry && item.mode === SYMLINK)
   const below = entries?.some((entry) => !posixPathEscapes(entry) && (posix.normalize(entry).includes('/') || linked(posix.normalize(entry))))
   if (listed.length === 0 && !configured && !below) throw noLockfile(where, posix.resolve('/', directory || '.'))
-  // As detection takes the entries' Cargo.lock, or the others, where more than one installs the directory.
   const taken = forEntries(listed, () => entries)
   return { listed: taken.length === 1 ? taken[0] : undefined, configured }
 }
