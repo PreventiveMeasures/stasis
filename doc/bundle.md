@@ -140,7 +140,8 @@ stasis bundle --deptree --lockfile=stasis.lock.json src/index.js
 
 - The lockfile is whichever of `pnpm-lock.yaml`, `yarn.lock`,
   `package-lock.json`, `soldeer.lock` and `Cargo.lock` installs the cwd; none, more than one,
-  or the other language's (a `soldeer.lock` for JS entries) is refused. Of more
+  or the other language's (a `soldeer.lock` for JS entries) is refused; a JS
+  lockfile's `node_modules` serves `.sol` entries too. Of more
   than one, entries all `.rs` take `Cargo.lock`, and entries none of which is
   `.rs` the others, as a Rust build reads no other tree and no other build
   Cargo's: `src/index.js` beside a `package-lock.json` and a `Cargo.lock` is
@@ -1361,9 +1362,9 @@ given together (`stasis bundle src/index.js src/Token.sol`) or by
 [entries](#entry-options-stasisconfigjson), are built apart and merged, their
 paths relative to the same root (the JS project's, at the cwd); a directory
 entry is Solidity's. A single-language flag (`--conditions`, `--mapping`) is
-refused: set it per entry. `--lockfile` is refused; `--deptree` lays out each
-tree where [`lockfiles`](github-bundle.md#several-lockfiles-lockfiles) names
-them.
+refused: set it per entry. `--lockfile` is refused; `--deptree` builds both of
+one JS lockfile's tree, or of each tree where
+[`lockfiles`](github-bundle.md#several-lockfiles-lockfiles) names them.
 
 ```sh
 stasis bundle [--deptree] [--mapping=path/to/remappings(.txt|.toml)] [--manifests] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/(file.sol|dir) ...

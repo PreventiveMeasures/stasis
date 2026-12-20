@@ -221,5 +221,7 @@ test('npm: builds a JS bundle from the lockfile, detected where it alone install
   const { bundle, packageManager } = await buildVfsBundle({ vfs: project(files), entries: ['src/a.js'] })
   t.assert.equal(packageManager, 'npm')
   t.assert.deepStrictEqual([...bundle.sources.keys()], ['src/a.js'])
-  await t.assert.rejects(buildVfsBundle({ vfs: project(files), packageManager: 'npm', entries: ['a.sol'] }), /^Error: buildVfsBundle: only JS bundles are built with npm$/u)
+  const sol = await buildVfsBundle({ vfs: project({ ...files, 'contracts/A.sol': 'pragma solidity ^0.8.0;\n' }), entries: ['contracts/A.sol'] })
+  t.assert.deepStrictEqual([sol.packageManager, [...sol.bundle.sources.keys()]], ['npm', ['contracts/A.sol']])
+  await t.assert.rejects(buildVfsBundle({ vfs: project(files), packageManager: 'npm', entries: ['a.rs'] }), /^Error: buildVfsBundle: only JS and Solidity bundles are built with npm$/u)
 })

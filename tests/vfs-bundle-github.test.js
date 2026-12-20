@@ -792,7 +792,7 @@ test("buildGitHubBundle refuses stasis.config.json's entries that run a program:
     const message = `stasis.config.json: entries ${JSON.stringify(Object.keys(entries)[0])} sets ${flag}, which runs ${what}, and nothing of the project runs here`
     await t.assert.rejects(build({ client }), new RegExp(`^Error: buildGitHubBundle: ${RegExp.escape(message)}$`, 'u'), flag)
     // A Rust entry given is refused before anything is fetched: pnpm builds none.
-    const given = flag.startsWith('cargo') ? /^Error: buildGitHubBundle: only JS bundles are built with pnpm$/u : new RegExp(`^Error: buildVfsBundle: ${RegExp.escape(message)}$`, 'u')
+    const given = flag.startsWith('cargo') ? /^Error: buildGitHubBundle: only JS and Solidity bundles are built with pnpm$/u : new RegExp(`^Error: buildVfsBundle: ${RegExp.escape(message)}$`, 'u')
     await t.assert.rejects(build({ client, entries: Object.keys(entries) }), given, flag)
     await t.assert.rejects(suggestedEntries({ vfs: vfsOf(configuredRepo(entries)) }), new RegExp(`^Error: suggestedEntries: ${RegExp.escape(message)}$`, 'u'), flag)
   }))
@@ -1012,8 +1012,13 @@ test('buildGitHubBundle builds a path to a file as an entry of the nearest proje
   const contracts = await build({ client: fakeClient(sol), packageManager: 'soldeer', path: 'contracts/src/A.sol' })
   t.assert.equal(contracts.directory, 'contracts')
   t.assert.equal(contracts.bundle.serialize(), (await build({ client: fakeClient(sol), packageManager: 'soldeer', directory: 'contracts', entries: ['src/A.sol'] })).bundle.serialize())
+  // Else the package.json nearest it, a Hardhat project's.
+  const hardhat = { ...files, 'packages/p/contracts/T.sol': 'pragma solidity ^0.8.0;\n' }
+  const fromPath = await build({ client: fakeClient(hardhat), path: 'packages/p/contracts/T.sol' })
+  t.assert.deepStrictEqual([fromPath.directory, [...fromPath.bundle.entries]], ['packages/p', ['contracts/T.sol']])
+  t.assert.equal(fromPath.bundle.serialize(), (await build({ client: fakeClient(hardhat), directory: 'packages/p', entries: ['contracts/T.sol'] })).bundle.serialize())
   // Its kind is checked as the entries' are, once it is known to be one.
-  await t.assert.rejects(build({ client: fakeClient(sol), path: 'contracts/src/A.sol' }), /^Error: buildGitHubBundle: only JS bundles are built with pnpm/u)
+  await t.assert.rejects(build({ client: fakeClient({ ...sol, 'contracts/src/lib.rs': '' }), path: 'contracts/src/lib.rs' }), /^Error: buildGitHubBundle: only JS and Solidity bundles are built with pnpm/u)
 })
 
 test('buildGitHubBundle builds a lone entry naming a directory that holds a stasis.config.json as that directory', async (t) => {
@@ -1033,10 +1038,10 @@ test('buildGitHubBundle builds a lone entry naming a directory that holds a stas
     const built = await build({ client: fakeClient(files), ...options })
     t.assert.deepStrictEqual([built.directory, built.bundle.serialize(), built.lockfile.serialize()], ['packages/p', expected.bundle.serialize(), expected.lockfile.serialize()], JSON.stringify(options))
   }))
-  // Without one, an entry still: a Solidity directory, refused for pnpm as before.
+  // Without one, or not alone, an entry still: a Solidity directory, here of no .sol file.
   const { 'packages/p/stasis.config.json': _, ...unconfigured } = files
-  await t.assert.rejects(build({ client: fakeClient(unconfigured), entries: ['packages/p'] }), /^Error: buildGitHubBundle: only JS bundles are built with pnpm$/u)
-  await t.assert.rejects(build({ client: fakeClient(files), entries: ['packages/p', 'packages/p/src/a.js'] }), /^Error: buildGitHubBundle: a directory entry is only supported for Solidity bundles: packages\/p$/u, 'not alone')
+  await t.assert.rejects(build({ client: fakeClient(unconfigured), entries: ['packages/p'] }), /^Error: No \.sol files under packages\/p\/$/u)
+  await t.assert.rejects(build({ client: fakeClient(files), entries: ['packages/p', 'packages/p/src/a.js'] }), /^Error: No \.sol files under packages\/p\/$/u, 'not alone')
   // A Soldeer project's is its directory too; a directory of .sol files, an entry.
   const sol = {
     ...Object.fromEntries(Object.entries(SOLDEER).map(([name, text]) => [`contracts/${name}`, text])),
@@ -1089,7 +1094,7 @@ test('buildGitHubBundle refuses any * but one in the last segment, before anythi
   const client = fakeClient(patterned)
   await Promise.all(['src/**/*.js', 'src/*.*.js', '*/a.js'].flatMap((pattern) => [{ entries: [pattern] }, { path: pattern }]).map((options) =>
     t.assert.rejects(build({ client, ...options }), /: a pattern holds one \*, in its last segment \(prefix\*suffix\)$/u)))
-  await t.assert.rejects(build({ client, entries: ['src/*.sol'] }), /^Error: buildGitHubBundle: only JS bundles are built with pnpm/u, 'checked as its extension names')
+  await t.assert.rejects(build({ client, entries: ['src/*.rs'] }), /^Error: buildGitHubBundle: only JS and Solidity bundles are built with pnpm/u, 'checked as its extension names')
   t.assert.deepStrictEqual(client.calls, [])
 })
 
@@ -1118,8 +1123,8 @@ test('buildGitHubBundle takes the one package manager whose lockfile installs th
   await t.assert.rejects(detect({ client: options, conditions: ['x'] }), /^Error: buildGitHubBundle: --conditions is only valid for JS bundles$/u)
   t.assert.deepStrictEqual(methods(options), ['getRepoHead', 'compareCommits', 'listRepoDir'])
   // The entries' kind is checked against the one told, before the tree is fetched.
-  const js = fakeClient({ 'package.json': json({ name: 'p', version: '1.0.0' }), 'pnpm-lock.yaml': lockfile('.'), 'a.sol': '' })
-  await t.assert.rejects(detect({ client: js, entries: ['a.sol'] }), /^Error: buildGitHubBundle: only JS bundles are built with pnpm$/u)
+  const js = fakeClient({ 'package.json': json({ name: 'p', version: '1.0.0' }), 'pnpm-lock.yaml': lockfile('.'), 'a.rs': '' })
+  await t.assert.rejects(detect({ client: js, entries: ['a.rs'] }), /^Error: buildGitHubBundle: only JS and Solidity bundles are built with pnpm$/u)
   t.assert.deepStrictEqual(methods(js), ['getRepoHead', 'compareCommits', 'listRepoDir'])
 })
 
@@ -1143,7 +1148,7 @@ test('buildGitHubBundle refuses to choose where no lockfile, or more than one, i
   t.assert.deepStrictEqual(methods(linked), ['getRepoHead', 'compareCommits', 'listRepoDir', 'listRepoDir', 'getRepoTarball'])
   // Entries of a kind no package manager builds, before anything is fetched.
   const client = fakeClient({})
-  await t.assert.rejects(detect({ client, entries: ['a.php'] }), /^Error: buildGitHubBundle: only JS bundles \(pnpm, yarn1, npm\), Solidity bundles \(soldeer\), and Rust bundles \(cargo\) are built$/u)
+  await t.assert.rejects(detect({ client, entries: ['a.php'] }), /^Error: buildGitHubBundle: only JS bundles \(pnpm, yarn1, npm\), Solidity bundles \(pnpm, yarn1, npm, soldeer\), and Rust bundles \(cargo\) are built$/u)
   t.assert.deepStrictEqual(client.calls, [])
 })
 
@@ -1201,7 +1206,7 @@ test('buildGitHubBundle checks its arguments before anything is fetched', async 
   await t.assert.rejects(build({ client, packageManager: 'bun', entries: ['a.js'] }), /packageManager must be one of/u)
   await t.assert.rejects(build({ client, libc: 'bionic', entries: ['a.js'] }), /^TypeError: buildGitHubBundle: libc must be one of/u)
   await t.assert.rejects(build({ client, os: '', entries: ['a.js'] }), /^TypeError: buildGitHubBundle: os must be a non-empty string/u)
-  await t.assert.rejects(build({ client, entries: ['a.sol'] }), /^Error: buildGitHubBundle: only JS bundles are built with pnpm/u)
+  await t.assert.rejects(build({ client, entries: ['a.rs'] }), /^Error: buildGitHubBundle: only JS and Solidity bundles are built with pnpm/u)
   await t.assert.rejects(build({ client, entries: ['a.js'], metro: true, metroResolver: true, platforms: ['ios'] }), /^Error: buildGitHubBundle: metroResolver is not supported/u)
   await t.assert.rejects(build({ client, entries: [] }), /^Error: buildGitHubBundle: at least one entry file is required/u)
   await t.assert.rejects(build({ client, entries: ['a.js'], scope: 'node_modules', metro: true, platforms: ['ios'] }), /^Error: buildGitHubBundle: --scope=node_modules is not supported with --mainFields or --metro/u)
@@ -1525,9 +1530,11 @@ const workspaceBuilds = {
   mainFields: { entries: ['packages/app/src/main.js'], mainFields: ['main'], packageJSON: true },
   defaults: { directory: 'packages/p' },
   metroDefaults: { directory: 'packages/p', metro: true, platforms: ['ios', 'android'] },
+  solidity: { directory: 'packages/app', entries: ['src'] },
+  mixed: { entries: ['packages/app/src/main.js', 'packages/app/src/a.sol'] },
 }
-// Entries of every other language `stasis bundle` takes, and a directory (Solidity's), refused.
-const otherLanguages = ['src/a.sol', 'src/a.rs', 'src/a.php', 'src/a.sh', 'src']
+// Entries of every other language `stasis bundle` takes, refused.
+const otherLanguages = ['src/a.rs', 'src/a.php', 'src/a.sh']
 
 test('buildGitHubBundle reads nothing from disk: the repo, its tree and every file come from memory', async (t) => {
   const tmp = await mkdtemp(join(tmpdir(), 'stasis-vfs-bundle-github-'))
@@ -1589,7 +1596,9 @@ test('buildGitHubBundle reads nothing from disk: the repo, its tree and every fi
   t.assert.deepStrictEqual(built.defaults.repo, { github: GITHUB, directory: 'packages/p', commit: SHA })
   t.assert.deepStrictEqual(built.metroDefaults.sources.toSorted(), ['assets/icons/a.png', 'assets/logo.png', 'index.js', 'stasis.config.json'], 'as the field resolver resolves them, from the directory')
   t.assert.deepStrictEqual(built.metroDefaults.repo, { github: GITHUB, directory: 'packages/p', commit: SHA })
-  for (const entry of otherLanguages) t.assert.match(refused[entry] ?? '', /only JS bundles are built with pnpm$/u, entry)
+  t.assert.deepStrictEqual(built.solidity.sources, ['src/a.sol'], "a directory's .sol files, of the pnpm tree")
+  t.assert.deepStrictEqual(built.mixed.sources.toSorted(), ['packages/app/src/a.sol', 'packages/app/src/main.js', 'packages/p/index.js'], 'JS and Solidity entries given together')
+  for (const entry of otherLanguages) t.assert.match(refused[entry] ?? '', /only JS and Solidity bundles are built with pnpm$/u, entry)
 })
 
 test('stasis github-bundle writes the bundle and lockfile of the repo at the commit', async (t) => {

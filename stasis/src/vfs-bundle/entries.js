@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { readJson, readText } from '@exodus/stasis-core/bundle-util'
 import { isAutoExcludedDir, isPathWithin, isPlainObject, memoized, posixPathEscapes, relativeEscapes } from '@exodus/stasis-core/util'
 import { Vfs } from '@preventive/vfs'
-import { checkVfsOptions, fieldResolverFor, viteResolved } from '../cmd/bundle.js'
+import { checkGenerate, checkVfsOptions, entryParts, fieldResolverFor, viteResolved } from '../cmd/bundle.js'
 import { configuredBuilds } from '../cmd/bundle-options.js'
 import { VENDOR_DIR, checkVendorDir, createCargoContext, parseCargoManifest } from '../loaders/cargo.js'
 import { foundrySourceDir } from '../loaders/foundry.js'
@@ -228,17 +228,26 @@ export function checkAhead(name, packageManager, options) {
   if (options.lazy !== undefined && typeof options.lazy !== 'boolean') throw new TypeError(`${name}: lazy must be a boolean`)
   const pm = packageManager === undefined ? undefined : packageManagerOf(name, packageManager)
   if (options.lazy && pm !== undefined) checkLazy(name, packageManager)
-  const refusal = (entries) => {
+  const kindOf = (entries, generate) => {
+    const kind = checkVfsOptions(name, { ...options, entries, generate, cwd: '/', host: EMPTY, fetched: false, partial: true })
+    checkKind(name, kind, packageManager === undefined ? undefined : [packageManager])
+    return kind
+  }
+  // A pattern is checked as an entry of the kind its extension names, if any (not `src/*`).
+  const told = Array.isArray(options.entries) ? options.entries.filter((entry) => !entryPattern(name, entry) || /^\.[^*]+$/u.test(posix.extname(entry))) : options.entries
+  const entries = told?.length === 0 && options.entries.length > 0 ? undefined : told
+  if (entries !== undefined) {
+    checkGenerate(name, options.generate, entryParts(entries, '/', EMPTY).map((part) => kindOf(part, undefined)))
+    return
+  }
+  const refusal = (standIn) => {
     try {
-      checkKind(name, checkVfsOptions(name, { ...options, entries, cwd: '/', host: EMPTY, fetched: false, partial: true }), packageManager === undefined ? undefined : [packageManager])
+      kindOf([standIn], options.generate)
       return null
     } catch (error) {
       return error
     }
   }
-  // A pattern is checked as an entry of the kind its extension names, if any (not `src/*`).
-  const told = Array.isArray(options.entries) ? options.entries.filter((entry) => !entryPattern(name, entry) || /^\.[^*]+$/u.test(posix.extname(entry))) : options.entries
-  const entries = told?.length === 0 && options.entries.length > 0 ? undefined : told
-  const refusals = entries === undefined ? (pm === undefined ? Object.values(KINDS) : [KINDS[pm.kind]]).map(({ standIn }) => refusal([standIn])) : [refusal(entries)]
+  const refusals = (pm === undefined ? Object.values(KINDS) : [KINDS[pm.kind]]).map(({ standIn }) => refusal(standIn))
   if (!refusals.includes(null)) throw refusals[0]
 }
