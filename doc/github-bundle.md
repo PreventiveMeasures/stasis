@@ -105,7 +105,7 @@ written any other way (`${NPM_TOKEN}`, quoted, with spaces), is not read; a
 Where the bundled directory's `stasis.config.json` names `lockfiles`, none is
 detected: a tree is laid out from each, and the build reads the project through
 all of them at once, each entry built from the tree that installs it, so JS,
-Solidity and Rust entries are bundled together:
+Solidity and Rust entries, given or in its `entries`, are bundled together:
 
 ```json
 { "lockfiles": ["pnpm-lock.yaml", "tools/package-lock.json", "contracts/soldeer.lock", "programs/vault/Cargo.lock"] }
@@ -260,9 +260,9 @@ stasis github-bundle owner/name/programs/vault/src/lib.rs --package-manager=carg
 A Cargo workspace below a JS project's root, whose lockfile installs that
 directory too, is built of its `Cargo.lock` where the entries (given, or the
 config's) are all `.rs`, and of the JS lockfile where none is: a Rust build
-reads no other tree, and no other build Cargo's. Entries of both kinds, or none
-given there, need `--package-manager` or the config's
-[`lockfiles`](#several-lockfiles-lockfiles). A Foundry project's `soldeer.lock`
+reads no other tree, and no other build Cargo's. Entries of both kinds need the
+config's [`lockfiles`](#several-lockfiles-lockfiles); without entries,
+`--package-manager` chooses the tree. A Foundry project's `soldeer.lock`
 beside a JS lockfile is still refused, entries or not, as a Solidity build may
 read `node_modules` too.
 

@@ -126,9 +126,12 @@ function prefixed(prefix, fn) {
 // A stylesheet or an MDX document is an entry of a JS bundle, whose graph reaches them.
 const isJsEntry = (entry) => JS_EXTENSIONS.values().some((ext) => entry.endsWith(ext)) || stylesheetFormat(entry) !== undefined || mdxFormat(entry) !== undefined
 
+// The languages whose entries, given together, are built apart and merged: a directory entry is Solidity's.
+const MIXED = [['js', isJsEntry], ['rust', (entry) => entry.endsWith('.rs')], ['sol', (...args) => isSolidityEntry(...args)]]
+const mixedLanguage = (entry, cwd, host = diskHost) => MIXED.find(([, is]) => is(entry, cwd, host))?.[0]
+
 function entriesLanguage(entries, cwd, host = diskHost) {
-  // Beside JS entries, a directory one is of the Solidity ones.
-  const dirError = directoryEntryError(entries.filter((f) => !isJsEntry(f)), cwd, host)
+  const dirError = directoryEntryError(entries.filter((f) => !isJsEntry(f) && !f.endsWith('.rs')), cwd, host)
   if (dirError !== null) throw new Error(dirError)
   const lang = {
     sol: entries.every((f) => isSolidityEntry(f, cwd, host)),
@@ -139,8 +142,8 @@ function entriesLanguage(entries, cwd, host = diskHost) {
     teal: entries.every((f) => f.endsWith('.teal')),
   }
   if (Object.values(lang).some(Boolean)) return lang
-  if (entries.every((f) => isJsEntry(f) || isSolidityEntry(f, cwd, host))) return { ...lang, jsAndSol: true }
-  throw new Error('bundle entries must all be .sol, all be .php, all be .js/.cjs/.mjs/.ts/.cts/.mts/.jsx/.tsx/.css, all be .sh/.bash, all be .rs, or all be .teal, or be .js/.cjs/.mjs/.ts/.cts/.mts/.jsx/.tsx/.css and .sol together')
+  if (entries.every((f) => mixedLanguage(f, cwd, host) !== undefined)) return { ...lang, mixed: true }
+  throw new Error('bundle entries must all be .sol, all be .php, all be .js/.cjs/.mjs/.ts/.cts/.mts/.jsx/.tsx/.css, all be .sh/.bash, all be .rs, or all be .teal, or mix .js/.cjs/.mjs/.ts/.cts/.mts/.jsx/.tsx/.css, .sol and .rs')
 }
 
 function buildOptions(values, lang) {
@@ -180,10 +183,10 @@ function buildOptions(values, lang) {
   return options
 }
 
-function outputOptions(values, { js, sol, rust, jsAndSol }) {
+function outputOptions(values, { js, sol, rust, mixed }) {
   if ((values.lockfile || values['lockfile-only']) && !js) throw new Error(`--${values.lockfile ? 'lockfile' : 'lockfile-only'} is only valid for JS bundles`)
   const deptree = Boolean(values.deptree)
-  if (deptree && !js && !sol && !rust && !jsAndSol) throw new Error('--deptree is only valid for JS, .sol and .rs bundles')
+  if (deptree && !js && !sol && !rust && !mixed) throw new Error('--deptree is only valid for JS, .sol and .rs bundles')
   // Each runs a program on the disk, where --deptree installs nothing.
   for (const flag of deptree ? CONSENT_FLAGS.keys() : []) {
     if (values[flag]) throw new Error(`--${flag} can't be combined with --deptree`)
@@ -292,13 +295,13 @@ export function bundlePlan({ cwd = process.cwd(), entries, values, config = null
   // As readConfigEntries gives it to the entries it names.
   const defined = (part) => (define !== undefined && part.every(isJsEntry) ? { ...values, define } : values)
   const { named, first } = namedIn(cwd, entries, config)
-  if (first === undefined && !lang.jsAndSol) return { ...output, entries, ...produced(production, entries, buildOptions(defined(entries), lang)) }
+  if (first === undefined && !lang.mixed) return { ...output, entries, ...produced(production, entries, buildOptions(defined(entries), lang)) }
   if (first === undefined) {
-    return { ...output, builds: [...Map.groupBy(entries, isJsEntry).values()].map((part) => {
+    return { ...output, builds: [...Map.groupBy(entries, (entry) => mixedLanguage(entry, cwd)).values()].map((part) => {
       try {
         return { entries: part, ...produced(production, part, buildOptions(defined(part), entriesLanguage(part, cwd))) }
       } catch (cause) {
-        throw new Error(`${cause.message}, and ${part[0]} is not of one: give the JS and .sol entries' options apart, in ${CONFIG_FILE}'s entries`, { cause })
+        throw new Error(`${cause.message}, and ${part[0]} is not of one: give each language's entries' options apart, in ${CONFIG_FILE}'s entries`, { cause })
       }
     }) }
   }

@@ -905,7 +905,7 @@ const meta = await readBundle('app.stasis.code.br', {
 ### Source-language bundles (Solidity / PHP / Bash / Rust / TEAL)
 
 `stasis bundle` dispatches on the entry file extension; a directory entry is
-Solidity's. Languages don't mix in one invocation, except JS and Solidity (see
+Solidity's. Languages don't mix in one invocation, except JS, Solidity and Rust (see
 [bundle](bundle.md#other-languages)):
 
 | Extension(s) | Language | How the graph is found | `format` / `imports` key |

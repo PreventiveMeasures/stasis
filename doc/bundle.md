@@ -227,7 +227,7 @@ records none for it, from the config a bundle carries (see
   applies only to those that do. `babel-aliases` and `flow` need no consent.
 - The entries given must be all named there or none. If none is, they are
   built with the flags exactly as without the config.
-- Entries with different options or languages (JS and `.sol`) are built apart
+- Entries with different options or languages (JS, `.sol` and `.rs`) are built apart
   and merged as `--add` merges; their paths must be relative to the same root.
   An import they resolve apart keeps each resolution, none under `"*"`, which
   every lookup missing its own key falls back to: a bundler's (`--mainFields`,
@@ -1357,14 +1357,15 @@ vfs API as well. Where stasis can't tell the files, it warns: list them in
 `stasis bundle` also builds bundles from `.sol`, `.php`, `.sh`/`.bash`, `.rs`
 and `.teal` entries (see
 [file formats](file-formats.md#source-language-bundles-solidity--php--bash--rust--teal)),
-one language per invocation, except JS with Solidity. JS and Solidity entries,
-given together (`stasis bundle src/index.js src/Token.sol`) or by
+one language per invocation, except JS, Solidity and Rust, in any mix. Their
+entries, given together (`stasis bundle src/index.js src/Token.sol`) or by
 [entries](#entry-options-stasisconfigjson), are built apart and merged, their
-paths relative to the same root (the JS project's, at the cwd); a directory
-entry is Solidity's. A single-language flag (`--conditions`, `--mapping`) is
-refused: set it per entry. `--lockfile` is refused; `--deptree` builds both of
-one JS lockfile's tree, or of each tree where
-[`lockfiles`](github-bundle.md#several-lockfiles-lockfiles) names them.
+paths relative to the same root (at the cwd); a directory entry is Solidity's.
+A single-language flag (`--conditions`, `--mapping`, `--cargo-features`) is
+refused: set it per entry. `--lockfile` is refused. `--deptree` builds JS and
+Solidity entries of one JS lockfile's tree; Rust ones beside them need
+[`lockfiles`](github-bundle.md#several-lockfiles-lockfiles) naming each tree,
+each entry built of the tree that installs it.
 
 ```sh
 stasis bundle [--deptree] [--mapping=path/to/remappings(.txt|.toml)] [--manifests] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/(file.sol|dir) ...
