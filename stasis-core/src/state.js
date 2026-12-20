@@ -8,7 +8,7 @@ import { Config } from './config.js'
 import { Bundle, mergeRepo } from './bundle.js'
 import { Lockfile } from './lockfile.js'
 import { parseShard, serializeShard } from './shard.js'
-import { bundledIntegrity, canonicalizePath, inScope, sha512integrity, readFileSyncMaybe, noupsert, realContained, sourceBytes } from './state-util.js'
+import { bundledIntegrity, canonicalizePath, inScope, sha512integrity, readFileSyncMaybe, noupsert, realContained, sourceBytes, writeFileAtomic } from './state-util.js'
 import { compressBundleText } from './brotli.js'
 import { parseBundleFile } from './bundle-file.js'
 import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, bundlerKey, isBundlerKey, keyParts, parseKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, consumerBase, entryKeyOf, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importEdges, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, SPLIT_WASM, splitNodeModulesPath, splitSuffix, suffixedURLReason, toPosix, unionImports, upsert, upsertFormat, WASM_EXT, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, mdxFormat, stylesheetFormat } from './util.js'
@@ -18,8 +18,10 @@ import { linksOn, moduleExcluder } from './policy.js'
 import { diskHost, realpathOr } from './host.js'
 import corePackage from './package.cjs'
 
-// Snapshotted, so writes survive --mock's syncBuiltinESMExports() remock of node:fs.
-const { mkdirSync, rmSync, writeFileSync } = fs
+// Snapshotted, so writes survive --mock's syncBuiltinESMExports() remock of node:fs. Not exported: code under --mock may
+// import this module.
+const realFs = { ...fs }
+const { rmSync } = realFs
 
 const VERSION = corePackage.version
 const CAN_OBSERVE_EXECUTE_BITS = canObserveExecuteBits()
@@ -1457,8 +1459,7 @@ export class State {
     for (const [path, text, compressed] of texts) {
       if (text === null) rmSync(path, { force: true })
       else if (text !== this.#written.get(path)) {
-        mkdirSync(dirname(path), { recursive: true })
-        writeFileSync(path, compressed ? compressBundleText(text, this.config.brotliQuality) : text)
+        writeFileAtomic(path, compressed ? compressBundleText(text, this.config.brotliQuality) : text, realFs)
       }
       this.#written.set(path, text)
     }

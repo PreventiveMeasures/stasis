@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { hash } from 'node:crypto'
+import { hash, randomBytes } from 'node:crypto'
 import * as fs from 'node:fs'
-import { join, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { diskHost, realpathOr } from './host.js'
@@ -10,6 +10,43 @@ import { isPathWithin } from './util.js'
 // Not a named import: --fs patches fs, then syncBuiltinESMExports() rebinds named imports to the patched fns.
 export const realReadFileSync = fs.readFileSync
 export const realReadFile = fs.promises.readFile
+const writeAll = (io, fd, bytes) => {
+  for (let at = 0; at < bytes.length;) at += io.writeSync(fd, bytes, at)
+}
+
+// A regular file, or none yet, is written beside and renamed over, so a reader, or a run killed partway, never meets half
+// a file. Anything else is written through, as writeFileSync would: a device, a FIFO, or a link (`/dev/stdout` is one).
+// By `io`, node:fs as it is now unless given: --mock's denials hold for any code that imports this.
+export function writeFileAtomic(path, data, io = fs) {
+  io.mkdirSync(dirname(path), { recursive: true })
+  const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data
+  const existing = io.lstatSync(path, { throwIfNoEntry: false })
+  if (existing !== undefined && !existing.isFile()) {
+    const fd = io.openSync(path, 'w')
+    try {
+      writeAll(io, fd, bytes)
+    } finally {
+      io.closeSync(fd)
+    }
+    return
+  }
+  // Beside it, for the rename to be atomic, but its own short name: the output's may already fill NAME_MAX.
+  const tmp = join(dirname(path), `.stasis-${randomBytes(8).toString('hex')}.tmp`)
+  let fd
+  try {
+    fd = io.openSync(tmp, 'wx', 0o666)
+    // Not by openSync's mode, which the umask narrows; by path, as the permission model (--mock) disables fchmod.
+    if (existing !== undefined) io.chmodSync(tmp, existing.mode & 0o777)
+    writeAll(io, fd, bytes)
+    io.closeSync(fd)
+    fd = undefined
+    io.renameSync(tmp, path)
+  } catch (err) {
+    if (fd !== undefined) io.closeSync(fd)
+    io.rmSync(tmp, { force: true })
+    throw err
+  }
+}
 
 let realRootCache
 // Capture-side containment: an in-tree symlink pointing OUT of `root`'s real path would pull external content in.
