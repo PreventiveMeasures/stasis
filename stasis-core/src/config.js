@@ -57,7 +57,7 @@ const CONFIG_FILE_LOCK = 'frozen'
 // Each entry's key with its `reason`, or none where no entry has one.
 function entryReasonsOf(entries) {
   if (!isPlainObject(entries)) return []
-  const reasons = [...configEntryReasons(entries)]
+  const reasons = [...configEntryReasons(entries)].map(([key, { reason }]) => [key, reason])
   return reasons.some(([, reason]) => reason !== undefined) ? reasons : []
 }
 

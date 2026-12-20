@@ -1701,12 +1701,14 @@ async function buildOfKind(kind, { name, cwd, outputsAt = () => [], extra = true
 
 // An entry's `reason` (stasis.config.json's): its graph's consumer, `bundle` or `bundle:metro`, as `bundle:build` or
 // `bundle:metro:tool`. What its build pulls in of its own (`bundle:metro:build`, `bundle:next:build`) and `extra` keep
-// theirs, so `"reason": "build"` puts a --metro build's all under `bundle:metro:build`.
+// theirs, so `"reason": "build"` puts a --metro build's all under `bundle:metro:build`. A `metroTool` (React Native's
+// CLI beside a `metro: true` entry) is Metro's.
 const OWN_CONSUMERS = new Set(['bundle', 'bundle:metro'])
-function withEntryReason(built, reason) {
+function withEntryReason(built, reason, metroTool = false) {
   const { bundle } = built
   if (reason === undefined || bundle.reason === undefined) return built
-  return { ...built, bundle: reattributed(bundle, Object.entries(bundle.reason).map(([consumer, files]) => [OWN_CONSUMERS.has(consumer) ? `${consumer}:${reason}` : consumer, files])) }
+  const named = (consumer) => (OWN_CONSUMERS.has(consumer) ? `${metroTool ? 'bundle:metro' : consumer}:${reason}` : consumer)
+  return { ...built, bundle: reattributed(bundle, Object.entries(bundle.reason).map(([consumer, files]) => [named(consumer), files])) }
 }
 
 function archiveAccounts(modules, root) {
@@ -2093,7 +2095,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
         voided ??= { error }
         continue
       }
-      for (const one of built.map((each) => withEntryReason(each, build.reason))) {
+      for (const one of built.map((each) => withEntryReason(each, build.reason, build.metroTool))) {
         // Rooted at cwd, where `stasis bundle` detects its repo.
         if (repo === undefined && !one.stateBuilt) one.bundle.repo ??= detectRepo(cwd, host)
         builts.push(one)
@@ -2397,7 +2399,7 @@ async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, ou
     const set = Object.entries(options).find(([, value]) => value !== undefined && value !== false && value !== null && !(Array.isArray(value) && value.length === 0))
     if (set) throw new TypeError(`bundleCommand: ${set[0]} can't be combined with builds (each build sets its own)`)
   }
-  const asked = (builds ?? [{}]).map((build) => ({ ...entryOptionsOf({ ...options, ...build }), policy: build.policy, reason: parseEntryReason('bundleCommand: builds', build.reason), cwd, env }))
+  const asked = (builds ?? [{}]).map((build) => ({ ...entryOptionsOf({ ...options, ...build }), policy: build.policy, reason: parseEntryReason('bundleCommand: builds', build.reason), ...(build.metroTool === true && { metroTool: true }), cwd, env }))
   // --lockfile-only asks for a lockfile as --lockfile does: only a JS bundle has one.
   const kinds = asked.map((plan) => classifyEntries('bundleCommand', { ...plan, lockfile: lockfile ?? (lockfileOnly ? LOCK_FILE : undefined) }))
   const plans = asked.map(viteResolved)
@@ -2421,7 +2423,7 @@ async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, ou
     const builts = []
     for (const [i, plan] of plans.entries()) {
       // eslint-disable-next-line no-await-in-loop -- one build at a time, in the order its warnings read
-      builts.push(withEntryReason(await buildOfKind(kinds[i], { ...plan, name: 'bundleCommand', outputsAt, extra: !bundleExtra }), plan.reason))
+      builts.push(withEntryReason(await buildOfKind(kinds[i], { ...plan, name: 'bundleCommand', outputsAt, extra: !bundleExtra }), plan.reason, plan.metroTool))
     }
     // A State-built JS bundle's paths are relative to the project's root at or above cwd.
     root = builts[0].root

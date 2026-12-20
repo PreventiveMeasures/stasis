@@ -163,12 +163,14 @@ export function parseEntryReason(label, reason) {
 const REACT_NATIVE_TOOLS = /^(?:react-native|@react-native-community\/cli(?:-[^/]+)?)$/u
 const isReactNativeTool = (key) => REACT_NATIVE_TOOLS.test(splitNodeModulesPath(posix.normalize(toPosix(key)))?.name ?? '')
 
-// Each config entry's `reason`; unset, a React Native tool's beside a `metro: true` entry is `build`.
+// Each config entry's `reason`, and whether it is Metro's: a React Native tool beside a `metro: true` entry, `build`
+// where unset.
 export function configEntryReasons(entries) {
   const metro = Object.values(entries).some((options) => isPlainObject(options) && options.metro === true)
   return new Map(Object.entries(entries).map(([key, options]) => {
     const reason = isPlainObject(options) ? parseEntryReason(`${CONFIG_FILE}: entries ${JSON.stringify(key)}`, options.reason) : undefined
-    return [key, reason ?? (metro && isReactNativeTool(key) ? 'build' : undefined)]
+    const metroTool = metro && isReactNativeTool(key)
+    return [key, { reason: reason ?? (metroTool ? 'build' : undefined), metroTool }]
   }))
 }
 

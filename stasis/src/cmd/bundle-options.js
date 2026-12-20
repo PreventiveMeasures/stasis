@@ -271,11 +271,11 @@ export function readConfigEntries(cwd = process.cwd(), host = diskHost) {
     if (keys === null) throw new Error(`${what}: an entry must be a path relative to the directory of ${CONFIG_FILE}, within it`)
     const values = entryFlags(what, options)
     const policy = parsePolicy(what, options)
-    const reason = reasons.get(entry)
+    const { reason, metroTool } = reasons.get(entry)
     for (const key of keys) {
       const same = named.get(key)
       if (same !== undefined) throw new Error(`${what} names the same entry as ${JSON.stringify(same.entry)}: ${key}`)
-      named.set(key, { entry, values: define !== undefined && isJsEntry(key) ? { ...values, define } : values, ...(reason !== undefined && { reason }), ...(policy !== null && { policy }) })
+      named.set(key, { entry, values: define !== undefined && isJsEntry(key) ? { ...values, define } : values, ...(reason !== undefined && { reason }), ...(metroTool && { metroTool }), ...(policy !== null && { policy }) })
     }
   }
   return named
@@ -327,10 +327,10 @@ function entryBuild(what, entry, named, cwd, { host = diskHost, production }) {
 }
 
 function grouped(prefix, built) {
-  const groups = Map.groupBy(built, ({ language, options, named }) => JSON.stringify([language, options, named.policy?.key, named.reason]))
+  const groups = Map.groupBy(built, ({ language, options, named }) => JSON.stringify([language, options, named.policy?.key, named.reason, named.metroTool]))
   return [...groups.values()].map((group) => {
-    const [{ options, named: { policy, reason } }] = group
-    const build = { entries: group.map(({ entry }) => entry), ...options, ...(reason !== undefined && { reason }) }
+    const [{ options, named: { policy, reason, metroTool } }] = group
+    const build = { entries: group.map(({ entry }) => entry), ...options, ...(reason !== undefined && { reason }), ...(metroTool && { metroTool }) }
     if (policy === undefined) return build
     const keys = new Set(group.map(({ named }) => JSON.stringify(named.entry)))
     return { ...build, policy: policy.withLabel(`${prefix}${CONFIG_FILE}: entries ${[...keys].join(', ')}`) }
