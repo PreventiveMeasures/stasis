@@ -1,4 +1,4 @@
-import { ATTESTED_METADATA, compareText, extSetsEqual, importEdges, importTargetFiles, moduleFileKey, REPO_FIELDS, sameAttested, sameGithub, sortPaths, upsert } from '@exodus/stasis-core/util'
+import { ATTESTED_METADATA, compareText, extSetsEqual, importEdges, moduleFileKey, REPO_FIELDS, sameAttested, sameGithub, sortPaths, upsert } from '@exodus/stasis-core/util'
 
 // Never reads disk: a bundle's files are re-hashed to SRI digests by the injected `hash`.
 
@@ -80,14 +80,21 @@ export function diffArtifacts(left, right, { imports = false, hash } = {}) {
   return result
 }
 
-// Unioned over conditions, as a static bundle keys every edge under "*" and a runtime lockfile by precise sets.
+// Unioned over conditions, as a static bundle keys every edge under "*" and a runtime lockfile by precise sets. A
+// per-platform target keeps its platforms: two of them swapping files is a redirect, though no file is new.
 function resolutionsOf(imports) {
   const byPair = new Map()
   for (const [, parent, specifier, target] of importEdges(imports)) {
     const targets = upsert(byPair, JSON.stringify([parent, specifier]), () => new Set())
-    for (const f of importTargetFiles(target)) targets.add(f)
+    if (target instanceof Map) for (const [platform, file] of target) targets.add(JSON.stringify([file, platform]))
+    else targets.add(JSON.stringify([target]))
   }
   return byPair
+}
+
+const targetLabel = (key) => {
+  const [file, platform] = JSON.parse(key)
+  return platform === undefined ? file : `${file} (${platform})`
 }
 
 const cmpPair = (a, b) => sortPaths(a.parent, b.parent) || compareText(a.specifier, b.specifier)
@@ -100,7 +107,7 @@ export function diffImports({ artifact: left }, { artifact: right }) {
   const L = resolutionsOf(left.imports)
   const R = resolutionsOf(right.imports)
   const { added, removed, shared } = compareKeys(L, R)
-  const sorted = (side, key) => [...side.get(key)].toSorted(sortPaths)
+  const sorted = (side, key) => [...side.get(key)].map(targetLabel).toSorted(sortPaths)
   const edges = (keys, sidesOf) => keys.map((key) => {
     const [parent, specifier] = JSON.parse(key)
     return { parent, specifier, ...sidesOf(key) }

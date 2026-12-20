@@ -402,6 +402,33 @@ describe('stasis run CLI (spawned, concurrent)', { concurrency: CONCURRENCY }, (
     t.assert.doesNotMatch(r.stderr, /Stasis config already loaded/, 'outer root must not re-detect the bundle')
   }))
 
+  test('run --bundle=load finds the root from the entry, as the capture does, whatever the cwd', withTmp(async (t, tmp) => {
+    // Regression: a full-scope load walked up from the cwd, not the entry, so run from elsewhere it found no root
+    // or the repo's, which holds no bundle.
+    mkdirSync(join(tmp, 'repo', '.git'), { recursive: true })
+    writeFileSync(join(tmp, 'repo', 'package.json'), JSON.stringify({ name: 'root', version: '1.0.0' }))
+    const foo = join(tmp, 'repo', 'packages', 'foo')
+    mkdirSync(join(foo, 'src'), { recursive: true })
+    mkdirSync(join(tmp, 'elsewhere'))
+    writeFileSync(join(foo, 'package.json'), JSON.stringify({ name: 'foo', version: '1.0.0', type: 'module' }))
+    writeFileSync(join(foo, 'src', 'entry.js'), "import { hello } from './hello.js'\nconsole.log(hello)\n")
+    writeFileSync(join(foo, 'src', 'hello.js'), "export const hello = 'HELLO-ENTRY-ROOT'\n")
+    writeFileSync(join(foo, 'stasis.config.json'), JSON.stringify({ scope: 'full' }))
+
+    const entry = join('..', 'repo', 'packages', 'foo', 'src', 'entry.js')
+    const save = await run(['run', '--lock=add', '--bundle=add', entry], { cwd: join(tmp, 'elsewhere') })
+    t.assert.equal(save.status, 0, `save stderr: ${save.stderr}`)
+    t.assert.ok(existsSync(join(foo, 'stasis.code.br')), 'bundle written under the leaf package')
+
+    rmSync(join(foo, 'src'), { recursive: true })
+    const loads = [[join(tmp, 'elsewhere'), entry], [join(tmp, 'repo'), join('packages', 'foo', 'src', 'entry.js')]]
+    const results = await Promise.all(loads.map(([cwd, path]) => run(['run', '--lock=frozen', '--bundle=load', path], { cwd })))
+    for (const [i, r] of results.entries()) {
+      t.assert.equal(r.status, 0, `load from ${loads[i][0]} stderr: ${r.stderr}`)
+      t.assert.match(r.stdout, /HELLO-ENTRY-ROOT/)
+    }
+  }))
+
   test('run --bundle=load with an explicit --bundle-file resolves the root consistently in a monorepo', withTmp(async (t, tmp) => {
     // Regression: an explicit --bundle-file (or EXODUS_STASIS_BUNDLE_FILE) is a rootDir-INDEPENDENT
     // path -- it reads the same file at every candidate root. As a root-detection signal it therefore
@@ -2406,6 +2433,48 @@ describe('stasis run CLI (spawned, concurrent)', { concurrency: CONCURRENCY }, (
     // Default off: the child's observations are not forwarded, so its modules stay unattested.
     t.assert.ok(!files.includes('src/worker.js'), 'child-only worker.js NOT captured without the flag')
     t.assert.ok(!files.includes('src/childdep.js'), 'child-only childdep.js NOT captured without the flag')
+  }))
+
+  test('run --child-process: a worker thread forwards its modules as a child does, and never writes the artifacts itself', withTmp(async (t, tmp) => {
+    // Regression: a worker shares the root's pid, so it wrote the artifacts itself and the root's overwrote them,
+    // losing worker.js and dep.js.
+    writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'workers', version: '1.0.0', type: 'module' }))
+    mkdirSync(join(tmp, 'src'))
+    writeFileSync(join(tmp, 'src', 'entry.js'), [
+      "import { existsSync } from 'node:fs'",
+      "import { Worker } from 'node:worker_threads'",
+      "await new Promise((resolve) => new Worker(new URL('./worker.js', import.meta.url)).on('exit', resolve))",
+      "console.log(`WORKER-EXITED lock-on-disk=${existsSync('stasis.lock.json')} bundle-on-disk=${existsSync('stasis.code.br')}`)",
+      '',
+    ].join('\n'))
+    writeFileSync(join(tmp, 'src', 'worker.js'), "import { dep } from './dep.js'\nconsole.log(`WORKER ${dep}`)\n")
+    writeFileSync(join(tmp, 'src', 'dep.js'), "export const dep = 'worker-only-dep'\n")
+
+    // In turn, as both write to tmp.
+    const workerWritesNothing = async (flags) => {
+      const r = await run(['run', '--lock=replace', '--bundle=replace', ...flags, 'src/entry.js'], { cwd: tmp })
+      t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
+      t.assert.match(r.stdout, /WORKER worker-only-dep/)
+      rmSync(join(tmp, 'stasis.lock.json'))
+      rmSync(join(tmp, 'stasis.code.br'))
+      t.assert.match(r.stdout, /WORKER-EXITED lock-on-disk=false bundle-on-disk=false/, 'the worker wrote nothing')
+    }
+    await workerWritesNothing([])
+    await workerWritesNothing(['--child-process'])
+
+    const save = await run(['run', '--lock=add', '--bundle=add', '--child-process', 'src/entry.js'], { cwd: tmp })
+    t.assert.equal(save.status, 0, `save stderr: ${save.stderr}`)
+    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
+    t.assert.deepEqual(Object.keys(lock.sources['.'].files).toSorted(), ['src/dep.js', 'src/entry.js', 'src/worker.js'])
+    t.assert.deepEqual(lock.imports['node, import, module-sync, node-addons']?.['src/worker.js'], { './dep.js': 'src/dep.js' })
+
+    const frozen = await run(['run', '--lock=frozen', '--bundle=frozen', 'src/entry.js'], { cwd: tmp })
+    t.assert.equal(frozen.status, 0, `frozen stderr: ${frozen.stderr}`)
+    // The worker's main module is no declared entry: it loads from the bundle as a fork's does.
+    rmSync(join(tmp, 'src'), { recursive: true })
+    const load = await run(['run', '--lock=frozen', '--bundle=load', 'src/entry.js'], { cwd: tmp })
+    t.assert.equal(load.status, 0, `load stderr: ${load.stderr}`)
+    t.assert.match(load.stdout, /WORKER worker-only-dep/)
   }))
 
   test('run --child-process: an inherited shard DIR+KEY is ignored -- a shard valid under them is not merged, dir untouched', withTmp(async (t, tmp) => {

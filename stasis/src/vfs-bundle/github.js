@@ -1,7 +1,7 @@
 import { posix } from 'node:path'
 
 import { isValidRepoField } from '@exodus/stasis-core/bundle'
-import { CONFIG_FILE, dependencyEcosystem, memoized, moduleInfo, posixPathEscapes } from '@exodus/stasis-core/util'
+import { CONFIG_FILE, ROOT_FILES, dependencyEcosystem, memoized, moduleInfo, posixPathEscapes } from '@exodus/stasis-core/util'
 import { decompress } from '@preventive/archive/compression.js'
 import { ArchiveError, unpack } from '@preventive/archive/tar.js'
 import { HttpError, createClient } from '@preventive/upstream/github.js'
@@ -18,6 +18,9 @@ import { checkNonEmpty, checkTree, detectPackageManager, listsFile, lockfilesLis
 const TREE_TYPES = new Set(['file', 'directory', 'symlink'])
 const LOCKFILE_ESCAPE = /(?:link:|file:|directory: |["'])\.\.(?![^/"'\s])/u
 const TSCONFIG = /(?:^|\/)[jt]sconfig[^/]*\.json$/u
+// A source's quoted path up out of its directory, as an import or include names one (`'../x'`, PHP's `__DIR__ . '/../x'`).
+const SOURCE = /\.(?:[cm]?[jt]sx?|sol|rs|php|sh|bash)$/u
+const CLIMBING = /(["'`])\/?((?:\.\.?\/)*\.\.\/[^"'`\n]*)\1/gu
 
 const resolvesOutside = (from, target) => target.startsWith('/') || posixPathEscapes(posix.join(posix.dirname(from), target))
 
@@ -42,7 +45,8 @@ function refersAbove(entries, lockfile) {
   const text = (entry) => new TextDecoder().decode(entry.data)
   return entries.some((entry) => entry.type === 'file' && (entry.name === lockfile
     ? LOCKFILE_ESCAPE.test(text(entry))
-    : TSCONFIG.test(entry.name) && text(entry).matchAll(/"(\.\.?\/[^"]*)"/gu).some(([, path]) => resolvesOutside(entry.name, path))))
+    : (TSCONFIG.test(entry.name) && text(entry).matchAll(/"(\.\.?\/[^"]*)"/gu).some(([, path]) => resolvesOutside(entry.name, path)))
+      || (SOURCE.test(entry.name) && text(entry).matchAll(CLIMBING).some(([, , path]) => resolvesOutside(entry.name, path)))))
 }
 
 const ancestorsOf = (directory) => [...ancestors(posix.dirname(directory)).filter((dir) => dir !== '.'), undefined]
@@ -57,7 +61,11 @@ function checkRepo(name, { github, sha, tag, branch, directory, path }) {
   for (const [key, value] of Object.entries({ github, commit: sha, directory: directory || undefined })) {
     if (value !== undefined && !isValidRepoField(key, value)) throw new Error(`${name}: invalid ${key}: ${JSON.stringify(value)}`)
   }
-  if (path && !isValidRepoField('directory', entryPattern(name, path) ? path.replace('*', '_') : path)) throw new Error(`${name}: invalid path: ${JSON.stringify(path)}`)
+  // A file's name may hold what git allows (`app/[id]/page.js`): only its directory, once split off, becomes `repo.directory`.
+  if (path) {
+    if (typeof path !== 'string' || path.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')) throw new Error(`${name}: invalid path: ${JSON.stringify(path)}`)
+    entryPattern(name, path)
+  }
 }
 
 const SYMLINK = '120000'
@@ -103,8 +111,11 @@ async function listedPackageManager(list, { directory, entries, where }) {
   return { listed: listed.length === 1 ? listed[0] : undefined, configured }
 }
 
-async function subtreeEntries(client, list, { github, directory, packageManager, where }) {
+// The directory's own files, at their place in the repo, where its build reads nothing above it; else null, for the
+// whole repo. Mounted at the directory, not at `/`, so a path up out of it is missing rather than one of its own.
+async function subtreeEntries(client, list, { github, directory, packageManager, entries, where }) {
   const pm = packageManagerOf('buildGitHubBundle', packageManager)
+  if (entries?.some((entry) => typeof entry !== 'string' || posixPathEscapes(entry))) return null
   let listing
   try {
     listing = await list(directory)
@@ -113,8 +124,10 @@ async function subtreeEntries(client, list, { github, directory, packageManager,
   }
   if (!listsFile(listing, pm.lockfile)) return null
   const above = ancestorsOf(directory)
-  const aboveNames = () => Promise.all(above.map(async (path) => (await list(path)).map((entry) => entry.path)))
-  if (!(await pm.alone(listing.map((entry) => entry.path), aboveNames))) return null
+  const aboveNames = await Promise.all(above.map(async (path) => (await list(path)).map((entry) => entry.path)))
+  // A stasis.config.json, stasis.lock.json or bundle above may be the build's root: its config, the lockfile it is held to.
+  if (aboveNames.some((names) => names.some((name) => ROOT_FILES.includes(name)))) return null
+  if (!(await pm.alone(listing.map((entry) => entry.path), async () => aboveNames))) return null
   const tree = (await list(above[0])).find((entry) => entry.path === posix.basename(directory) && entry.type === 'tree')?.sha
   if (tree === undefined) return null
   let files
@@ -125,7 +138,7 @@ async function subtreeEntries(client, list, { github, directory, packageManager,
     if (error instanceof ArchiveError) return null
     throw error
   }
-  return files === null || refersAbove(files, pm.lockfile) ? null : files
+  return files === null || refersAbove(files, pm.lockfile) ? null : files.map((entry) => ({ ...entry, name: posix.join(directory, entry.name) }))
 }
 
 // GitHub serves a commit pushed to any fork through the repo's name too, so a sha is held to the repo's own history
@@ -174,6 +187,7 @@ async function repoTree(name, { github, sha, tag, branch, directory, path, clien
   if (path) {
     const split = await splitPath(list, path, where)
     directory = split.directory
+    if (directory !== undefined && !isValidRepoField('directory', directory)) throw new Error(`${name}: invalid path: ${JSON.stringify(path)}: its directory ${JSON.stringify(directory)} is no repo directory`)
     if (split.entries !== undefined) {
       options = { ...options, entries: [...split.entries, ...(options.entries ?? [])] }
       checkAhead(name, packageManager, options)
@@ -197,14 +211,11 @@ async function repoTree(name, { github, sha, tag, branch, directory, path, clien
     return { vfs, host: vfsHost(vfs), cwd: posix.resolve('/', at) }
   }
   const whole = async () => open(await treeEntries(await client.getRepoTarball({ repo: github, sha }), where), directory ?? '.')
-  let subtree = directory && found !== undefined ? await subtreeEntries(client, list, { github, directory, packageManager: found, where }) : null
-  let opened = subtree === null ? await whole() : open(subtree, '.')
+  const subtree = directory && found !== undefined ? await subtreeEntries(client, list, { github, directory, packageManager: found, entries: options.entries, where }) : null
+  let opened = subtree === null ? await whole() : open(subtree, directory)
   // Lockfiles it names may climb out of the directory: the whole repo, which holds the same config there.
   const lockfiles = configuredLockfiles(where, opened.cwd, opened.host)
-  if (lockfiles !== undefined && subtree !== null) {
-    subtree = null
-    opened = await whole()
-  }
+  if (lockfiles !== undefined && subtree !== null) opened = await whole()
   options = { ...options, entries: expandEntries(where, opened.host, opened.cwd, options.entries) }
   // Where no lockfile installs the directory, those installing its entries: the build's to lay out.
   const trees = lockfiles === undefined && packageManager === undefined ? entriesTrees(name, opened.host, opened.cwd, options, where) : undefined
@@ -215,7 +226,7 @@ async function repoTree(name, { github, sha, tag, branch, directory, path, clien
   const detected = lockfiles === undefined && trees === undefined
   // With lockfiles, none detected: a package manager given is the build's to refuse.
   const packageManagers = trees?.map((tree) => tree.packageManager) ?? (lockfiles === undefined || packageManager !== undefined ? [found] : lockfilesManagers(where, lockfiles))
-  return { ...opened, client, subtree, sha, where, packageManager: detected ? found : packageManager, packageManagers, directory, entries: options.entries }
+  return { ...opened, client, sha, where, packageManager: detected ? found : packageManager, packageManagers, directory, entries: options.entries }
 }
 
 // Nothing is read from disk: the tree comes from GitHub or setCacheDir's cache, held to its git tree id. `fetched`
@@ -229,7 +240,7 @@ export async function buildGitHubBundle({ github, sha, tag, branch, directory, p
   const entries = tree.entries ?? suggested.entries
   const repo = { github, commit: tree.sha }
   const built = await buildVfsBundle({ ...options, ...suggested?.options, entries, packageManager: tree.packageManager, vfs: tree.vfs, cwd: tree.cwd, innermostRoot: true, repo, client: tree.client })
-  const at = posix.join(tree.subtree ? tree.directory : '.', posix.relative('/', built.root)).replace(/^\.$/u, '')
+  const at = posix.relative('/', built.root)
   built.bundle.repo = { ...repo, ...(isValidRepoField('directory', at) && { directory: at }) }
   // Onto buildVfsBundle's own, not a copy, which would read its lockfile, built only when read.
   built.directory = tree.directory

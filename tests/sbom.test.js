@@ -114,6 +114,23 @@ test('collectComponents uses the per-dependency ecosystem field for purls and sc
   t.assert.deepStrictEqual(byName['private-lib'], { name: 'private-lib', version: '0.1.0', scope: 'dependency', ecosystem: 'cargo-git', purl: null })
 })
 
+test('collectComponents keeps an untagged node_modules bucket beside tagged ones an npm dependency', (t) => {
+  // As core reads it (dependencyEcosystem): a bucket an older stasis wrote, left in a lockfile a newer one added to.
+  const mixed = lockOf({
+    ...LOCK,
+    sources: { '.': { name: 'app', version: '1.0.0', files: { 'src/entry.js': 'sha512-x' } } },
+    modules: {
+      'node_modules/new': { name: 'new', version: '2.0.0', ecosystem: 'npm', files: { 'index.js': 'sha512-y' } },
+      'node_modules/old': { name: 'old', version: '1.0.0', files: { 'index.js': 'sha512-z' } },
+    },
+  })
+  const byName = Object.fromEntries(collectComponents([mixed]).map((c) => [c.name, c]))
+  t.assert.deepStrictEqual(byName.old, { name: 'old', version: '1.0.0', scope: 'dependency', ecosystem: 'npm', purl: 'pkg:npm/old@1.0.0' })
+  t.assert.equal(byName.app.scope, 'workspace')
+  // So the one workspace package stays the document's subject.
+  t.assert.equal(toCyclonedx(collectComponents([mixed]), fixed).metadata.component.name, 'app')
+})
+
 test('collectComponents skips buckets without name+version (legacy v0 bundle)', (t) => {
   const v0 = { version: 0, config: { scope: 'full' }, formats: {}, imports: {}, sources: { 'node_modules/foo/index.js': 'x' } }
   t.assert.deepStrictEqual(collectComponents([codeOf(v0)]), [])

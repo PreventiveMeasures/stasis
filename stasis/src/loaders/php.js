@@ -13,16 +13,54 @@ import { nameErrors } from './toml.js'
 
 const LITERAL = String.raw`(['"])((?:\\[\s\S]?|(?!\1)[^\\])*)\1?`
 const LITERAL_RE = new RegExp(LITERAL, 'uy')
+const HEREDOC = String.raw`<<<[ \t]*["']?(\w+)[^\n]*(?:\n(?![ \t]*\3(?!\w))[^\n]*)*(?:\n[ \t]*\3[^\n]*)?`
 const NON_CODE_RE = new RegExp([
   LITERAL,
   // `#[` is a PHP 8 attribute, code.
   String.raw`//[^\n]*|#(?!\[)[^\n]*|/\*[\s\S]*?(?:\*/|$)`,
-  String.raw`<<<[ \t]*["']?(\w+)[^\n]*(?:\n(?![ \t]*\3(?!\w))[^\n]*)*(?:\n[ \t]*\3[^\n]*)?`,
+  HEREDOC,
 ].join('|'), 'gu')
 
-// Newlines kept so offsets stay the input's.
-const maskNonCode = (content, keepStrings) =>
-  content.replace(NON_CODE_RE, (token, quote) => (keepStrings && quote !== undefined ? token : token.replace(/[^\n]/gu, ' ')))
+// A `?>` in a string (a backtick one too), a block comment or a heredoc closes nothing; a line comment ends at one, as
+// PHP's does.
+const PHP_MODE_RE = new RegExp([
+  LITERAL,
+  String.raw`//(?:(?!\?>)[^\n])*|#(?!\[)(?:(?!\?>)[^\n])*|/\*[\s\S]*?(?:\*/|$)`,
+  HEREDOC,
+  String.raw`\x60(?:\\[\s\S]|[^\\\x60])*\x60?`,
+  String.raw`\?>`,
+].join('|'), 'gu')
+// `<?` too, a short open tag: taking one for code at worst finds a file too many, never misses a require.
+const OPEN_TAG_RE = /<\?(?:php|=)?/giu
+const blank = (text) => text.replace(/[^\n]/gu, ' ')
+
+// Else an apostrophe in inline HTML ("Don't") opens a string that hides the code after it. Content with no open tag
+// is all code, as an included fragment may be.
+function blankInlineHtml(content) {
+  let out = ''
+  let pos = 0
+  while (pos < content.length) {
+    OPEN_TAG_RE.lastIndex = pos
+    const open = OPEN_TAG_RE.exec(content)
+    if (open === null) return pos === 0 ? content : out + blank(content.slice(pos))
+    out += blank(content.slice(pos, OPEN_TAG_RE.lastIndex))
+    pos = OPEN_TAG_RE.lastIndex
+    let close
+    for (PHP_MODE_RE.lastIndex = pos; (close = PHP_MODE_RE.exec(content)) !== null && close[0] !== '?>';);
+    // One block after blanks holds no inline HTML: read as is, once.
+    if (close === null) return /\S/u.test(content.slice(0, open.index)) ? out + content.slice(pos) : content
+    // A `?>` ends a statement, as a `;` does.
+    out += `${content.slice(pos, close.index)}; `
+    pos = PHP_MODE_RE.lastIndex
+  }
+  return out
+}
+
+// With its inline HTML blanked and as is: a `?>` misread in the first then hides nothing the second finds. Newlines
+// kept so offsets stay the input's.
+const maskedViews = (content, keepStrings) => [...new Set([blankInlineHtml(content), content])]
+  .map((view) => view.replace(NON_CODE_RE, (token, quote) => (keepStrings && quote !== undefined ? token : blank(token))))
+const unionOf = (lists, key = (item) => item) => [...new Map(lists.flat().map((item) => [key(item), item])).values()]
 
 // Only `\\` and the closing quote unescaped, as PHP's single quotes do: good enough for path values.
 function literalAt(code, pos) {
@@ -118,9 +156,9 @@ function scanIncludes(code) {
 
 // `.php` path literals outside a `require`, which frameworks require() themselves.
 function scanPathLiterals(code) {
-  const refs = new Map()
+  const refs = []
   const add = (spec, anchor) => {
-    if (spec.endsWith('.php')) refs.set(`${anchor}:${spec}`, { spec, anchor })
+    if (spec.endsWith('.php')) refs.push({ spec, anchor })
   }
   for (const m of codeMatches(code, PHP_DIR_ANCHOR_FIND_RE)) {
     const arg = parseArgPath(code, m.index)
@@ -133,12 +171,18 @@ function scanPathLiterals(code) {
     const arg = lit.value.replace(/^\/+/u, '')
     add(sub ? `${sub}/${arg}` : arg, 'root')
   }
-  return [...refs.values()]
+  return refs
 }
 
-export const extractPhpImports = (content) => scanIncludes(maskNonCode(content, true)).files
-export const extractPhpImportDirs = (content) => scanIncludes(maskNonCode(content, true)).dirs
-export const extractPhpPathRefs = (content) => scanPathLiterals(maskNonCode(content, true))
+function includesIn(views) {
+  const found = views.map(scanIncludes)
+  return { files: unionOf(found.map((f) => f.files)), dirs: unionOf(found.map((f) => f.dirs)) }
+}
+const pathRefsIn = (views) => unionOf(views.map(scanPathLiterals), ({ spec, anchor }) => `${anchor}:${spec}`)
+
+export const extractPhpImports = (content) => includesIn(maskedViews(content, true)).files
+export const extractPhpImportDirs = (content) => includesIn(maskedViews(content, true)).dirs
+export const extractPhpPathRefs = (content) => pathRefsIn(maskedViews(content, true))
 
 const isFileOnDisk = (baseDir, rel) => isFile(join(baseDir, rel))
 
@@ -472,7 +516,10 @@ function* parseUseBody(body) {
 // A `use` import only aliases and loads nothing, so is no dependency: only where a class is referenced is.
 export function phpClassDependencies(content) {
   // Strings blanked too, so class-reference scans don't trip over text in them.
-  const stripped = maskNonCode(content, false)
+  return new Set(maskedViews(content, false).flatMap((stripped) => [...classDependenciesIn(stripped)]))
+}
+
+function classDependenciesIn(stripped) {
   const ns = stripped.match(/\bnamespace\s+([\w\\]+)/u)?.[1].replace(/^\\+|\\+$/gu, '') ?? ''
   const set = new Set()
   const aliasMap = new Map()
@@ -557,8 +604,8 @@ const PHP_FILES = {
 
 export async function collectPhpFilesFromDisk(baseDir, entries, { autoload = null } = {}) {
   function* refsOf(relPath, content) {
-    const code = maskNonCode(content, true)
-    const { files, dirs } = scanIncludes(code)
+    const views = maskedViews(content, true)
+    const { files, dirs } = includesIn(views)
     for (const spec of files) {
       const resolved = resolvePhpImport(spec, relPath, { baseDir })
       if (resolved) yield resolved
@@ -568,7 +615,7 @@ export async function collectPhpFilesFromDisk(baseDir, entries, { autoload = nul
       const dir = resolvePhpDir(spec, relPath, baseDir)
       if (dir) yield* listPhpFiles(baseDir, dir)
     }
-    for (const { spec, anchor } of scanPathLiterals(code)) {
+    for (const { spec, anchor } of pathRefsIn(views)) {
       const resolved = anchor === 'root' ? normalizeProjectRel(baseDir, spec) : resolvePhpImport(spec, relPath, { baseDir })
       if (resolved && isFileOnDisk(baseDir, resolved)) yield resolved
     }

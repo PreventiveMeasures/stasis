@@ -4,6 +4,7 @@ import * as fs from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto'
 import { tmpdir } from 'node:os'
+import { isMainThread } from 'node:worker_threads'
 import assert from 'node:assert/strict'
 
 import { State } from './state.js'
@@ -108,11 +109,12 @@ const infra = new Map()
 // So the CJS shim detects an attested file a transplanted require.extensions handler (tsx's) ran from DISK.
 const servedFromBundle = new Set()
 
-// A child (pid mismatch) must not write the artifacts: the root owns them, and a 2nd writer races.
+// A child (pid mismatch) must not write the artifacts: the root owns them, and a 2nd writer races. Nor a worker
+// thread: it shares the root's pid but keeps its own state.
 const OWN_PID = String(process.pid)
 process.env.EXODUS_STASIS_PID ||= OWN_PID
-const isChildProcess = process.env.EXODUS_STASIS_PID !== OWN_PID
-const forkedChild = isChildProcess && process.channel !== undefined
+const isChild = process.env.EXODUS_STASIS_PID !== OWN_PID || !isMainThread
+const forkedChild = isChild && (process.channel !== undefined || !isMainThread)
 
 // stasis-core's own package root, so State's backfill captures edges loaded before our hooks registered.
 const PRELOAD_ROOT = (() => {
@@ -229,11 +231,11 @@ function initState(root) {
   }
 
   // First: descendants must never fall back to an inherited/attacker-set channel we didn't mint.
-  if (!isChildProcess) {
+  if (!isChild) {
     delete process.env.EXODUS_STASIS_SHARD_DIR
     delete process.env.EXODUS_STASIS_SHARD_KEY
   }
-  if (!isChildProcess && shardForwardingEnabled()) {
+  if (!isChild && shardForwardingEnabled()) {
     try {
       const { publicKey, privateKey } = generateKeyPairSync('ed25519')
       const pubId = publicKey.export({ format: 'jwk' }).x
@@ -248,10 +250,11 @@ function initState(root) {
   }
 
   // `exit` runs after every beforeExit handler, so it sees strictly more; NOT gated on exit code; fully synchronous.
-  process.on('exit', isChildProcess ? writeChildShard : writeArtifacts)
+  process.on('exit', isChild ? writeChildShard : writeArtifacts)
 
   // jest-worker's forceExit bypasses `exit`. Snapshotted now: a `once` that already ran is invisible to listenerCount.
-  if (isChildProcess && shardForwardingEnabled() && state.config.shardSignalFlush) {
+  // A worker thread gets no signal events, and its process.kill would take down the whole process.
+  if (isChild && isMainThread && shardForwardingEnabled() && state.config.shardSignalFlush) {
     const userOwnedSigterm = process.listenerCount('SIGTERM') > 0
     process.once('SIGTERM', () => {
       try {
@@ -266,6 +269,8 @@ function initState(root) {
   for (const [url, loaded] of unheldAddons) holdNativeAddon(url, loaded)
   unheldAddons.clear()
 }
+
+const entryURL = (specifier) => (specifier.startsWith('file:') ? specifier : pathToFileURL(resolvePath(specifier)).toString())
 
 function initStateFromPackage(url) {
   const pkg = findPackageJSON(url)
@@ -389,9 +394,10 @@ function resolve(specifier, context, nextResolve) {
     return res
   }
 
-  // Full-scope load serves the entry from the bundle, so state must exist before nextResolve.
+  // Full-scope load serves the entry from the bundle, so state must exist before nextResolve. Found from the entry,
+  // as a capture finds it, so a run from another cwd loads the root it recorded to.
   if (!state && !parentURL && process.env.EXODUS_STASIS_BUNDLE === 'load'
-      && process.env.EXODUS_STASIS_SCOPE !== 'node_modules') initState(process.cwd())
+      && process.env.EXODUS_STASIS_SCOPE !== 'node_modules') initState(dirname(fileURLToPath(entryURL(specifier))))
 
   const loadMode = state?.config.loadBundle
   // inScope's inNodeModules(), not a raw substring: a symlinked workspace source is read from disk.
@@ -401,8 +407,8 @@ function resolve(specifier, context, nextResolve) {
     if (parentURL && !specifier.startsWith('file:')) {
       ({ url, format } = state.getImport(parentURL, specifier, { conditions, importAttributes }))
     } else {
-      url = specifier.startsWith('file:') ? specifier : pathToFileURL(resolvePath(specifier)).toString()
-      // A forked child's main module isn't a declared CLI entry (getFile still fails closed).
+      url = entryURL(specifier)
+      // A forked child's or a worker's main module isn't a declared CLI entry (getFile still fails closed).
       if (!parentURL && !forkedChild) state.assertEntry(url)
       format = state.getFormat(url)
     }

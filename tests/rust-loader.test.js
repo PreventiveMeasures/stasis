@@ -257,6 +257,28 @@ test('buildRustTree gives a bare macro call an edge only to a macro in its textu
   t.assert.deepStrictEqual(edges(resolutions.get('src/user.rs')), { 'ready!': 'src/macros.rs' })
 })
 
+test('buildRustTree follows a #[path] after an undecided cfg_attr, one on an inline module, a raw string, and past a \\x char', (t) => {
+  // Regressions: a #[path] after an undecided cfg_attr dropped its variant, a holding cfg_attr path on an inline
+  // module and `#[path = r"…"]` were ignored, and `'\\x41'` misread let a later `'"'` hide a `mod`.
+  const sources = new Map([
+    ['src/main.rs', [
+      '#[cfg_attr(windows, path = "win.rs")]', '#[path = "other.rs"]', 'mod imp;',
+      '#[cfg_attr(not(test), path = "dir")]', 'mod m { pub mod a; }',
+      '#[path = r"raw.rs"]', 'mod raw;',
+      'const A: [char; 2] = [\'\\x41\',\'"\'];', 'mod real;',
+      '',
+    ].join('\n')],
+    ['src/win.rs', ''], ['src/other.rs', ''], ['src/dir/a.rs', ''], ['src/raw.rs', ''], ['src/real.rs', ''],
+  ])
+  const { resolutions, missing } = buildRustTree(sources, { roots: ['src/main.rs'] })
+  t.assert.deepStrictEqual(missing, [])
+  const edged = edges(resolutions.get('src/main.rs'))
+  t.assert.deepStrictEqual(edged['mod imp'], { windows: 'src/win.rs', '*': 'src/other.rs' })
+  t.assert.equal(edged['mod m::a'], 'src/dir/a.rs')
+  t.assert.equal(edged['mod raw'], 'src/raw.rs')
+  t.assert.equal(edged['mod real'], 'src/real.rs')
+})
+
 test('buildRustTree finds the modules of an inline module with its own #[path]', (t) => {
   const sources = new Map([
     ['src/lib.rs', 'pub mod message;\n'],

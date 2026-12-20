@@ -422,7 +422,7 @@ test('locatePackage matches the node_modules segment exactly, not a *-node_modul
 
 test('typescriptSiblings maps JS output extensions to their TS sources', (t) => {
   t.assert.deepStrictEqual(typescriptSiblings('./x.js'), ['./x.ts', './x.tsx'])
-  t.assert.deepStrictEqual(typescriptSiblings('./x.jsx'), ['./x.tsx'])
+  t.assert.deepStrictEqual(typescriptSiblings('./x.jsx'), ['./x.tsx', './x.ts'])
   t.assert.deepStrictEqual(typescriptSiblings('./x.mjs'), ['./x.mts'])
   t.assert.deepStrictEqual(typescriptSiblings('./x.cjs'), ['./x.cts'])
   // Not substitutable: extensionless, already-TS, .json, unknown extensions.
