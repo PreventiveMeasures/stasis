@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer'
 import { basename, dirname, extname, isAbsolute, join, normalize, posix, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 
-import { ARCHIVE_ALGORITHM, BUNDLE_FILE, CONFIG_FILE, EXECUTE_BITS, LOCK_FILE, MDX_FORMATS, NODE_FORMATS, STYLESHEET_FORMATS, hasNodeModulesSegment, isLockfileName, isNameOf } from './artifact-util.js'
+import { ARCHIVE_ALGORITHM, BUNDLE_FILE, CONFIG_FILE, EXECUTE_BITS, LOCK_FILE, MDX_FORMATS, NODE_FORMATS, STYLESHEET_FORMATS, hasNodeModulesSegment, isLockfileName, isNameOf, isPlainObject, splitNodeModulesPath } from './artifact-util.js'
 import { diskHost } from './host.js'
 
 export * from './artifact-util.js'
@@ -157,6 +157,19 @@ export function consumerBase(consumer) {
 export function parseEntryReason(label, reason) {
   if (reason !== undefined && !ENTRY_REASONS.has(reason)) throw new Error(`${label}: reason must be "build", "tool" or "test", got ${JSON.stringify(reason)}`)
   return reason
+}
+
+// React Native's CLI, bundle and codegen scripts: a `metro: true` app's build tools.
+const REACT_NATIVE_TOOLS = /^(?:react-native|@react-native-community\/cli(?:-[^/]+)?)$/u
+const isReactNativeTool = (key) => REACT_NATIVE_TOOLS.test(splitNodeModulesPath(posix.normalize(toPosix(key)))?.name ?? '')
+
+// Each config entry's `reason`; unset, a React Native tool's beside a `metro: true` entry is `build`.
+export function configEntryReasons(entries) {
+  const metro = Object.values(entries).some((options) => isPlainObject(options) && options.metro === true)
+  return new Map(Object.entries(entries).map(([key, options]) => {
+    const reason = isPlainObject(options) ? parseEntryReason(`${CONFIG_FILE}: entries ${JSON.stringify(key)}`, options.reason) : undefined
+    return [key, reason ?? (metro && isReactNativeTool(key) ? 'build' : undefined)]
+  }))
 }
 
 // Globbed over a tree and matched against a path alike, so no `.` or `..`: a glob walks through one, a match can't.
