@@ -8,7 +8,7 @@ import { brotliDecompressSync } from 'node:zlib'
 
 import { Scan, getParser, impliesTypescript, rawTransferFits, scan, withoutSuffix } from '../stasis/src/scan.js'
 import { inReactNative } from '../stasis/src/flow.js'
-import { loadTsconfigCompilerOptions, loadTsconfigPaths, packageTsconfigPaths } from '../stasis/src/resolve-typescript.js'
+import { loadTsconfigCompilerOptions, loadTsconfigPaths, packageTsconfigPaths, tsconfigFiles } from '../stasis/src/resolve-typescript.js'
 import { Vfs, createVfsHost } from '../stasis/src/vfs-bundle.js'
 import { withTmp } from './tmp.helper.js'
 import { diskHost } from '@exodus/stasis-core/host'
@@ -547,6 +547,28 @@ test('scan follows a native addon spelled by a `+` of strings, above the file an
   t.assert.deepStrictEqual(result.unresolved, [])
   const names = ['bin/ab.node', 'build/Debug/a.node', 'build/Release/a.node', 'prebuilds/darwin-arm64/addon.node', 'prebuilds/linux-x64/addon.node']
   t.assert.deepStrictEqual(nativesOf(t, result, tmp, 'lib/load.cjs'), { files: names, edges: Object.fromEntries(names.map((name) => [`../${name}`, name])) })
+}))
+
+test('scan spells a require() of many expressions against a directory\'s names in linear time', withTmp((t, tmp) => {
+  writeNatives(tmp, ['addon.node'])
+  writeFileSync(join(tmp, `${'a'.repeat(40)}.txt`), '')
+  const entry = join(tmp, 'load.cjs')
+  const holes = Array.from({ length: 12 }, (_, i) => `process.env.V${i}`).join(' + ')
+  writeFileSync(entry, `exports.addon = require('./' + ${holes} + '.node')\n`)
+  const started = performance.now()
+  const result = scan([entry])
+  t.assert.ok(performance.now() - started < 5000, 'twelve holes against a 44-character name must not backtrack')
+  t.assert.deepStrictEqual(nativesOf(t, result, tmp, 'load.cjs').files, ['addon.node'])
+}))
+
+test('scan fails on a directory it cannot read, rather than spelling no addon there', withTmp((t, tmp) => {
+  writeNatives(tmp, ['native/a.node'])
+  const entry = join(tmp, 'index.cjs')
+  writeFileSync(entry, 'require(`./native/${process.env.NAME}.node`)\n')
+  const denied = join(tmp, 'native')
+  const failing = (code) => ({ ...diskHost, readdir: (dir) => { if (dir === denied) throw Object.assign(new Error(code), { code }); return diskHost.readdir(dir) } })
+  t.assert.throws(() => scan([entry], { host: failing('EACCES') }), { code: 'EACCES' })
+  t.assert.deepStrictEqual(scan([entry], { host: failing('ENOENT') }).unresolved.map(({ reason }) => reason), ['dynamic'])
 }))
 
 test('scan leaves a require() dynamic where its path spells no native addon there', withTmp((t, tmp) => {
@@ -1746,6 +1768,22 @@ test('a tsconfig extending two bases that share one is no cycle, and merges as t
   })
 }))
 
+test('a tsconfig whose bases share bases level after level reads each once, not once a path', withTmp((t, tmp) => {
+  const levels = 24
+  const configs = { 'tsconfig.json': { extends: ['./a0.json', './b0.json'] } }
+  for (let i = 0; i < levels; i++) {
+    const next = i + 1 < levels ? { extends: [`./a${i + 1}.json`, `./b${i + 1}.json`] } : {}
+    configs[`a${i}.json`] = { ...next, compilerOptions: { target: `a${i}` } }
+    configs[`b${i}.json`] = { ...next, compilerOptions: { target: `b${i}` } }
+  }
+  writeJson(tmp, configs)
+  const started = performance.now()
+  t.assert.equal(tsconfigFiles(join(tmp, 'tsconfig.json')).length, 2 * levels + 1)
+  // b0 folds last, over a0's merge, and its own target over its bases'.
+  t.assert.deepStrictEqual(loadTsconfigCompilerOptions(join(tmp, 'tsconfig.json')), { target: 'b0' })
+  t.assert.ok(performance.now() - started < 5000, `2^${levels} paths through the bases must not each be walked`)
+}))
+
 test('a tsconfig that extends itself through another is a cycle', withTmp((t, tmp) => {
   writeJson(tmp, { 'tsconfig.json': { extends: './a.json' }, 'a.json': { extends: './tsconfig.json', compilerOptions: { paths: { '@/*': ['./*'] } } } })
   const cycle = { message: `tsconfig extends cycle at ${join(tmp, 'tsconfig.json')}` }
@@ -2317,6 +2355,20 @@ test('scan carries the file new URL(\'<file>\', import.meta.url) names: code as 
   t.assert.deepStrictEqual([...imports.values()].flatMap((byParent) => [...byParent.keys()]), ['worker.js'])
   // Not followed where `references` is off, as Metro takes none.
   t.assert.deepStrictEqual(reached(join(tmp, 'index.mjs'), undefined, { references: false }), ['index.mjs'])
+}))
+
+test('scan never carries an env file, or a name no bundle may carry, that new URL() names', withTmp((t, tmp) => {
+  writeTree(tmp, {
+    'index.mjs': ["new URL('./.env', import.meta.url)", "new URL('./.env.production', import.meta.url)", "new URL('./prod.env', import.meta.url)", "new URL('./.npmrc', import.meta.url)", "new URL('./link.txt', import.meta.url)", "new URL('./data.bin', import.meta.url)"].join('\n'),
+    '.env': 'API_KEY=secret\n',
+    '.env.production': 'API_KEY=secret\n',
+    'prod.env': 'API_KEY=secret\n',
+    '.npmrc': '//registry.npmjs.org/:_authToken=npm_secret\n',
+    'data.bin': 'x',
+  })
+  symlinkSync(join(tmp, '.env'), join(tmp, 'link.txt'))
+  const result = scan([join(tmp, 'index.mjs')])
+  t.assert.deepStrictEqual([...result.toRelative(tmp).files.keys()].toSorted(), ['data.bin', 'index.mjs'])
 }))
 
 test('scan edgeConditions gives a custom resolver import or require by the edge\'s kind, as Turbopack does', withTmp((t, tmp) => {

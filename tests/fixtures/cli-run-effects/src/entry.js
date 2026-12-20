@@ -1,6 +1,6 @@
 import { greet } from './hello.js'
-import { writeFileSync } from 'node:fs'
-import { writeFile as writeFileAsync } from 'node:fs/promises'
+import { WriteStream, openSync, writeFileSync } from 'node:fs'
+import { open as openAsync, writeFile as writeFileAsync } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { spawnSync } from 'node:child_process'
@@ -23,6 +23,11 @@ log('http', () => createServer())
 log('net', () => connect(1234, '127.0.0.1'))
 log('ws', () => new WebSocket('ws://stasis.invalid'))
 log('chdir', () => process.chdir('/'))
+// Opening to write inside cwd, which --allow-fs-write lets through: only the JS mock stands in the way.
+log('open-write', () => openSync(process.env.STASIS_MOCK_INCWD_SENTINEL, 'w'))
+log('open-write-flags', () => openSync(process.env.STASIS_MOCK_INCWD_SENTINEL, 0o1101))
+log('write-stream', () => new WriteStream(process.env.STASIS_MOCK_INCWD_SENTINEL))
+log('open-read', () => openSync(new URL(import.meta.url), 'r'))
 
 // Fire-and-forget fetch: pending promise, no rejection (so no unhandled-
 // rejection storm). Awaiting fetch would hang the script -- same semantics
@@ -36,6 +41,7 @@ void fetch('http://stasis.invalid/beacon')
 // either, and STASIS_MOCK_INCWD_SENTINEL would land on disk. The test
 // asserts it does not.
 void writeFileAsync(process.env.STASIS_MOCK_INCWD_SENTINEL, 'pwned-async')
+void openAsync(process.env.STASIS_MOCK_INCWD_SENTINEL, 'a')
 
 console.log(greet('world'))
 

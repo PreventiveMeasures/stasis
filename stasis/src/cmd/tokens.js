@@ -17,8 +17,16 @@ export function auditTokens(home) {
   return config === null ? {} : { token: asToken(config.token), npmToken: asToken(config.npmToken) }
 }
 
+// Trimmed, as a pasted one often ends in a newline; else refused by name alone, where upstream's message would print it.
+export function envGithubToken(env = process.env) {
+  if (!env.GITHUB_TOKEN) return undefined
+  const token = asToken(env.GITHUB_TOKEN)
+  if (token === undefined) throw new Error('GITHUB_TOKEN is not a token: it holds a space, or a character past printable ASCII')
+  return token
+}
+
 export function githubToken({ env = process.env, home } = {}) {
-  return env.GITHUB_TOKEN || auditTokens(home).token || null
+  return envGithubToken(env) ?? auditTokens(home).token ?? null
 }
 
 // npm's registry's token exactly as npm writes it: no other registry's, no variable to expand.

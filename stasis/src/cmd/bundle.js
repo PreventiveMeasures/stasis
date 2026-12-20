@@ -49,7 +49,7 @@ import {
 } from '../loaders/php.js'
 import { bundleFormat, stasisTgzOf, summarize, unpackedSummary, writeFile, writeOutput } from './output.js'
 import { LANGUAGE_FLAGS, OPTION_FLAGS, checkCombinations, configuredBuilds, nonEmpty, withConfigDefine } from './bundle-options.js'
-import { withNpmToken } from './tokens.js'
+import { envGithubToken, withNpmToken } from './tokens.js'
 
 export function outermostDir(paths, cwd) {
   if (paths.length === 0) return '.'
@@ -554,7 +554,13 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
     if (root !== state.root) state = new State(baseDir, { ...stateOptions, env: { ...env, PROJECT_CWD: root } })
   }
   const root = ` at ${relative(baseDir, state.root) || '.'}${rootedBy(state.root, host, ', which can be removed if stale')}`
-  const within = memoized((url) => isPathWithin(state.root, fileURLToPath(url)))
+  // Really, not only as spelled: an entry is taken as spelled, and one through a link (`pages/ext -> /elsewhere`) passes
+  // a lexical check, so a link out is refused as any file outside is (a resolved edge is real already).
+  const realRoot = realpathOr(state.root, host)
+  const within = memoized((url) => {
+    const path = fileURLToPath(url)
+    return isPathWithin(state.root, path) && isPathWithin(realRoot, realpathOr(path, host))
+  })
   const { scanner, leftOut } = withinRoot(scanned, within, outsideRoot(baseDir, root))
   if (next && !state.config.full) throw new Error(`buildJsBundle: --next can't build a ${state.config.scope}-scope bundle`)
   // What `next build` compiles of the app, as Turbopack resolves it.
@@ -2410,7 +2416,7 @@ async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, ou
   if (deptree) {
     // The disk read through the tree, what is fetched cached where setCacheDir says (the CLI's user cache directory).
     const [{ createClient }, { stampPrivateRepos }] = await Promise.all([import('@preventive/upstream/github.js'), import('../vfs-bundle/github.js')])
-    client ??= createClient({ token: env.GITHUB_TOKEN || null })
+    client ??= createClient({ token: envGithubToken(env) ?? null })
     const built = await withNpmToken(home, () => buildFromLockfile('bundleCommand', diskHost, {
       cwd: resolve(cwd), lockfile, lazy: false, client,
     }, { env, plan: { builds: plans, bundleExtra }, outputsAt, refuseInstalled: true, why: '--deptree lays out the dependencies from a lockfile' }))
