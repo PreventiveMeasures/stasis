@@ -7,8 +7,8 @@ import { join, parse as parsePath, posix, relative, sep } from 'node:path'
 import { CONFIG_FILE, EMPTY_MODULE_PATH, archiveIntegrity, assertAttested, attestedOf, compareText, dependencyEcosystem, ecosystemFamily, hasNodeModulesSegment, integrityHex, isStatFormat, LOCK_FILE, memoized, moduleFileKey, NPM_DIRECTORY, parseLockfilesOption, posixPathEscapes, sha512Of, upsert, withoutBom } from '@exodus/stasis-core/util'
 import { decompress } from '@preventive/archive/compression.js'
 import { unpack } from '@preventive/archive/tar.js'
-import { getCrate } from '@preventive/upstream/cargo.js'
-import { HttpError, getTarball } from '@preventive/upstream/npm.js'
+import { getCrate, verifyChecksum } from '@preventive/upstream/cargo.js'
+import { HttpError, getTarball, verifyDist } from '@preventive/upstream/npm.js'
 import { parseCargoChecksum, parseCargoLock } from '@preventive/lockfile/cargo.js'
 import { parseComposerLock } from '@preventive/lockfile/composer.js'
 import { parseNpmLockfile } from '@preventive/lockfile/npm.js'
@@ -119,11 +119,18 @@ export async function tarballFiles(tarball) {
 export const FETCHED = new Set(['npm', 'cargo'])
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const tarballPath = (name, version) => `/${name}/-/${name.split('/').at(-1)}-${version}.tgz`
-// With `integrity`, upstream refuses a tarball other than the one it locks.
+// With `integrity`, upstream refuses a tarball other than the one it locks. That must be the registry's first: held to it
+// alone, upstream takes what npm's or cargo's cache holds under it.
 export async function fetchPackage(ecosystem, name, version, integrity) {
-  const tarball = ecosystem === 'npm'
-    ? await getTarball(name, version, integrity === undefined ? undefined : { tarball: `https://registry.npmjs.org${tarballPath(name, version)}`, integrity })
-    : await getCrate(name, version, integrity)
+  let tarball
+  if (ecosystem === 'npm') {
+    const dist = integrity === undefined ? undefined : { tarball: `https://registry.npmjs.org${tarballPath(name, version)}`, integrity }
+    if (dist !== undefined) await verifyDist(name, version, dist)
+    tarball = await getTarball(name, version, dist)
+  } else {
+    if (integrity !== undefined) await verifyChecksum(name, version, integrity)
+    tarball = await getCrate(name, version, integrity)
+  }
   const files = new Map((await tarballFiles(tarball)).entries().filter(([, data]) => data instanceof Uint8Array))
   if (ecosystem === 'cargo') files.checksum = integrity ?? sha256(tarball)
   return files
@@ -144,7 +151,8 @@ function checksumOf(bytes, crate) {
 export { HttpError }
 export function fetchFailure(error) {
   if (error instanceof HttpError) return error.status === 404 ? 'not-published' : [401, 403].includes(error.status) ? 'unreadable' : 'failed'
-  if (error?.code === 'ERR_ASSERTION' && /integrity mismatch/u.test(error.message)) return 'integrity-mismatch'
+  // Upstream's, from a download or from verifyDist/verifyChecksum.
+  if (error?.code === 'ERR_ASSERTION' && /integrity mismatch| on (?:the registry|crates\.io), not /u.test(error.message)) return 'integrity-mismatch'
   return 'failed'
 }
 

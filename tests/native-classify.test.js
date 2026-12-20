@@ -6,7 +6,7 @@ import { test } from 'node:test'
 
 import { classifyFormat, isAppleSliceDir, isAutoExcludedDir, isAutoExcludedFile, isBinaryPlist, isDotEnvFile, isExcludedNativeFile, isStasisArtifactName, isTypeDeclaration } from '@exodus/stasis-core/util'
 import { stripTypeDeclaration } from '../stasis/src/metro-resolver.js'
-import { classifyNativeCapture, isExcludedNativeDir, refineNativeCapture } from '@exodus/stasis-plugins/metro-native'
+import { classifyNativeCapture, isExcludedNativeDir, listing, nativeInputs, refineNativeCapture } from '@exodus/stasis-plugins/metro-native'
 
 const NOT_WIN = { win32: false }
 const WIN = { win32: true }
@@ -175,6 +175,28 @@ test('classifyNativeCapture: the whole env family (`.env`, `.env.*`, `*.env`) is
   // Only the FINAL extension counts: an env-like stem with another extension is not in the family.
   t.assert.equal(isDotEnvFile('ios/env.plist'), false)
   t.assert.equal(isDotEnvFile('environment.js'), false)
+})
+
+test('classifyNativeCapture: a file no bundle may carry is skipped, not swept in to fail the build', (t) => {
+  for (const name of ['.npmrc', '.yarnrc', '.yarnrc.yml', 'bunfig.toml', '.pnpmfile.cjs', '.pnp.cjs', 'stasis.lock.json', '.git']) {
+    t.assert.deepStrictEqual(classifyNativeCapture(name, NOT_WIN), { action: 'skip' }, `${name} skipped`)
+  }
+})
+
+test('listing: an absent dir lists nothing, but an unreadable one is an error, not an empty dir', (t) => {
+  const errno = (code) => Object.assign(new Error(code), { code })
+  const failing = (code) => ({ readdir: () => { throw errno(code) } })
+  for (const code of ['ENOENT', 'ENOTDIR']) t.assert.deepStrictEqual(listing('/pkg/ios', failing(code)), [], code)
+  t.assert.throws(() => listing('/pkg/ios', failing('EACCES')), { code: 'EACCES' })
+  const dirent = (name) => ({ name, isSymbolicLink: () => false, isDirectory: () => name === 'ios', isFile: () => name !== 'ios' })
+  const fs = {
+    readdir(dir) {
+      if (dir === '/pkg') return [dirent('ios')]
+      throw errno('EACCES')
+    },
+    readFile: () => Buffer.from(''),
+  }
+  t.assert.throws(() => [...nativeInputs('/pkg', fs)], { code: 'EACCES' })
 })
 
 test('classifyNativeCapture: an extensionless shell shebang is shell code (content-based)', (t) => {

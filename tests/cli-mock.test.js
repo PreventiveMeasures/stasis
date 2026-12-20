@@ -79,7 +79,12 @@ test('run --mock denies fs/child_process/network side-effects (fail closed) whil
   // process method denials (chdir is selected by the fixture; mock.js also
   // covers kill/umask/dlopen/setUid/...).
   t.assert.match(r.stdout, /chdir blocked ERR_STASIS_MOCK_BLOCKED/)
-  t.assert.doesNotMatch(r.stdout, /NOT BLOCKED/)
+  // An fd opened to write (flags as a string or a number), and a WriteStream over one; one opened to read still opens.
+  t.assert.match(r.stdout, /open-write blocked ERR_STASIS_MOCK_BLOCKED/)
+  t.assert.match(r.stdout, /open-write-flags blocked ERR_STASIS_MOCK_BLOCKED/)
+  t.assert.match(r.stdout, /write-stream blocked ERR_STASIS_MOCK_BLOCKED/)
+  t.assert.match(r.stdout, /open-read NOT BLOCKED/)
+  t.assert.doesNotMatch(r.stdout.replace('open-read NOT BLOCKED', ''), /NOT BLOCKED/)
   // Sanity: user code ran up to the never-resolving timer await...
   t.assert.match(r.stdout, /hello, world/)
   // ...and nothing past the await printed (the awaiter is silently ignored,

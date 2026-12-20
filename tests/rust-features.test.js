@@ -2150,3 +2150,20 @@ test("members deptree refuses are replayed past, and refused where every member 
     t.assert.throws(() => cargo(true).resolvedFeatures('target'), { message: why })
   })
 })
+
+test('createCargoContext takes a package.workspace naming no [workspace] as no root, so two naming each other end', (t) => {
+  withProject({
+    'Cargo.toml': '[package]\nname = "app"\nversion = "0.1.0"\nworkspace = "b"\n',
+    'b/Cargo.toml': '[package]\nname = "b"\nversion = "0.1.0"\nworkspace = ".."\n',
+    'src/main.rs': 'fn main() {}\n',
+  }, (tmp) => {
+    t.assert.equal(createCargoContext(tmp).packageInfo('src/main.rs').name, 'app')
+  })
+})
+
+test('createCargoContext refuses a Cargo.toml that is no regular file rather than reading it forever', { skip: process.platform === 'win32' }, (t) => {
+  withProject({ 'src/main.rs': 'fn main() {}\n' }, (tmp) => {
+    symlinkSync('/dev/zero', join(tmp, 'Cargo.toml'))
+    t.assert.throws(() => createCargoContext(tmp).packageInfo('src/main.rs'), { message: 'Cargo.toml: not a regular file' })
+  })
+})

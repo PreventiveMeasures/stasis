@@ -721,8 +721,15 @@ const NON_CANONICAL_SEGMENT = /(?:^|\/)\.{0,2}(?:\/|$)/u
 const UNSAFE_KEY = new RegExp(`[\\p{Cc}\\p{Zl}\\p{Zp}\\p{Bidi_Control}${HFS_IGNORED}]`, 'u')
 const PATH_MAX = 4096
 const NAME_MAX = 255
-// UTF-8 is at most 3 bytes per UTF-16 unit.
-const overBytes = (text, max) => text.length * 3 > max && Buffer.byteLength(text) > max
+// UTF-8 is at most 3 bytes per UTF-16 unit. TextEncoder, not Buffer: this parses in any JS runtime. Into one buffer, as
+// this runs for every key: past it, the text is over any max.
+const utf8 = new TextEncoder()
+const scratch = new Uint8Array(PATH_MAX + 1)
+const overBytes = (text, max) => {
+  if (text.length * 3 <= max) return false
+  const { read, written } = utf8.encodeInto(text, scratch)
+  return read < text.length || written > max
+}
 
 // '.' is canonical only as the root listing (rel ''). Messages are built only on failure: this runs for every file.
 export function canonicalFileKey(dir, rel, what) {

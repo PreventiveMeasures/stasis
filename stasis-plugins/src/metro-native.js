@@ -1,22 +1,16 @@
 import { isUtf8 } from 'node:buffer'
 import { basename, dirname, join, posix, relative, sep } from 'node:path'
 
-import { readJson } from '@exodus/stasis-core/bundle-util'
+import { readdirOrEmpty, readJson } from '@exodus/stasis-core/bundle-util'
 import { diskHost } from '@exodus/stasis-core/host'
-import { CODE_EXTENSIONS, classifyFormat, isAutoExcludedDir, isBinaryPlist, isDotEnvFile, isExcludedNativeFile, isNativeArtifact, metroFormat, nameFormat, pathExt, toPosix, upsert } from '@exodus/stasis-core/util'
+import { CODE_EXTENSIONS, classifyFormat, isAutoExcludedDir, isBinaryPlist, isExcludedNativeFile, isNativeArtifact, isNeverSwept, metroFormat, nameFormat, pathExt, toPosix, upsert } from '@exodus/stasis-core/util'
 
 // Shared by the Metro plugin's capture and `stasis bundle --metro` so the two carry the same files.
 
 // Neither Metro's graph nor a run's loader carries setup_env.sh, which the RN CLI runs as every command starts.
 export const AUTO_INCLUDES = ['@react-native-community/cli/setup_env.sh']
 
-export function listing(dir, fs) {
-  try {
-    return fs.readdir(dir)
-  } catch {
-    return []
-  }
-}
+export const listing = readdirOrEmpty
 
 // RN's podspecs run these at pod-install, so Metro never sees them; joined to RN's path, as its `exports` hides them.
 export const RN_CORE_INCLUDE_FILES = ['sdks/hermes-engine/utils/replace_hermes_version.js']
@@ -33,8 +27,7 @@ const NATIVE_BUILD_OUTPUT_DIRS = new Set(['node_modules', 'build', '.gradle', '.
 const isSkippedNativeWalkDir = (name) => NATIVE_BUILD_OUTPUT_DIRS.has(name) || isAutoExcludedDir(name) || isNativeArtifact(name)
 
 export function classifyNativeCapture(name, { win32 = process.platform === 'win32', content } = {}) {
-  // `.env` files carry secrets: an automated capture must never sweep them in.
-  if (isExcludedNativeFile(name, { win32 }) || isDotEnvFile(name)) return { action: 'skip' }
+  if (isExcludedNativeFile(name, { win32 }) || isNeverSwept(name)) return { action: 'skip' }
   // Metro owns JS-family files, but name-matched code is a native build input even where its tag is a Node format.
   if (nameFormat(name) === undefined && CODE_EXTENSIONS.has(pathExt(name))) return { action: 'skip' }
   const format = classifyFormat(name, { content })

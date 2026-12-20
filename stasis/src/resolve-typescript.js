@@ -239,18 +239,30 @@ function resolveExtendsTarget(fromFile, target, host) {
   throw new Error(`tsconfig extends target not found: '${target}' (from ${fromFile})`)
 }
 
-// Each base before the config extending it, so folding them in order is tsc's nested merge. The cycle check is per branch.
-function* tsconfigChain(file, host, extending = new Set()) {
-  if (extending.has(file)) throw new Error(`tsconfig extends cycle at ${file}`)
-  const raw = parseTsconfig(host.readFile(file).toString('utf8'), file)
-  extending.add(file)
-  for (const base of [].concat(raw?.extends ?? [])) yield* tsconfigChain(resolveExtendsTarget(file, base, host), host, extending)
-  extending.delete(file)
-  yield { file, raw }
+// Each config once, after its bases: a base a diamond shares is read once, not once per path. The cycle check is per branch.
+function tsconfigGraph(file, host) {
+  const configs = new Map()
+  const extending = new Set()
+  const visit = (at) => {
+    if (extending.has(at)) throw new Error(`tsconfig extends cycle at ${at}`)
+    if (configs.has(at)) return
+    const raw = parseTsconfig(host.readFile(at).toString('utf8'), at)
+    const bases = []
+    extending.add(at)
+    for (const spec of [].concat(raw?.extends ?? [])) {
+      const base = resolveExtendsTarget(at, spec, host)
+      bases.push(base)
+      visit(base)
+    }
+    extending.delete(at)
+    configs.set(at, { raw, bases })
+  }
+  visit(file)
+  return configs
 }
 
 // A tsconfig and each it extends, bases first.
-export const tsconfigFiles = (file, host = diskHost) => [...tsconfigChain(file, host)].map((config) => config.file)
+export const tsconfigFiles = (file, host = diskHost) => [...tsconfigGraph(file, host).keys()]
 
 // tsc's path-valued options: against the declaring config's dir, or for `${configDir}` the loaded one's.
 const TSCONFIG_PATH_OPTIONS = new Set(['baseUrl', 'declarationDir', 'generateCpuProfile', 'generateTrace', 'outDir', 'outFile', 'rootDir', 'tsBuildInfoFile'])
@@ -261,10 +273,11 @@ const tsconfigPath = (value, dir, configDir) => {
   return value.startsWith(CONFIG_DIR) ? resolvePath(configDir, value.replace(CONFIG_DIR, './')) : resolvePath(dir, value)
 }
 
-// Merged one level deep across the `extends` chain, as tsc merges them (`null` unsetting an option).
+// Merged one level deep, as tsc merges (`null` unsetting an option): each config over its bases' merges, in order, so a
+// shared base is folded in again after the first.
 export function loadTsconfigCompilerOptions(file, host = diskHost) {
-  let options = {}
-  for (const { file: at, raw } of tsconfigChain(file, host)) {
+  const merged = new Map()
+  for (const [at, { raw, bases }] of tsconfigGraph(file, host)) {
     const own = { ...raw?.compilerOptions }
     for (const [name, value] of Object.entries(own)) {
       if (TSCONFIG_PATH_OPTIONS.has(name)) own[name] = tsconfigPath(value, dirname(at), dirname(file))
@@ -272,9 +285,9 @@ export function loadTsconfigCompilerOptions(file, host = diskHost) {
     }
     delete own.pathsBasePath // tsc's own, never a config's
     if (own.paths != null) own.pathsBasePath = dirname(at)
-    options = { ...options, ...own }
+    merged.set(at, Object.assign({}, ...bases.map((base) => merged.get(base)), own))
   }
-  return options
+  return merged.get(file)
 }
 
 export const loadTsconfigPaths = (file, host = diskHost) => pathsMatcher(loadTsconfigCompilerOptions(file, host), file)

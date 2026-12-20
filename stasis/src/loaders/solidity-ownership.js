@@ -359,7 +359,8 @@ export function solidityOwnership(baseDir, { dirs = [], packages = [], host = di
   }
 
   // A link's dir and target take the filesystem's spelling (`lib` for `LIB`) before their owners are judged.
-  const walk = (start, parts, depth) => {
+  // `hops` is shared by the whole lookup, capped at the kernel's 40: counted per branch, doubling links were exponential.
+  const walk = (start, parts, hops) => {
     let cur = start
     for (const part of parts) {
       if (part === '' || part === '.') continue
@@ -380,8 +381,8 @@ export function solidityOwnership(baseDir, { dirs = [], packages = [], host = di
       }
       // A target that isn't UTF-8 reads with U+FFFD in it: not a name a string path can spell.
       if (target.includes('\uFFFD')) return NOTHING
-      if (depth >= 40) return NOTHING // ELOOP
-      const r = walk(isAbsolute(target) ? parse(target).root : cur, target.split(TARGET_SEPARATORS), depth + 1)
+      if (++hops.count > 40) return NOTHING // ELOOP
+      const r = walk(isAbsolute(target) ? parse(target).root : cur, target.split(TARGET_SEPARATORS), hops)
       if (r.abs === null || r.escape !== null) return r
       const dir = realOf(cur) ?? cur
       const abs = realOf(r.abs)
@@ -402,7 +403,7 @@ export function solidityOwnership(baseDir, { dirs = [], packages = [], host = di
   const of = memoized((rel) => {
     // As given, not normalized: the OS resolves a `..` after a link from where the link leads.
     const path = rel === '' ? realBase : `${realBase}${sep}${rel}`
-    let { abs, escape } = walk(realBase, rel.split('/'), 0)
+    let { abs, escape } = walk(realBase, rel.split('/'), { count: 0 })
     if (escape === null) {
       // The OS's answer is the one a read gets: a walk that disagrees is refused, as is a path it can't resolve.
       const { real: os, missing } = osRealpath(path, host)

@@ -4,9 +4,9 @@ import { createRequire, isBuiltin } from 'node:module'
 import { totalmem } from 'node:os'
 import assert from 'node:assert/strict'
 import { isUtf8 } from 'node:buffer'
-import { packageType, readJson } from '@exodus/stasis-core/bundle-util'
+import { packageType, readdirOrEmpty, readJson } from '@exodus/stasis-core/bundle-util'
 import { excludedText } from '@exodus/stasis-core/policy'
-import { classifyExtension, classifyFormat, JS_EXTENSIONS, mdxFormat, nestedMap, relativeEscapes, stylesheetFormat, SPLIT_WASM, SUFFIXED_MODULE, upsert, WASM_EXT } from '@exodus/stasis-core/util'
+import { classifyExtension, classifyFormat, isNeverSwept, JS_EXTENSIONS, mdxFormat, nestedMap, relativeEscapes, stylesheetFormat, SPLIT_WASM, SUFFIXED_MODULE, upsert, WASM_EXT } from '@exodus/stasis-core/util'
 import { CSS_KINDS, createCssResolver, cssRequests, cssSpecifiers } from './css.js'
 import { resolveConditions } from './resolve-fields.js'
 import { inNodeModules, isFile, isPathRequest, locatePackage, outsideNodeModules, ownPackage, realpathOr, resolveTypescriptFallback, tryResolve, typescriptAliasTargets, typescriptSource } from './resolve-typescript.js'
@@ -235,6 +235,20 @@ function listsTypesOnly(node, { source, strippedSource }) {
 
 export const scanCounts = { parsed: 0, resolved: 0, replayed: 0 }
 
+// `name` is `parts` with anything between each two, each matched leftmost: linear, where a regex of `.*`s backtracked
+// for minutes.
+function spells(parts, name) {
+  const end = name.length - parts.at(-1).length
+  if (end < parts[0].length || !name.startsWith(parts[0]) || !name.endsWith(parts.at(-1))) return false
+  let at = parts[0].length
+  for (const part of parts.slice(1, -1)) {
+    at = name.indexOf(part, at)
+    if (at === -1) return false
+    at += part.length
+  }
+  return at <= end
+}
+
 export class Scan {
   files = new Map()
   imports = new Map()
@@ -280,19 +294,15 @@ export class Scan {
         found = found.map((names) => [...names, segment])
         continue
       }
-      const spelled = new RegExp(`^${segment.split(HOLE).map(RegExp.escape).join('.*')}$`, 'su')
-      found = found.flatMap((names) => this.#namesIn(join(from, ...names)).filter((name) => spelled.test(name)).map((name) => [...names, name]))
+      const parts = segment.split(HOLE)
+      found = found.flatMap((names) => this.#namesIn(join(from, ...names)).filter((name) => spells(parts, name)).map((name) => [...names, name]))
     }
     return found.map((names) => names.join('/'))
   }
 
   // Sorted, as the host lists them.
   #namesIn(dir) {
-    try {
-      return this.host.readdir(dir).map((entry) => entry.name)
-    } catch {
-      return []
-    }
+    return readdirOrEmpty(dir, this.host).map((entry) => entry.name)
   }
 
   walk(entries) {
@@ -784,6 +794,8 @@ export class Scan {
       }
       if (!isFile(path, this.host) || this.excludes?.(path) !== undefined) return
       const real = realpathOr(path, this.host)
+      // As spelled or by link: an env file is also absent from a run.
+      if ([path, real].some(isNeverSwept)) return
       const code = isScanned(real)
       const child = pathToFileURL(real).toString()
       edges.push({ ...s, child, ...(code ? {} : { asset: true }) })

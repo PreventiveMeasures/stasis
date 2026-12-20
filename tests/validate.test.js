@@ -649,6 +649,26 @@ test('tarballFiles and fetchPackage: a package\'s files as upstream fetches its 
   await t.assert.rejects(fetchPackage('npm', 'stasis-validate-fixture', '1.0.0', SRI), (error) => fetchFailure(error) === 'integrity-mismatch')
 })
 
+test('fetchPackage binds a lockfile\'s integrity to the registry before reading npm\'s cache, where anything may sit under it', withTmp(async (t, cache) => {
+  const published = await compress(pack([{ name: 'package/index.js', data: bytes('published') }]), 'gzip')
+  const planted = await compress(pack([{ name: 'package/index.js', data: bytes('planted') }]), 'gzip')
+  const hex = createHash('sha512').update(planted).digest('hex')
+  const at = join(cache, '_cacache', 'content-v2', 'sha512', hex.slice(0, 2), hex.slice(2, 4))
+  mkdirSync(at, { recursive: true })
+  writeFileSync(join(at, hex.slice(4)), planted)
+  const previous = process.env.npm_config_cache
+  process.env.npm_config_cache = cache
+  t.after(() => (previous === undefined ? delete process.env.npm_config_cache : (process.env.npm_config_cache = previous)))
+  const tarball = 'https://registry.npmjs.org/stasis-validate-planted/-/stasis-validate-planted-1.0.0.tgz'
+  t.mock.method(globalThis, 'fetch', async (input) => {
+    const url = String(input)
+    if (url === 'https://registry.npmjs.org/stasis-validate-planted/1.0.0') return Response.json({ name: 'stasis-validate-planted', version: '1.0.0', dist: { tarball, integrity: sha512integrity(published) } })
+    if (url === tarball) return new Response(published)
+    return Response.json({ error: 'Not found' }, { status: 404 })
+  })
+  await t.assert.rejects(fetchPackage('npm', 'stasis-validate-planted', '1.0.0', sha512integrity(planted)), (error) => fetchFailure(error) === 'integrity-mismatch')
+}))
+
 // The repository as fakeClient serves it, with what `stasis validate` reads beside its trees: a file at
 // the commit, as upstream's getRepoFile reads one.
 // The fake GitHub client, its files read alone too, its listings with git's blob id of each file; its
