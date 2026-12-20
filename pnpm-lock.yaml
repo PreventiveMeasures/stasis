@@ -262,8 +262,8 @@ importers:
         specifier: ^1.5.0
         version: 1.5.0(@noble/hashes@2.4.0)
       '@preventive/rn':
-        specifier: 1.0.0-alpha.8
-        version: 1.0.0-alpha.8(esbuild@0.27.3)(flow-remove-types@2.322.0)(oxc-parser@0.152.0)
+        specifier: 1.0.0-alpha.9
+        version: 1.0.0-alpha.9(esbuild@0.27.3)(flow-remove-types@2.322.0)(oxc-parser@0.152.0)
       '@preventive/upstream':
         specifier: ^1.13.2
         version: 1.13.2(@noble/hashes@2.4.0)
@@ -905,8 +905,8 @@ packages:
     resolution: {integrity: sha512-zycw/Tr296wUdI/s6ww0Js8GTXP3nkPScyfWo7cMscxTyPhCMN9ljGoNbmXcdfJFjWQyGdhat334dYb5Nds7qg==, tarball: https://registry.npmjs.org/@preventive/archive/-/archive-1.6.0.tgz}
     engines: {node: '>=24.14.0'}
 
-  '@preventive/compare@1.5.1':
-    resolution: {integrity: sha512-a0ja2SsmDNl7YPlqGLZreaqRSvzE4dRuap16Hd5i2hGtK8raQ4jA/PiukjvIBDJD0Agik6aZ2hUUtbikLT+Egg==, tarball: https://registry.npmjs.org/@preventive/compare/-/compare-1.5.1.tgz}
+  '@preventive/compare@1.6.0':
+    resolution: {integrity: sha512-oGt8EH8+GyprH3A2J9oeST7nHT3scs8bLOTZtrZuhKCa8Km95zIQhbdst4xXvjW2bM3ao9rdDZKuod1GY0WQCA==, tarball: https://registry.npmjs.org/@preventive/compare/-/compare-1.6.0.tgz}
     engines: {node: '>=24.14.0'}
     peerDependencies:
       css-tree: '>=3.2.1'
@@ -936,8 +936,8 @@ packages:
     resolution: {integrity: sha512-7p3b9fMXzhjD9ZmS3aVnMG86zTxW5gRdSV0nfBsSC1MVS9eR8Zl0Z1xi1NbFu2sN8aK/SCwxugQxogLNComuLQ==, tarball: https://registry.npmjs.org/@preventive/lockfile/-/lockfile-1.5.0.tgz}
     engines: {node: '>=24.14.0'}
 
-  '@preventive/rn@1.0.0-alpha.8':
-    resolution: {integrity: sha512-HLz+QDsS6nhNOxj6L33ONUrjTqp78a6ZRmVdo9rRbhLBPc1ABnvG9fi/GzsH3moLEmyMlMH4FpNogObEaEsSTQ==, tarball: https://registry.npmjs.org/@preventive/rn/-/rn-1.0.0-alpha.8.tgz}
+  '@preventive/rn@1.0.0-alpha.9':
+    resolution: {integrity: sha512-WlL23x0p4XmSusGSSR2GuhJSPBDcLkU5Lg3FMUbvrb/RyLyFBPqYJy4rULhHlOj9djA90Jl1MgkFmClgmnjRwg==, tarball: https://registry.npmjs.org/@preventive/rn/-/rn-1.0.0-alpha.9.tgz}
     engines: {node: '>=24.14.0'}
     hasBin: true
     peerDependencies:
@@ -2999,7 +2999,7 @@ snapshots:
     transitivePeerDependencies:
       - '@noble/hashes'
 
-  '@preventive/compare@1.5.1(@noble/hashes@2.4.0)(oxc-parser@0.152.0)':
+  '@preventive/compare@1.6.0(@noble/hashes@2.4.0)(oxc-parser@0.152.0)':
     dependencies:
       '@exodus/bytes': 1.16.0(@noble/hashes@2.4.0)
       '@preventive/diff': 1.1.1
@@ -3013,7 +3013,7 @@ snapshots:
       '@chalker/queue': 1.0.1
       '@exodus/bytes': 1.16.0(@noble/hashes@2.4.0)
       '@preventive/archive': 1.6.0(@noble/hashes@2.4.0)
-      '@preventive/compare': 1.5.1(@noble/hashes@2.4.0)(oxc-parser@0.152.0)
+      '@preventive/compare': 1.6.0(@noble/hashes@2.4.0)(oxc-parser@0.152.0)
       '@preventive/diff': 1.1.1
       '@preventive/lockfile': 1.5.0(@noble/hashes@2.4.0)
       '@preventive/upstream': 1.13.2(@noble/hashes@2.4.0)
@@ -3034,7 +3034,7 @@ snapshots:
     transitivePeerDependencies:
       - '@noble/hashes'
 
-  '@preventive/rn@1.0.0-alpha.8(esbuild@0.27.3)(flow-remove-types@2.322.0)(oxc-parser@0.152.0)':
+  '@preventive/rn@1.0.0-alpha.9(esbuild@0.27.3)(flow-remove-types@2.322.0)(oxc-parser@0.152.0)':
     optionalDependencies:
       esbuild: 0.27.3
       flow-remove-types: 2.322.0
