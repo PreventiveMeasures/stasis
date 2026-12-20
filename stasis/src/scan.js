@@ -4,9 +4,9 @@ import { createRequire, isBuiltin } from 'node:module'
 import { totalmem } from 'node:os'
 import assert from 'node:assert/strict'
 import { isUtf8 } from 'node:buffer'
-import { NO_ENTRY, packageType, readJson } from '@exodus/stasis-core/bundle-util'
+import { packageType, readdirOrEmpty, readJson } from '@exodus/stasis-core/bundle-util'
 import { excludedText } from '@exodus/stasis-core/policy'
-import { classifyExtension, classifyFormat, isDotEnvFile, isForbiddenFile, JS_EXTENSIONS, mdxFormat, nestedMap, relativeEscapes, stylesheetFormat, SPLIT_WASM, SUFFIXED_MODULE, upsert, WASM_EXT } from '@exodus/stasis-core/util'
+import { classifyExtension, classifyFormat, isNeverSwept, JS_EXTENSIONS, mdxFormat, nestedMap, relativeEscapes, stylesheetFormat, SPLIT_WASM, SUFFIXED_MODULE, upsert, WASM_EXT } from '@exodus/stasis-core/util'
 import { CSS_KINDS, createCssResolver, cssRequests, cssSpecifiers } from './css.js'
 import { resolveConditions } from './resolve-fields.js'
 import { inNodeModules, isFile, isPathRequest, locatePackage, outsideNodeModules, ownPackage, realpathOr, resolveTypescriptFallback, tryResolve, typescriptAliasTargets, typescriptSource } from './resolve-typescript.js'
@@ -235,23 +235,20 @@ function listsTypesOnly(node, { source, strippedSource }) {
 
 export const scanCounts = { parsed: 0, resolved: 0, replayed: 0 }
 
-
-// Whether `name` is `parts` with any run of characters between each two (none a hole's): the first and last anchored,
-// each between at its leftmost place, which leaves the most room. Linear, where a regex of `.*`s backtracks: a
-// `require()` of eleven holes against a 31-character name ran for minutes.
+// `name` is `parts` with anything between each two, each matched leftmost: linear, where a regex of `.*`s backtracked
+// for minutes.
 function spells(parts, name) {
-  const first = parts[0]
-  const last = parts.at(-1)
-  if (name.length < first.length + last.length || !name.startsWith(first) || !name.endsWith(last)) return false
-  const end = name.length - last.length
-  let at = first.length
+  const end = name.length - parts.at(-1).length
+  if (end < parts[0].length || !name.startsWith(parts[0]) || !name.endsWith(parts.at(-1))) return false
+  let at = parts[0].length
   for (const part of parts.slice(1, -1)) {
-    const found = name.indexOf(part, at)
-    if (found === -1 || found + part.length > end) return false
-    at = found + part.length
+    at = name.indexOf(part, at)
+    if (at === -1) return false
+    at += part.length
   }
-  return true
+  return at <= end
 }
+
 export class Scan {
   files = new Map()
   imports = new Map()
@@ -305,13 +302,7 @@ export class Scan {
 
   // Sorted, as the host lists them.
   #namesIn(dir) {
-    try {
-      return this.host.readdir(dir).map((entry) => entry.name)
-    } catch (err) {
-      // Only an absent dir has no names: one unreadable would drop files without a word.
-      if (NO_ENTRY.has(err?.code)) return []
-      throw err
-    }
+    return readdirOrEmpty(dir, this.host).map((entry) => entry.name)
   }
 
   walk(entries) {
@@ -803,8 +794,8 @@ export class Scan {
       }
       if (!isFile(path, this.host) || this.excludes?.(path) !== undefined) return
       const real = realpathOr(path, this.host)
-      // Never an env file (secrets, which a run reads as absent all the same), nor a name no bundle may carry.
-      if ([path, real].some((p) => isDotEnvFile(p) || isForbiddenFile(basename(p)))) return
+      // As spelled or by link: an env file is also absent from a run.
+      if ([path, real].some(isNeverSwept)) return
       const code = isScanned(real)
       const child = pathToFileURL(real).toString()
       edges.push({ ...s, child, ...(code ? {} : { asset: true }) })

@@ -207,11 +207,12 @@ test('Bundle.parse refuses a key or content that is not well-formed, holds a con
 })
 
 test('Bundle.parse measures a key without a Buffer global, as a browser has none', (t) => {
-  const [long, tooLong] = [withFile(`${'a'.repeat(200)}.js`), withFile(`${'a'.repeat(256)}.js`)]
+  const name = `${'a'.repeat(200)}.js`
+  const [long, tooLong] = [withFile(name), withFile(`${'a'.repeat(256)}.js`)]
   const saved = globalThis.Buffer
   globalThis.Buffer = undefined
   try {
-    t.assert.ok(Bundle.parse(long).sources.has(`${'a'.repeat(200)}.js`))
+    t.assert.ok(Bundle.parse(long).sources.has(name))
     t.assert.throws(() => Bundle.parse(tooLong), /has a segment longer than 255/u)
   } finally {
     globalThis.Buffer = saved

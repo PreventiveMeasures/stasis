@@ -371,8 +371,9 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   const targetInfo = target === null ? null : (typeof target === 'string' ? rustcTargetCfgs(target, baseDir) : target)
   const hostInfo = target === 'host' ? targetInfo : host
   const baseAbs = resolve(baseDir)
-  // Null only when nothing is there: an unreadable manifest (EACCES) is no absent one, and a FIFO or `/dev/zero` throws.
+  // Null only when absent.
   const readOwn = (file) => readRegularFileOrNull(join(baseDir, file), file, files)
+  const readOwnText = (file) => readOwn(file)?.toString('utf8') ?? null
   const tableOf = memoized((dir) => {
     const file = posix.join(dir, 'Cargo.toml')
     const buf = readOwn(file)
@@ -490,7 +491,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   // A git checkout's copy has no `package` checksum.
   const checksumOf = memoized((dir) => {
     const file = posix.join(dir, '.cargo-checksum.json')
-    const text = readOwn(file)?.toString('utf8') ?? null
+    const text = readOwnText(file)
     if (text === null) return null
     let value
     try {
@@ -552,7 +553,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   }
   const lockfile = memoized(() => {
     const file = buildLockPath()
-    const text = file === null ? null : (readOwn(file)?.toString('utf8') ?? null)
+    const text = file === null ? null : readOwnText(file)
     if (text === null) return null
     const lock = readNamed(file, () => parseCargoLock(text))
     const byId = Map.groupBy(Object.keys(lock.packages), (key) => `${normName(lock.packages[key].name)} ${lock.packages[key].version}`)

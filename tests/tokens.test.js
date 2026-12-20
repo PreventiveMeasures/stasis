@@ -104,9 +104,10 @@ test("withNpmToken gives the npm client, as a fallback where process.env gives i
 })
 
 test('githubToken trims GITHUB_TOKEN, and refuses one that is no token without printing it', (t) => {
-  t.assert.equal(githubToken({ env: { GITHUB_TOKEN: 'ghp_abc123\r\n' }, home: '/nonexistent' }), 'ghp_abc123')
-  t.assert.equal(githubToken({ env: {}, home: '/nonexistent' }), null)
+  const tokenOf = (env) => githubToken({ env, home: '/nonexistent' })
+  t.assert.equal(tokenOf({ GITHUB_TOKEN: 'ghp_abc123\r\n' }), 'ghp_abc123')
+  t.assert.equal(tokenOf({}), null)
   for (const value of ['ghp_abc 123', ' ', 'ghp_\u00e9']) {
-    t.assert.throws(() => githubToken({ env: { GITHUB_TOKEN: value }, home: '/nonexistent' }), (error) => error.message.startsWith('GITHUB_TOKEN is not a token') && !error.message.includes('ghp_'))
+    t.assert.throws(() => tokenOf({ GITHUB_TOKEN: value }), (error) => error.message.startsWith('GITHUB_TOKEN is not a token') && !error.message.includes('ghp_'))
   }
 })

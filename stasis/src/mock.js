@@ -100,15 +100,20 @@ for (const name of FS_WRITERS) {
   if (typeof fsPromises[name] === 'function') mock.method(fsPromises, name, denyFnAsync(`node:fs/promises.${name}()`))
 }
 
-// An fd opened to write (`openSync(f, 'w')` + `writeSync`, `new fs.WriteStream(f)`) writes in cwd as the writers above do.
+// An fd opened to write (`openSync(f, 'w')`, `new fs.WriteStream(f)`) writes as the writers above do.
 const { O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND } = fs.constants
 const READ_FLAGS = new Set(['r', 'rs', 'sr'])
 const opensToWrite = (flags) => (typeof flags === 'number' ? (flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)) !== 0 : typeof flags === 'string' && !READ_FLAGS.has(flags))
-for (const [mod, name, deny] of [[fs, 'open', denyFn(`node:fs.open()`)], [fs, 'openSync', denyFn(`node:fs.openSync()`)], [fsPromises, 'open', denyFnAsync(`node:fs/promises.open()`)]]) {
-  const real = mod[name]
-  mock.method(mod, name, function (path, flags, ...rest) {
-    return opensToWrite(flags) ? deny() : Reflect.apply(real, this, [path, flags, ...rest])
-  })
+for (const name of ['open', 'openSync']) {
+  for (const [mod, label, denier] of [[fs, 'node:fs', denyFn], [fsPromises, 'node:fs/promises', denyFnAsync]]) {
+    const real = mod[name]
+    if (typeof real !== 'function') continue
+    const deny = denier(`${label}.${name}()`)
+    // Assigned, not mock.method's, which would keep every call: each import opens its file by these.
+    mod[name] = function (...args) {
+      return opensToWrite(args[1]) ? deny() : Reflect.apply(real, this, args)
+    }
+  }
 }
 // Constructed, they open in a later tick, where a denial is an 'error' event that takes the process down: throw now.
 for (const name of ['WriteStream', 'FileWriteStream']) mock.getter(fs, name, () => denyFn(`node:fs.${name}()`))

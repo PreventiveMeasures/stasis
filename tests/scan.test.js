@@ -1773,8 +1773,7 @@ test('a tsconfig whose bases share bases level after level reads each once, not 
   const configs = { 'tsconfig.json': { extends: ['./a0.json', './b0.json'] } }
   for (let i = 0; i < levels; i++) {
     const next = i + 1 < levels ? { extends: [`./a${i + 1}.json`, `./b${i + 1}.json`] } : {}
-    configs[`a${i}.json`] = { ...next, compilerOptions: { target: `a${i}` } }
-    configs[`b${i}.json`] = { ...next, compilerOptions: { target: `b${i}` } }
+    for (const side of ['a', 'b']) configs[`${side}${i}.json`] = { ...next, compilerOptions: { target: `${side}${i}` } }
   }
   writeJson(tmp, configs)
   const started = performance.now()
@@ -2359,7 +2358,7 @@ test('scan carries the file new URL(\'<file>\', import.meta.url) names: code as 
 
 test('scan never carries an env file, or a name no bundle may carry, that new URL() names', withTmp((t, tmp) => {
   writeTree(tmp, {
-    'index.mjs': ["new URL('./.env', import.meta.url)", "new URL('./.env.production', import.meta.url)", "new URL('./prod.env', import.meta.url)", "new URL('./.npmrc', import.meta.url)", "new URL('./link.txt', import.meta.url)", "new URL('./data.bin', import.meta.url)"].join('\n'),
+    'index.mjs': ['.env', '.env.production', 'prod.env', '.npmrc', 'link.txt', 'data.bin'].map((name) => `new URL('./${name}', import.meta.url)`).join('\n'),
     '.env': 'API_KEY=secret\n',
     '.env.production': 'API_KEY=secret\n',
     'prod.env': 'API_KEY=secret\n',

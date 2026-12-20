@@ -118,6 +118,16 @@ export function packageLookup(baseDir, options) {
 
 export const NO_ENTRY = new Set(['ENOENT', 'ENOTDIR'])
 
+// Only an absent dir has no entries: one unreadable would drop files without a word.
+export function readdirOrEmpty(dir, host) {
+  try {
+    return host.readdir(dir)
+  } catch (err) {
+    if (NO_ENTRY.has(err?.code)) return []
+    throw err
+  }
+}
+
 export function lexists(p, host) {
   try {
     host.readlink(p)

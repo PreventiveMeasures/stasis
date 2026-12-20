@@ -184,15 +184,15 @@ test('classifyNativeCapture: a file no bundle may carry is skipped, not swept in
 })
 
 test('listing: an absent dir lists nothing, but an unreadable one is an error, not an empty dir', (t) => {
-  const failing = (code) => ({ readdir: () => { throw Object.assign(new Error(code), { code }) } })
-  t.assert.deepStrictEqual(listing('/pkg/ios', failing('ENOENT')), [])
-  t.assert.deepStrictEqual(listing('/pkg/ios', failing('ENOTDIR')), [])
+  const errno = (code) => Object.assign(new Error(code), { code })
+  const failing = (code) => ({ readdir: () => { throw errno(code) } })
+  for (const code of ['ENOENT', 'ENOTDIR']) t.assert.deepStrictEqual(listing('/pkg/ios', failing(code)), [], code)
   t.assert.throws(() => listing('/pkg/ios', failing('EACCES')), { code: 'EACCES' })
   const dirent = (name) => ({ name, isSymbolicLink: () => false, isDirectory: () => name === 'ios', isFile: () => name !== 'ios' })
   const fs = {
     readdir(dir) {
       if (dir === '/pkg') return [dirent('ios')]
-      throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+      throw errno('EACCES')
     },
     readFile: () => Buffer.from(''),
   }

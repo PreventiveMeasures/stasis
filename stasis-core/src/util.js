@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer'
 import { basename, dirname, extname, isAbsolute, join, normalize, posix, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 
-import { ARCHIVE_ALGORITHM, BUNDLE_FILE, CONFIG_FILE, EXECUTE_BITS, LOCK_FILE, MDX_FORMATS, NODE_FORMATS, STYLESHEET_FORMATS, hasNodeModulesSegment, isLockfileName, isNameOf, isPlainObject, splitNodeModulesPath } from './artifact-util.js'
+import { ARCHIVE_ALGORITHM, BUNDLE_FILE, CONFIG_FILE, EXECUTE_BITS, LOCK_FILE, MDX_FORMATS, NODE_FORMATS, STYLESHEET_FORMATS, hasNodeModulesSegment, isForbiddenFile, isLockfileName, isNameOf, isPlainObject, splitNodeModulesPath } from './artifact-util.js'
 import { diskHost } from './host.js'
 
 export * from './artifact-util.js'
@@ -88,6 +88,9 @@ export function isDotEnvFile(name) {
   const base = basename(name).toLowerCase()
   return base === '.env' || base.startsWith('.env.') || pathExt(base) === 'env'
 }
+
+// What a sweep (`new URL()` assets, the native capture) never takes: secrets, and a name no bundle may carry.
+export const isNeverSwept = (path) => isDotEnvFile(path) || isForbiddenFile(basename(path))
 
 // A dotted entry (`data.bin`) is rejected: a file with an extension is keyed by it and would never match.
 export function parseResourcesOption(label, resources) {

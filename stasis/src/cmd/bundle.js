@@ -554,8 +554,7 @@ export async function buildJsBundle({ cwd = process.cwd(), env = process.env, en
     if (root !== state.root) state = new State(baseDir, { ...stateOptions, env: { ...env, PROJECT_CWD: root } })
   }
   const root = ` at ${relative(baseDir, state.root) || '.'}${rootedBy(state.root, host, ', which can be removed if stale')}`
-  // Really, not only as spelled: an entry is taken as spelled, and one through a link (`pages/ext -> /elsewhere`) passes
-  // a lexical check, so a link out is refused as any file outside is (a resolved edge is real already).
+  // By real path too: an entry through a link out (`pages/ext -> /elsewhere`) passes a lexical check.
   const realRoot = realpathOr(state.root, host)
   const within = memoized((url) => {
     const path = fileURLToPath(url)

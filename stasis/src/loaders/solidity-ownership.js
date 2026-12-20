@@ -359,7 +359,7 @@ export function solidityOwnership(baseDir, { dirs = [], packages = [], host = di
   }
 
   // A link's dir and target take the filesystem's spelling (`lib` for `LIB`) before their owners are judged.
-  // `hops` counts every link one lookup follows, as the kernel's 40: per branch, links doubling a path were exponential.
+  // `hops` is shared by the whole lookup, capped at the kernel's 40: counted per branch, doubling links were exponential.
   const walk = (start, parts, hops) => {
     let cur = start
     for (const part of parts) {
