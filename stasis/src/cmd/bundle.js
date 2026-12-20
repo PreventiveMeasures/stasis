@@ -1937,13 +1937,14 @@ export async function buildVfsBundle({ lock, ...options } = {}) {
   return built
 }
 
-// `entriesOf` is read only where no lockfile installs cwd: a tree of each lockfile installing one of them.
+// `entriesOf` is read only where no lockfile installs cwd, for a tree of each lockfile installing one of them, or where
+// more than one does, to choose between Cargo.lock and the others.
 async function treeSpecs(name, project, cwd, { packageManager, packageManagerVersion, os, why, entriesOf }) {
   const { checkVersion, entryTrees, lockfileSpecs, packageManagerFor } = await import('../vfs-bundle/tree.js')
   const lockfiles = configuredLockfiles(name, cwd, project)
   if (lockfiles === undefined) {
     const trees = packageManager === undefined && packageManagerVersion === undefined ? entryTrees(name, project, cwd, entriesOf, { os, why }) : undefined
-    return trees ?? [{ packageManager: packageManagerFor(name, project, cwd, { packageManager, packageManagerVersion, os, why }), cwd, packageManagerVersion }]
+    return trees ?? [{ packageManager: packageManagerFor(name, project, cwd, { packageManager, packageManagerVersion, os, why, entriesOf }), cwd, packageManagerVersion }]
   }
   if (packageManager !== undefined) throw new Error(`${name}: packageManager is given, and ${CONFIG_FILE}'s lockfiles names the lockfiles to lay out`)
   checkVersion(name, { packageManager, packageManagerVersion })

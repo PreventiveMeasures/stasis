@@ -10,8 +10,8 @@ import { buildVfsBundle, configuredLockfiles, debugTimed, prismaClientsOf, readC
 import { bundleFormat } from '../cmd/output.js'
 import { ancestors } from '../loaders/paths.js'
 import { MAX_TAR_BYTES } from '../parse.js'
-import { checkAhead, defaultEntries, entriesTrees, entryPattern, expandEntries } from './entries.js'
-import { checkNonEmpty, checkTree, detectPackageManager, listsFile, lockfilesListed, lockfilesManagers, noLockfile, packageManagerOf, vfsHost } from './tree.js'
+import { checkAhead, defaultEntries, entriesOf, entriesTrees, entryPattern, expandEntries } from './entries.js'
+import { checkNonEmpty, checkTree, detectPackageManager, forEntries, listsFile, lockfilesListed, lockfilesManagers, noLockfile, packageManagerOf, vfsHost } from './tree.js'
 
 // As upstream's tree verification bounds a tarball's unpacked size.
 // Upstream's verification refuses anything else from GitHub.
@@ -108,7 +108,9 @@ async function listedPackageManager(list, { directory, entries, where }) {
   const linked = (entry) => listings[0].some((item) => item.path === entry && item.mode === SYMLINK)
   const below = entries?.some((entry) => !posixPathEscapes(entry) && (posix.normalize(entry).includes('/') || linked(posix.normalize(entry))))
   if (listed.length === 0 && !configured && !below) throw noLockfile(where, posix.resolve('/', directory || '.'))
-  return { listed: listed.length === 1 ? listed[0] : undefined, configured }
+  // As detection takes the entries' Cargo.lock, or the others, where more than one installs the directory.
+  const taken = forEntries(listed, () => entries)
+  return { listed: taken.length === 1 ? taken[0] : undefined, configured }
 }
 
 // The directory's own files, at their place in the repo, where its build reads nothing above it; else null, for the
@@ -220,7 +222,7 @@ async function repoTree(name, { github, sha, tag, branch, directory, path, clien
   // Where no lockfile installs the directory, those installing its entries: the build's to lay out.
   const trees = lockfiles === undefined && packageManager === undefined ? entriesTrees(name, opened.host, opened.cwd, options, where) : undefined
   if (lockfiles === undefined && packageManager === undefined && trees === undefined) {
-    found = detectPackageManager(where, opened.host, opened.cwd, { os: options.os })
+    found = detectPackageManager(where, opened.host, opened.cwd, { os: options.os, entriesOf: () => entriesOf(name, opened.host, opened.cwd, options) })
     if (found !== checked) checkAhead(name, found, options)
   }
   const detected = lockfiles === undefined && trees === undefined
