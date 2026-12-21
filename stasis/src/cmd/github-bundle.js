@@ -42,8 +42,7 @@ export async function githubBundleCommand({ cwd = process.cwd(), env = process.e
   const fetched = (tree) => {
     if (stamps(existsSync(resolve(cwd, lockAt(tree))))) pending = askedPublic(client, options.github)
   }
-  // buildGitHubBundle reads only whether a lockfile is asked for, refusing one but of a JS, Solidity or Rust bundle; it
-  // writes none.
+  // buildGitHubBundle reads only whether a lockfile is asked for; it writes none.
   const built = await withNpmToken(home, () => buildGitHubBundle({ ...options, lockfile: locks ? lockfile ?? LOCK_FILE : undefined, lock: env.EXODUS_STASIS_LOCK || undefined, client }, { fetched }))
   const { directory, bundle } = built
   const { format: configured, bundleFile } = built.configured ?? {}
@@ -53,7 +52,7 @@ export async function githubBundleCommand({ cwd = process.cwd(), env = process.e
   const lockAbs = resolve(cwd, lockTarget)
   const label = relative(resolve(cwd), lockAbs)
   const present = existsSync(lockAbs)
-  if (present && locks && built.writeOnly) throw new Error(`githubBundleCommand: ${label} is there, and no lockfile is read for a Solidity or Rust build: remove it to write it anew`)
+  if (present && locks && built.writeOnly) throw new Error(`githubBundleCommand: ${label} is there, and no lockfile is read for a non-JS build: remove it to write it anew`)
   // Before the lockfile is read: it takes the bundle's repo.
   if (stamps(present)) await stampPrivateRepos(client, bundle, pending)
   // Before anything is written: the build, and the lockfile it writes, take what the one there alone attests.

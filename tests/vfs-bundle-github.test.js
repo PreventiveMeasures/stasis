@@ -1170,7 +1170,7 @@ test('stasis github-bundle writes the lockfile of the Solidity bundle of a Solde
   const lock = Lockfile.parse(await readFile(join(tmp, 'x.json'), 'utf8'))
   t.assert.deepStrictEqual([[...lock.entries], { ...lock.repo }], [['src/A.sol'], { github: GITHUB, directory: '', commit: SHA }])
   // Without entries, of what the listings tell: the one there refused, nothing written.
-  await t.assert.rejects(githubBundleCommand({ cwd: tmp, github: GITHUB, sha: SHA, client: fakeClient(repo), output: 'again.br', lockfile: 'x.json' }), /^Error: githubBundleCommand: x\.json is there, and no lockfile is read for a Solidity or Rust build: remove it to write it anew$/u)
+  await t.assert.rejects(githubBundleCommand({ cwd: tmp, github: GITHUB, sha: SHA, client: fakeClient(repo), output: 'again.br', lockfile: 'x.json' }), /^Error: githubBundleCommand: x\.json is there, and no lockfile is read for a non-JS build: remove it to write it anew$/u)
   t.assert.deepStrictEqual((await readdir(tmp)).toSorted(), ['out.br', 'x.json'])
 })
 

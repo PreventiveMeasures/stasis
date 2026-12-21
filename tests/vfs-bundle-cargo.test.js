@@ -449,9 +449,9 @@ test('--lockfile-only writes a Rust bundle\'s lockfile where none is, the same o
   for (const [crate, { integrity }] of bundle.modules) t.assert.equal(lock.modules.get(crate).integrity, integrity, crate)
   t.assert.ok(lock.modules.get('vendor/cfg-if').integrity.startsWith('sha256-'))
   // One there is not read, but refused.
-  await t.assert.rejects(bundleCommand({ cwd: laidOut, entries: ENTRIES, deptree: true, env: {}, lockfileOnly: true }), { message: 'bundleCommand: stasis.lock.json is there, and no lockfile is read for a Solidity or Rust build: remove it to write it anew' })
-  await t.assert.rejects(bundleCommand({ cwd: onDisk, entries: ENTRIES, env: {}, lockfile: 'stasis.lock.json', output: 'again.br' }), { message: 'bundleCommand: stasis.lock.json is there, and no lockfile is read for a Solidity or Rust build: remove it to write it anew' })
-  await t.assert.rejects(githubBundleCommand({ cwd: github, env: {}, github: GITHUB, sha: SHA, packageManager: 'cargo', client: fakeClient(files), entries: ENTRIES, lockfile: 'stasis.lock.json', output: 'again.br' }), { message: 'githubBundleCommand: stasis.lock.json is there, and no lockfile is read for a Solidity or Rust build: remove it to write it anew' })
+  await t.assert.rejects(bundleCommand({ cwd: laidOut, entries: ENTRIES, deptree: true, env: {}, lockfileOnly: true }), { message: 'bundleCommand: stasis.lock.json is there, and no lockfile is read for a non-JS build: remove it to write it anew' })
+  await t.assert.rejects(bundleCommand({ cwd: onDisk, entries: ENTRIES, env: {}, lockfile: 'stasis.lock.json', output: 'again.br' }), { message: 'bundleCommand: stasis.lock.json is there, and no lockfile is read for a non-JS build: remove it to write it anew' })
+  await t.assert.rejects(githubBundleCommand({ cwd: github, env: {}, github: GITHUB, sha: SHA, packageManager: 'cargo', client: fakeClient(files), entries: ENTRIES, lockfile: 'stasis.lock.json', output: 'again.br' }), { message: 'githubBundleCommand: stasis.lock.json is there, and no lockfile is read for a non-JS build: remove it to write it anew' })
   t.assert.deepStrictEqual([onDisk, github].map((at) => readdirSync(at).includes('again.br')), [false, false], 'nothing written')
 }))
 

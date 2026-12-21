@@ -2024,11 +2024,19 @@ cliTest('CLI: bundle rejects --scope when entries are .php', async (t) => {
   t.assert.match(r.stderr, /--scope is only valid for JS bundles/)
 })
 
-cliTest('CLI: bundle rejects --lockfile when entries are .php', async (t) => {
-  const r = await runCli(['bundle', '--lockfile=stasis.lock.json', 'a.php'])
-  t.assert.equal(r.status, 1)
-  t.assert.match(r.stderr, /--lockfile is only valid for JS, \.sol and \.rs bundles/)
-})
+cliTest('CLI: bundle --lockfile writes a .php bundle\'s lockfile where none is, and refuses one there', withTmp(async (t, tmp) => {
+  writeFileSync(join(tmp, 'a.php'), "<?php\nrequire 'b.php';\n")
+  writeFileSync(join(tmp, 'b.php'), '<?php\necho 1;\n')
+  const bundled = () => runCli(['bundle', '--lockfile=stasis.lock.json', '--output=out.br', 'a.php'], { cwd: tmp })
+  const r = await bundled()
+  t.assert.equal(r.status, 0, r.stderr)
+  t.assert.deepStrictEqual(Object.keys(JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf8')).formats).toSorted(), ['a.php', 'b.php'])
+  rmSync(join(tmp, 'out.br'))
+  const again = await bundled()
+  t.assert.equal(again.status, 1)
+  t.assert.match(again.stderr, /stasis\.lock\.json is there, and no lockfile is read for a non-JS build: remove it to write it anew/u)
+  t.assert.ok(!existsSync(join(tmp, 'out.br')), 'nothing written')
+}))
 
 cliTest('CLI: bundle (php) exits non-zero and writes no output when there are unresolved includes', withTmp(async (t, tmp) => {
   const outPath = join(tmp, 'out.stasis.code.br')

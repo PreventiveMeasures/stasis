@@ -182,8 +182,8 @@ test('--lockfile-only writes a Solidity bundle\'s lockfile where none is, the sa
   t.assert.equal(lock.modules.get(dependency).integrity, bundle.modules.get(dependency).integrity)
   t.assert.ok(lock.modules.get(dependency).integrity.startsWith('sha256-'))
   // One there is not read, but refused.
-  await t.assert.rejects(bundleCommand({ cwd: laidOut, entries: ENTRIES, deptree: true, env: {}, lockfileOnly: true }), { message: 'bundleCommand: stasis.lock.json is there, and no lockfile is read for a Solidity or Rust build: remove it to write it anew' })
-  await t.assert.rejects(bundleCommand({ cwd: onDisk, entries: ENTRIES, env: {}, lockfile: 'stasis.lock.json', output: 'again.br' }), { message: 'bundleCommand: stasis.lock.json is there, and no lockfile is read for a Solidity or Rust build: remove it to write it anew' })
+  await t.assert.rejects(bundleCommand({ cwd: laidOut, entries: ENTRIES, deptree: true, env: {}, lockfileOnly: true }), { message: 'bundleCommand: stasis.lock.json is there, and no lockfile is read for a non-JS build: remove it to write it anew' })
+  await t.assert.rejects(bundleCommand({ cwd: onDisk, entries: ENTRIES, env: {}, lockfile: 'stasis.lock.json', output: 'again.br' }), { message: 'bundleCommand: stasis.lock.json is there, and no lockfile is read for a non-JS build: remove it to write it anew' })
   t.assert.ok(!readdirSync(onDisk).includes('again.br'), 'nothing written')
 }))
 
