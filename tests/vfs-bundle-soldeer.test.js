@@ -8,7 +8,10 @@ import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliCompressSync, brotliDecompressSync } from 'node:zlib'
 
+import { Bundle } from '@exodus/stasis-core/bundle'
+import { Lockfile } from '@exodus/stasis-core/lockfile'
 import { bundleCommand } from '../stasis/src/cmd/bundle.js'
+import { githubBundleCommand } from '../stasis/src/cmd/github-bundle.js'
 import { Vfs, buildVfsBundle, setCacheDir, suggestedEntries } from '../stasis/src/vfs-bundle.js'
 import { loadTree, vfsHost } from '../stasis/src/vfs-bundle/tree.js'
 import { fakeClient } from './vfs-bundle-github.helper.js'
@@ -156,6 +159,32 @@ test('stasis bundle --deptree of a Solidity build, which has no stasis lockfile,
     await bundleCommand({ cwd: checkout, entries: ENTRIES, deptree: true, env: { EXODUS_STASIS_LOCK: lock }, output: `${lock}.br` })
     t.assert.equal(brotliDecompressSync(readFileSync(join(checkout, `${lock}.br`))).toString('utf8'), oracles.plain, lock)
   }
+}))
+
+test('--lockfile-only writes a Solidity bundle\'s lockfile where none is, the same of soldeer.lock as of the dependencies folder, and reads none', withTmp(async (t, dir) => {
+  t.mock.method(console, 'warn', () => {})
+  const [laidOut, onDisk, github] = ['deptree', 'disk', 'github'].map((name) => join(dir, name))
+  await Promise.all([cp(join(fixture, 'project'), laidOut, { recursive: true }), cp(installed, onDisk, { recursive: true }), mkdir(github)])
+  // In this process, so the zip comes from the cache seeded above.
+  await bundleCommand({ cwd: laidOut, entries: ENTRIES, deptree: true, env: {}, lockfileOnly: true })
+  await bundleCommand({ cwd: onDisk, entries: ENTRIES, env: {}, lockfileOnly: true })
+  await githubBundleCommand({ cwd: github, env: {}, github: 'ExodusOSS/example', sha: 'a'.repeat(40), packageManager: 'soldeer', client: fakeClient(files), entries: ENTRIES, lockfile: 'stasis.lock.json', lockfileOnly: true })
+  const written = await readFile(join(laidOut, 'stasis.lock.json'), 'utf8')
+  t.assert.equal(await readFile(join(onDisk, 'stasis.lock.json'), 'utf8'), written)
+  const { repo: _repo, ...fromGithub } = JSON.parse(await readFile(join(github, 'stasis.lock.json'), 'utf8'))
+  t.assert.deepStrictEqual(fromGithub, JSON.parse(written))
+  t.assert.deepStrictEqual(readdirSync(laidOut).toSorted(), [...readdirSync(join(fixture, 'project')), 'stasis.lock.json'].toSorted(), 'no bundle written')
+  // The bundle's entries and dependency, held to soldeer.lock's checksum.
+  const lock = Lockfile.parse(written)
+  const bundle = Bundle.parse(oracles.plain)
+  t.assert.deepStrictEqual([[...lock.entries], [...lock.modules.keys()]], [[...bundle.entries], [...bundle.modules.keys()]])
+  const dependency = 'dependencies/stasis-sol-lib-1.0.0'
+  t.assert.equal(lock.modules.get(dependency).integrity, bundle.modules.get(dependency).integrity)
+  t.assert.ok(lock.modules.get(dependency).integrity.startsWith('sha256-'))
+  // One there is not read, but refused.
+  await t.assert.rejects(bundleCommand({ cwd: laidOut, entries: ENTRIES, deptree: true, env: {}, lockfileOnly: true }), { message: 'bundleCommand: stasis.lock.json is there, and no lockfile is read for a non-JS build: remove it to write it anew' })
+  await t.assert.rejects(bundleCommand({ cwd: onDisk, entries: ENTRIES, env: {}, lockfile: 'stasis.lock.json', output: 'again.br' }), { message: 'bundleCommand: stasis.lock.json is there, and no lockfile is read for a non-JS build: remove it to write it anew' })
+  t.assert.ok(!readdirSync(onDisk).includes('again.br'), 'nothing written')
 }))
 
 test("stasis bundle --deptree --add holds what the bundle there records to the tree, a Soldeer zip's checksum, of a package it bundles none of too", withTmp(async (t, checkout) => {

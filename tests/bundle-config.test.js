@@ -919,9 +919,9 @@ test('bundlePlan builds JS, Solidity and Rust entries apart, a build of each lan
   t.assert.deepStrictEqual(withRust.builds.map((build) => build.entries), [['src/a.js'], ['rs/src/lib.rs', 'rs/src/main.rs'], ['src']])
   t.assert.deepStrictEqual(bundlePlan({ cwd: tmp, entries: ['rs/src/lib.rs', 'src/A.sol'], values: {} }).builds.map((build) => build.entries), [['rs/src/lib.rs'], ['src/A.sol']])
   t.assert.throws(() => bundlePlan({ cwd: tmp, entries: ['src/a.js', 'rs/src/lib.rs'], values: { 'cargo-features': 'x' } }), { message: "--cargo-features is only valid for Rust bundles, and src/a.js is not of one: give each language's entries' options apart, in stasis.config.json's entries" })
-  // A flag of one language alone, or a lockfile, which no Solidity bundle has: refused.
+  // A flag of one language alone: refused. A lockfile is the union's.
   t.assert.throws(() => bundlePlan({ cwd: tmp, entries: ['src/a.js', 'src/A.sol'], values: { conditions: 'x' } }), { message: "--conditions is only valid for JS bundles, and src/A.sol is not of one: give each language's entries' options apart, in stasis.config.json's entries" })
-  t.assert.throws(() => bundlePlan({ cwd: tmp, entries: ['src/a.js', 'src/A.sol'], values: { lockfile: 'l.json' } }), { message: '--lockfile is only valid for JS bundles' })
+  t.assert.equal(bundlePlan({ cwd: tmp, entries: ['src/a.js', 'src/A.sol', 'rs/src/lib.rs'], values: { lockfile: 'l.json' } }).lockfile, 'l.json')
   // Other languages together still not.
   writeTree(tmp, { 'x.php': '<?php\n' })
   t.assert.throws(() => bundlePlan({ cwd: tmp, entries: ['src/a.js', 'x.php'], values: {} }), /^Error: bundle entries must all be \.sol, .* or mix \.js\/.*, \.sol and \.rs$/u)

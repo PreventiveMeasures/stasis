@@ -28,7 +28,7 @@ stasis github-bundle (owner/name[/path]|--github=owner/name [--directory=path]) 
 | `--package-manager-version` | With `--package-manager` only: the version whose layout to reproduce. Otherwise the root `package.json`'s `packageManager` pin, else pnpm 10.33.4, yarn 1.22.22, npm 11.21.0 (never pinned by `packageManager`), Soldeer 0.12.0 or cargo 1.99.0 (never pinned: a `rust-toolchain` pins the compiler, and cargo 1.94 to 1.99 vendor alike). |
 | `--no-lazy` | Fetch and unpack every package the tree installs before the build. Without it, a pnpm or npm tree is lazy, see [Lazy](#lazy---no-lazy). |
 | `--generate=prisma` / `--no-generate` | Generate every project's Prisma Client (and Pothos types) first, warning of what can't be generated; or none. Without either, those of the projects the entries reach are generated, silently. See [Prisma](#prisma). |
-| `--lockfile=path` | The [local lockfile](#local-lockfile) of a JS bundle, instead of the default name. Written if missing, as by [`stasis bundle --lockfile`](bundle.md#companion-lockfile---lockfile). |
+| `--lockfile=path` | The [local lockfile](#local-lockfile), instead of the default name. Written if missing, as by [`stasis bundle --lockfile`](bundle.md#companion-lockfile---lockfile). |
 | `--lockfile-only` | Write only the [local lockfile](#local-lockfile), as [`stasis bundle --lockfile-only`](bundle.md#companion-lockfile---lockfile) does. Not with `--output` or `--brotli-quality`; refused before anything is fetched. |
 | `--output` / `-o` | Where to write. Default: a name after the repo and commit, see [Output](#output). `-` streams to stdout. |
 | `--format=(br\|tgz)` | Write a `stasis.code.br` (`br`) or a [`.stasis.tgz`](file-formats.md#stasistgz) (`tgz`). Default: the repo's `stasis.config.json` `format`, else from `--output`'s name (`tgz` for `stasis.tgz` or `<name>.stasis.tgz`), else that of the repo's `bundleFile`, else `br`. Refused if it disagrees with the repo's `format` or `--output`'s name, with `--brotli-quality` for a tgz, or with `--lockfile-only`. |
@@ -467,8 +467,9 @@ directory. Its name carries the commit, so a build of another commit isn't
 checked against it.
 
 If it's missing, `--lockfile` and `--lockfile-only` write it; without either,
-nothing is written. If present, a JS build is checked against it by the lock
-mode `EXODUS_STASIS_LOCK` gives, `frozen` by default:
+nothing is written. A build with entries other than JS is held to none, so
+either is refused if it's present. If present, a JS build is checked against it
+by the lock mode `EXODUS_STASIS_LOCK` gives, `frozen` by default:
 
 | Mode | Behavior |
 | - | - |

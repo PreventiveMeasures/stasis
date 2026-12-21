@@ -1601,7 +1601,7 @@ async function buildResolvedJsBundle({ cwd = process.cwd(), env = process.env, e
   return { bundle, lockfile: deferredLockfile(bundle), stateBuilt: false, root: baseDir }
 }
 
-function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, manifests, scope, lockfile, conditions, mainFields, platforms, metro, vite, metroResolver, babel, babelAliases, jsx, flow, typescript, tsconfig, resources, define, packageJSON, next, cargo, cargoFeatures, cargoNoDefaultFeatures, cargoAllFeatures, cargoWorkspace, cargoTarget, cargoManifests, host = diskHost, fetched, partial = false }) {
+function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, manifests, scope, conditions, mainFields, platforms, metro, vite, metroResolver, babel, babelAliases, jsx, flow, typescript, tsconfig, resources, define, packageJSON, next, cargo, cargoFeatures, cargoNoDefaultFeatures, cargoAllFeatures, cargoWorkspace, cargoTarget, cargoManifests, host = diskHost, fetched, partial = false }) {
   if (!nonEmpty(entries)) throw new Error(`${name}: at least one entry file is required`)
   const dirError = directoryEntryError(entries, cwd, host, { fetched })
   if (dirError !== null) throw new Error(`${name}: ${dirError}`)
@@ -1613,7 +1613,7 @@ function classifyEntries(name, { cwd = process.cwd(), entries, mappingFile, mani
   const on = {
     mapping: mappingFile, manifests, cargo, 'cargo-features': nonEmpty(cargoFeatures), 'cargo-no-default-features': cargoNoDefaultFeatures,
     'cargo-all-features': cargoAllFeatures, 'cargo-workspace': cargoWorkspace, 'cargo-target': cargoTarget, 'cargo-manifests': cargoManifests, scope: scope !== undefined,
-    lockfile: lockfile !== undefined, conditions: nonEmpty(conditions), flow, typescript, mainFields: mainFields !== undefined,
+    conditions: nonEmpty(conditions), flow, typescript, mainFields: mainFields !== undefined,
     metro: metro || nonEmpty(platforms), vite, jsx, 'package-json': packageJSON, next, resources: nonEmpty(resources), define: parseDefine(name, define).size > 0,
   }
   for (const [only, what, flags] of LANGUAGE_FLAGS) {
@@ -1664,6 +1664,9 @@ function deferredLockfile(bundle) {
   return () => (lockfile ??= Lockfile.fromBundle(now, (file, content) => bundledIntegrity(content, formats.get(file))))
 }
 
+// A non-JS build's lockfile, of its bundle, where one is asked for: written, never held to one there.
+const lockedOf = (built, locks) => (locks && built.lockfile === undefined ? { ...built, lockfile: deferredLockfile(built.bundle) } : built)
+
 // For a build without a State; packed as `stasis add` packs them.
 function withExtra(built, cwd, { outputs = [], resources, host = diskHost, name = 'bundle' }) {
   const config = readConfigFile(name, cwd, host)
@@ -1696,10 +1699,10 @@ function withExtra(built, cwd, { outputs = [], resources, host = diskHost, name 
   return { ...built, bundle, ...(lockfile && extraLock && { lockfile: () => lockfile().merge(extraLock()) }) }
 }
 
-// Not yet pinned.
-async function buildOfKind(kind, { name, cwd, outputsAt = () => [], extra = true, ...options }) {
+// Not yet pinned. `locks`: a lockfile is asked for, which a non-JS build has only then.
+async function buildOfKind(kind, { name, cwd, outputsAt = () => [], extra = true, locks = false, ...options }) {
   const withExtraOf = (built, resources) => (extra ? withExtra(built, cwd, { outputs: outputsAt(resolve(cwd)), resources }) : built)
-  if (kind !== 'js') return withExtraOf({ bundle: await KINDS[kind].build({ ...options, cwd }), root: resolve(cwd) })
+  if (kind !== 'js') return withExtraOf(lockedOf({ bundle: await KINDS[kind].build({ ...options, cwd }), root: resolve(cwd) }, locks))
   const built = await buildJs({ ...options, cwd, entries: withNextEntries(name, options.entries, cwd, { define: scannedDefine(options), next: options.next }), extra, outputsAt })
   return built.stateBuilt ? built : withExtraOf(built, options.resources)
 }
@@ -1944,8 +1947,9 @@ export async function buildVfsBundle({ lock, ...options } = {}) {
   const built = await buildFromLockfile('buildVfsBundle', host, options)
   const { bundle, accounts, root } = built
   const at = posix.join(root, LOCK_FILE)
-  const held = heldOf({ bundle, lockfile: () => built.lockfile, accounts }, root, { env: { EXODUS_STASIS_LOCK: lock }, host, at, label: posix.relative('/', at) })
-  held.loads(bundle, { at: posix.join(root, BUNDLE_FILE) })
+  // A non-JS build is held to none.
+  const held = heldOf({ bundle, lockfile: built.writeOnly ? undefined : () => built.lockfile, accounts }, root, { env: { EXODUS_STASIS_LOCK: lock }, host, at, label: posix.relative('/', at) })
+  held?.loads(bundle, { at: posix.join(root, BUNDLE_FILE) })
   return built
 }
 
@@ -2021,7 +2025,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   const vfsJs = vfs !== undefined && pms.some((pm) => pm.kind === 'js')
   const prismaGeneration = generate?.includes('prisma') ? 'asked' : !vfsJs ? null : generate === undefined && generatePrisma ? 'detected' : 'off'
   const kinds = builds.map((build) => {
-    const kind = checkVfsOptions(name, { ...build, lockfile: options.lockfile, cwd, host: project })
+    const kind = checkVfsOptions(name, { ...build, cwd, host: project })
     checkKind(name, kind, packageManagers)
     return kind
   })
@@ -2114,7 +2118,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
         voided ??= { error }
         continue
       }
-      for (const one of built.map((each) => withEntryReason(each, build.reason, build.metroTool))) {
+      for (const one of built.map((each) => lockedOf(withEntryReason(each, build.reason, build.metroTool), options.lockfile !== undefined))) {
         // Rooted at cwd, where `stasis bundle` detects its repo.
         if (repo === undefined && !one.stateBuilt) one.bundle.repo ??= detectRepo(cwd, host)
         builts.push(one)
@@ -2140,7 +2144,7 @@ async function buildFromLockfile(name, project, { vfs, packageManager, cwd = '/'
   const unpacked = unpackedOf(tree)
   // Built when first read: `stasis github-bundle` and `stasis bundle --deptree` read it for --lockfile alone.
   let lock
-  return { bundle, get lockfile() { return (lock ??= lockfile && withAttested(lockfile(), bundle)) }, stats: { ...tree.stats, unpacked }, packageManager: packageManagers.length === 1 ? packageManagers[0] : undefined, packageManagers, root, accounts, accountsOf: (modules) => pinFromTree({ modules }, root, tree, realOf), builds: built.builds, builts: built.builts }
+  return { bundle, get lockfile() { return (lock ??= lockfile && withAttested(lockfile(), bundle)) }, writeOnly: kinds.some((kind) => kind !== 'js'), stats: { ...tree.stats, unpacked }, packageManager: packageManagers.length === 1 ? packageManagers[0] : undefined, packageManagers, root, accounts, accountsOf: (modules) => pinFromTree({ modules }, root, tree, realOf), builds: built.builds, builts: built.builts }
 }
 
 // `to` is a Lockfile or a Bundle: a build's lockfile, taken before its bundle was pinned, with the bundle's.
@@ -2226,7 +2230,7 @@ export async function bundleCommand({ cwd = process.cwd(), output, format: asked
   const target = output ?? relative(resolve(cwd), join(root, bundleFileOf(format)))
 
   let { bundle } = built
-  // Only a JS bundle has a lockfile (classifyEntries refuses one for the others).
+  // A non-JS build is held to no lockfile.
   const { held } = built
   const mode = held?.lock
   const locks = lockfile !== undefined || lockfileOnly
@@ -2313,7 +2317,8 @@ export async function bundleCommand({ cwd = process.cwd(), output, format: asked
   }
 }
 
-function heldOf({ bundle, lockfile: built, accounts }, root, { cwd, env, lockfile, add, host = diskHost, at, label }) {
+// `writeOnly`: a non-JS build's lockfile, written only where there is none.
+function heldOf({ bundle, lockfile: built, accounts }, root, { cwd, env, lockfile, add, host = diskHost, at, label, writeOnly = false }) {
   if (!built) return undefined
   // The lock mode and EXODUS_STASIS_LOCK_FILE of a run at `root` that writes a bundle, as a build does.
   const config = new Config({ env: { EXODUS_STASIS_LOCK: env.EXODUS_STASIS_LOCK, EXODUS_STASIS_LOCK_FILE: env.EXODUS_STASIS_LOCK_FILE }, bundle: 'replace' })
@@ -2324,6 +2329,7 @@ function heldOf({ bundle, lockfile: built, accounts }, root, { cwd, env, lockfil
   const given = Boolean(env.EXODUS_STASIS_LOCK) || config.lock !== DEFAULT_LOCK
   const lock = given || add || host.stat(at) === null ? config.lock : 'frozen'
   label ??= relative(resolve(cwd), at)
+  if (writeOnly && host.stat(at) !== null) throw new Error(`bundleCommand: ${label} is there, and no lockfile is read for a non-JS build: remove it to write it anew`)
   const hold = (other, options) => heldToLockfile(other, at, label, lock, { host, ...options })
   const fresh = hold(built, { bundle, accounts })
   // As `stasis run --lock=frozen --bundle=load` loads it, the config read without the bundle paths and format it names.
@@ -2353,7 +2359,7 @@ export function heldToLockfile(built, lockAbs, label, mode, { host = diskHost, b
   if (mode !== 'add' && mode !== 'frozen' && mode !== 'none') return undefined
   const text = readFileSyncMaybe(dirname(lockAbs), basename(lockAbs), 'utf-8', host)
   if (text === null && mode !== 'frozen') return undefined
-  // A build of none (a Solidity one) is held to nothing.
+  // A build of none (a non-JS one) is held to nothing.
   const fresh = built()
   if (fresh === undefined) return undefined
   if (text === null) throw new Error(`${label} isn't there, and lock = frozen holds the build to it`)
@@ -2420,8 +2426,10 @@ async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, ou
     if (set) throw new TypeError(`bundleCommand: ${set[0]} can't be combined with builds (each build sets its own)`)
   }
   const asked = (builds ?? [{}]).map((build) => ({ ...entryOptionsOf({ ...options, ...build }), policy: build.policy, reason: parseEntryReason('bundleCommand: builds', build.reason), ...(build.metroTool === true && { metroTool: true }), cwd, env }))
-  // --lockfile-only asks for a lockfile as --lockfile does: only a JS bundle has one.
-  const kinds = asked.map((plan) => classifyEntries('bundleCommand', { ...plan, lockfile: lockfile ?? (lockfileOnly ? LOCK_FILE : undefined) }))
+  // --lockfile-only asks for a lockfile as --lockfile does.
+  const locked = lockfile ?? (lockfileOnly ? LOCK_FILE : undefined)
+  const kinds = asked.map((plan) => classifyEntries('bundleCommand', plan))
+  const writeOnly = kinds.some((kind) => kind !== 'js')
   const plans = asked.map(viteResolved)
   const outputsAt = (root) => [output ?? join(root, bundleFileOf(formatAt?.(root))), lockfile].filter((file) => file !== undefined && file !== '-').map((file) => resolve(cwd, file))
   // With `builds`, `extra` is the bundle's, not any build's: added to their union.
@@ -2432,18 +2440,18 @@ async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, ou
     const [{ createClient }, { stampPrivateRepos }] = await Promise.all([import('@preventive/upstream/github.js'), import('../vfs-bundle/github.js')])
     client ??= createClient({ token: envGithubToken(env) ?? null })
     const built = await withNpmToken(home, () => buildFromLockfile('bundleCommand', diskHost, {
-      cwd: resolve(cwd), lockfile, lazy: false, client,
+      cwd: resolve(cwd), lockfile: locked, lazy: false, client,
     }, { env, plan: { builds: plans, bundleExtra }, outputsAt, refuseInstalled: true, why: '--deptree lays out the dependencies from a lockfile' }))
     console.warn(unpackedSummary(built.stats))
     await stampPrivateRepos(client, built.bundle)
     root = built.root
-    // A lockfile of JS builds alone, as unionOfBuilds has one.
-    union = { bundle: built.bundle, lockfile: kinds.every((kind) => kind === 'js') ? () => built.lockfile : undefined, accounts: built.accounts, accountsOf: built.accountsOf, builds: built.builds, builts: built.builts }
+    // A lockfile of JS builds alone, as unionOfBuilds has one, unless one is asked for.
+    union = { bundle: built.bundle, lockfile: !writeOnly || locked !== undefined ? () => built.lockfile : undefined, accounts: built.accounts, accountsOf: built.accountsOf, builds: built.builds, builts: built.builts }
   } else {
     const builts = []
     for (const [i, plan] of plans.entries()) {
       // eslint-disable-next-line no-await-in-loop -- one build at a time, in the order its warnings read
-      builts.push(withEntryReason(await buildOfKind(kinds[i], { ...plan, name: 'bundleCommand', outputsAt, extra: !bundleExtra }), plan.reason, plan.metroTool))
+      builts.push(withEntryReason(await buildOfKind(kinds[i], { ...plan, name: 'bundleCommand', outputsAt, extra: !bundleExtra, locks: locked !== undefined }), plan.reason, plan.metroTool))
     }
     // A State-built JS bundle's paths are relative to the project's root at or above cwd.
     root = builts[0].root
@@ -2455,5 +2463,5 @@ async function buildOfCommand({ cwd = process.cwd(), env = process.env, home, ou
     union = pinnedOf(union, root)
     assertPolicies('bundleCommand', { builds: plans, builts, bundle: union.bundle, root })
   }
-  return { ...union, root, held: heldOf(union, root, { cwd, env, lockfile, add }) }
+  return { ...union, root, held: heldOf(union, root, { cwd, env, lockfile, add, writeOnly }) }
 }

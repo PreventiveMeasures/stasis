@@ -8,7 +8,10 @@ import { delimiter, dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliDecompressSync } from 'node:zlib'
 
+import { Bundle } from '@exodus/stasis-core/bundle'
+import { Lockfile } from '@exodus/stasis-core/lockfile'
 import { buildRustBundle, bundleCommand } from '../stasis/src/cmd/bundle.js'
+import { githubBundleCommand } from '../stasis/src/cmd/github-bundle.js'
 import { buildGitHubBundle, buildVfsBundle, setCacheDir, suggestedEntries } from '../stasis/src/vfs-bundle.js'
 import { cargoRoot } from '../stasis/src/vfs-bundle/cargo.js'
 import { loadTree, vfsHost } from '../stasis/src/vfs-bundle/tree.js'
@@ -425,6 +428,32 @@ test('buildVfsBundle with cargo takes the features it is given, as a build from 
   t.assert.equal((await build({ cargoNoDefaultFeatures: true })).bundle.serialize(), oracles.plain)
   await t.assert.rejects(build({ cargoFeatures: ['x'] }), /features: no package selected has "x"/u)
 })
+
+test('--lockfile-only writes a Rust bundle\'s lockfile where none is, the same of Cargo.lock as of vendor/, and reads none', withTmp(async (t, dir) => {
+  t.mock.method(console, 'warn', () => {})
+  const [laidOut, onDisk, github] = ['deptree', 'disk', 'github'].map((name) => join(dir, name))
+  await Promise.all([cp(join(fixture, 'project'), laidOut, { recursive: true }), cp(installed, onDisk, { recursive: true }), mkdir(github)])
+  // In this process, so the .crate files come from the cache seeded above.
+  await bundleCommand({ cwd: laidOut, entries: ENTRIES, deptree: true, env: {}, lockfileOnly: true })
+  await bundleCommand({ cwd: onDisk, entries: ENTRIES, env: {}, lockfileOnly: true })
+  await githubBundleCommand({ cwd: github, env: {}, github: GITHUB, sha: SHA, packageManager: 'cargo', client: fakeClient(files), entries: ENTRIES, lockfile: 'stasis.lock.json', lockfileOnly: true })
+  const written = await readFile(join(laidOut, 'stasis.lock.json'), 'utf8')
+  t.assert.equal(await readFile(join(onDisk, 'stasis.lock.json'), 'utf8'), written)
+  const { repo, ...fromGithub } = JSON.parse(await readFile(join(github, 'stasis.lock.json'), 'utf8'))
+  t.assert.deepStrictEqual([fromGithub, repo], [JSON.parse(written), { github: GITHUB, directory: '', commit: SHA }])
+  t.assert.deepStrictEqual(readdirSync(laidOut).toSorted(), [...readdirSync(join(fixture, 'project')), 'stasis.lock.json'].toSorted(), 'no bundle written')
+  // The bundle's entries and crates, each held to Cargo.lock's checksum.
+  const lock = Lockfile.parse(written)
+  const bundle = Bundle.parse(oracles.plain)
+  t.assert.deepStrictEqual([[...lock.entries], [...lock.modules.keys()]], [[...bundle.entries], [...bundle.modules.keys()]])
+  for (const [crate, { integrity }] of bundle.modules) t.assert.equal(lock.modules.get(crate).integrity, integrity, crate)
+  t.assert.ok(lock.modules.get('vendor/cfg-if').integrity.startsWith('sha256-'))
+  // One there is not read, but refused.
+  await t.assert.rejects(bundleCommand({ cwd: laidOut, entries: ENTRIES, deptree: true, env: {}, lockfileOnly: true }), { message: 'bundleCommand: stasis.lock.json is there, and no lockfile is read for a non-JS build: remove it to write it anew' })
+  await t.assert.rejects(bundleCommand({ cwd: onDisk, entries: ENTRIES, env: {}, lockfile: 'stasis.lock.json', output: 'again.br' }), { message: 'bundleCommand: stasis.lock.json is there, and no lockfile is read for a non-JS build: remove it to write it anew' })
+  await t.assert.rejects(githubBundleCommand({ cwd: github, env: {}, github: GITHUB, sha: SHA, packageManager: 'cargo', client: fakeClient(files), entries: ENTRIES, lockfile: 'stasis.lock.json', output: 'again.br' }), { message: 'githubBundleCommand: stasis.lock.json is there, and no lockfile is read for a non-JS build: remove it to write it anew' })
+  t.assert.deepStrictEqual([onDisk, github].map((at) => readdirSync(at).includes('again.br')), [false, false], 'nothing written')
+}))
 
 test('buildVfsBundle with cargo puts `repo` on the Bundle', async (t) => {
   t.mock.method(console, 'warn', () => {})
