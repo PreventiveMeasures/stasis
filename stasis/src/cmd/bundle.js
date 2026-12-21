@@ -1908,11 +1908,11 @@ async function builtByRoot(builder, build, entries, rootOf, args) {
 
 const innermost = (dirs, path) => dirs.filter((dir) => isPathWithin(dir, path)).reduce((inner, dir) => (inner === undefined || isPathWithin(inner, dir) ? dir : inner), undefined)
 
-// As `stasis bundle` takes JS and Solidity entries given together: built apart, then merged.
+// As `stasis bundle` takes JS, Solidity and Rust entries given together: built apart, then merged.
 export function entryParts(entries, cwd, host) {
   if (!Array.isArray(entries) || entries.some((entry) => typeof entry !== 'string')) return [entries]
-  const parts = Map.groupBy(entries, (entry) => KINDS.js.is(entry))
-  if (parts.size < 2 || !parts.get(false).every((entry) => isSolidityEntry(entry, cwd, host))) return [entries]
+  const parts = Map.groupBy(entries, (entry) => ['js', 'rust', 'sol'].find((kind) => KINDS[kind].is(entry, cwd, host)))
+  if (parts.size < 2 || parts.has(undefined)) return [entries]
   return [...parts.values()]
 }
 

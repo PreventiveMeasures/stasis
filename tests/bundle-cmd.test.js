@@ -6871,8 +6871,8 @@ cliTest('CLI: bundle writes a brotli-compressed Bundle for a .rs entry', withTmp
   t.assert.equal(parsed.imports.get('rust').get('src/main.rs').get('mod foo'), 'src/foo.rs')
 }))
 
-cliTest('CLI: bundle rejects mixing .rs and .js entries', async (t) => {
-  const r = await runCli(['bundle', 'a.rs', 'b.js'])
+cliTest('CLI: bundle rejects mixing .rs and .php entries', async (t) => {
+  const r = await runCli(['bundle', 'a.rs', 'b.php'])
   t.assert.equal(r.status, 1)
   t.assert.match(r.stderr, /bundle entries must all be \.sol/)
 })
