@@ -61,9 +61,10 @@ export const OPTION_FLAGS = {
 }
 // By entriesLanguage key, bundle.js's KINDS'.
 export const LANGUAGE_FLAGS = [
-  ['sol', '.sol', ['mapping', 'manifests']],
-  ['rust', 'Rust', ['cargo', 'cargo-features', 'cargo-no-default-features', 'cargo-all-features', 'cargo-workspace', 'cargo-target', 'cargo-manifests']],
-  ['js', 'JS', ['scope', 'lockfile', 'conditions', 'flow', 'typescript', 'mainFields', 'metro', 'vite', 'jsx', 'package-json', 'next', 'resources', 'define']],
+  [['sol'], '.sol', ['mapping', 'manifests']],
+  [['rust'], 'Rust', ['cargo', 'cargo-features', 'cargo-no-default-features', 'cargo-all-features', 'cargo-workspace', 'cargo-target', 'cargo-manifests']],
+  [['js'], 'JS', ['scope', 'conditions', 'flow', 'typescript', 'mainFields', 'metro', 'vite', 'jsx', 'package-json', 'next', 'resources', 'define']],
+  [['js', 'sol', 'rust'], 'JS, .sol and .rs', ['lockfile']],
 ]
 const flagText = (name, value) => (value === true ? `--${name}` : `--${name}=${value}`)
 const isStrings = (value) => typeof value === 'string' || (Array.isArray(value) && value.every((v) => typeof v === 'string'))
@@ -152,7 +153,7 @@ function buildOptions(values, lang) {
   options.platforms = [...new Set((values.platforms ?? []).flatMap((p) => p.split(',')).map((s) => s.trim()).filter(Boolean))]
   for (const [only, what, flags] of LANGUAGE_FLAGS) {
     // --platforms counts as --metro.
-    const flag = lang[only] ? undefined : flags.find((name) => (name === 'metro' ? metro || options.platforms.length > 0 : values[name]))
+    const flag = only.some((kind) => lang[kind]) ? undefined : flags.find((name) => (name === 'metro' ? metro || options.platforms.length > 0 : values[name]))
     if (flag !== undefined) throw new Error(`--${flag} is only valid for ${what} bundles`)
   }
   options.cargoFeatures = parseFeatureList(values['cargo-features'] ?? [])
@@ -184,7 +185,7 @@ function buildOptions(values, lang) {
 }
 
 function outputOptions(values, { js, sol, rust, mixed }) {
-  if ((values.lockfile || values['lockfile-only']) && !js) throw new Error(`--${values.lockfile ? 'lockfile' : 'lockfile-only'} is only valid for JS bundles`)
+  if ((values.lockfile || values['lockfile-only']) && !js && !sol && !rust && !mixed) throw new Error(`--${values.lockfile ? 'lockfile' : 'lockfile-only'} is only valid for JS, .sol and .rs bundles`)
   const deptree = Boolean(values.deptree)
   if (deptree && !js && !sol && !rust && !mixed) throw new Error('--deptree is only valid for JS, .sol and .rs bundles')
   // Each runs a program on the disk, where --deptree installs nothing.

@@ -2027,7 +2027,7 @@ cliTest('CLI: bundle rejects --scope when entries are .php', async (t) => {
 cliTest('CLI: bundle rejects --lockfile when entries are .php', async (t) => {
   const r = await runCli(['bundle', '--lockfile=stasis.lock.json', 'a.php'])
   t.assert.equal(r.status, 1)
-  t.assert.match(r.stderr, /--lockfile is only valid for JS bundles/)
+  t.assert.match(r.stderr, /--lockfile is only valid for JS, \.sol and \.rs bundles/)
 })
 
 cliTest('CLI: bundle (php) exits non-zero and writes no output when there are unresolved includes', withTmp(async (t, tmp) => {

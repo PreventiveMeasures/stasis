@@ -1161,17 +1161,17 @@ test("stasis github-bundle builds the repo as it is, whatever FOUNDRY_PROFILE th
   t.assert.deepStrictEqual(warn.mock.calls.map((call) => call.arguments[0]).filter((line) => /FOUNDRY|environment/u.test(line)), [])
 })
 
-test('stasis github-bundle refuses --lockfile for the Solidity bundle of a Soldeer it detects', async (t) => {
+test('stasis github-bundle writes the lockfile of the Solidity bundle of a Soldeer it detects where none is there, and reads none', async (t) => {
   const tmp = await mkdtemp(join(tmpdir(), 'stasis-vfs-bundle-github-detect-'))
   t.after(() => rm(tmp, { recursive: true, force: true }))
-  const client = fakeClient({ ...SOLDEER, 'src/A.sol': 'pragma solidity ^0.8.0;\n' })
-  await t.assert.rejects(githubBundleCommand({ cwd: tmp, github: GITHUB, sha: SHA, client, entries: ['src/A.sol'], output: 'out.br', lockfile: 'x.json' }), /^Error: buildGitHubBundle: --lockfile is only valid for JS bundles$/u)
-  t.assert.deepStrictEqual(methods(client), [], 'of .sol entries, before anything is fetched')
-  // Without entries, once the listings tell Soldeer, before the tree is fetched.
-  const listed = fakeClient({ ...SOLDEER, 'src/A.sol': 'pragma solidity ^0.8.0;\n' })
-  await t.assert.rejects(githubBundleCommand({ cwd: tmp, github: GITHUB, sha: SHA, client: listed, output: 'out.br', lockfile: 'x.json' }), /^Error: buildGitHubBundle: --lockfile is only valid for JS bundles$/u)
-  t.assert.deepStrictEqual(methods(listed), ['getRepoHead', 'compareCommits', 'listRepoDir'])
-  t.assert.deepStrictEqual(await readdir(tmp), [], 'nothing is written')
+  t.mock.method(console, 'warn', () => {})
+  const repo = { ...SOLDEER, 'src/A.sol': 'pragma solidity ^0.8.0;\n' }
+  await githubBundleCommand({ cwd: tmp, github: GITHUB, sha: SHA, client: fakeClient(repo), entries: ['src/A.sol'], output: 'out.br', lockfile: 'x.json' })
+  const lock = Lockfile.parse(await readFile(join(tmp, 'x.json'), 'utf8'))
+  t.assert.deepStrictEqual([[...lock.entries], { ...lock.repo }], [['src/A.sol'], { github: GITHUB, directory: '', commit: SHA }])
+  // Without entries, of what the listings tell: the one there refused, nothing written.
+  await t.assert.rejects(githubBundleCommand({ cwd: tmp, github: GITHUB, sha: SHA, client: fakeClient(repo), output: 'again.br', lockfile: 'x.json' }), /^Error: githubBundleCommand: x\.json is there, and no lockfile is read for a Solidity or Rust build: remove it to write it anew$/u)
+  t.assert.deepStrictEqual((await readdir(tmp)).toSorted(), ['out.br', 'x.json'])
 })
 
 test('buildGitHubBundle takes a file path holding what git allows, its directory still a repo directory', async (t) => {
@@ -1610,10 +1610,6 @@ test('stasis github-bundle writes the bundle and lockfile of the repo at the com
     t.assert.deepStrictEqual([...bundle.sources.keys()], ['src/a.js'])
     t.assert.deepStrictEqual({ ...bundle.repo }, { github: GITHUB, directory: '', commit: SHA })
     t.assert.deepStrictEqual([...Lockfile.parse(await readFile(join(tmp, 'out', 'b.lock.json'), 'utf8')).entries], ['src/a.js'])
-    // A Solidity bundle has no lockfile, which is said before anything is fetched.
-    const none = fakeClient({})
-    await t.assert.rejects(githubBundleCommand({ cwd: tmp, github: GITHUB, sha: SHA, packageManager: 'soldeer', client: none, entries: ['src'], lockfile: 'x.json' }), /^Error: buildGitHubBundle: --lockfile is only valid for JS bundles$/u)
-    t.assert.deepStrictEqual(none.calls, [])
     // Without a commit or entries, the default branch's head and what its package.json names.
     const warn = t.mock.method(console, 'warn', () => {})
     await githubBundleCommand({ cwd: tmp, github: GITHUB, packageManager: 'pnpm', client: fakeClient({ 'package.json': json({ name: 'p', version: '1.0.0', main: 'src/a.js' }), 'pnpm-lock.yaml': lockfile('.'), 'src/a.js': '' }), output: 'out/c.br' })
@@ -1643,10 +1639,6 @@ test('stasis github-bundle --lockfile-only writes the lockfile alone, the one it
   t.assert.equal(await readFile(join(tmp, 'ExodusOSS-example.aaaaaaa.stasis.lock.json'), 'utf8'), await readFile(join(tmp, 'only.lock.json'), 'utf8'))
   t.assert.equal(warn.mock.calls.at(-1).arguments[0], `[stasis] Locked 2 files in 1 package from ${GITHUB}@${SHA} to ExodusOSS-example.aaaaaaa.stasis.lock.json`)
   await rm(join(tmp, 'ExodusOSS-example.aaaaaaa.stasis.lock.json'))
-  // A Solidity bundle has none, which is said as of --lockfile.
-  const soldeer = fakeClient({})
-  await t.assert.rejects(githubBundleCommand({ cwd: tmp, github: GITHUB, sha: SHA, packageManager: 'soldeer', client: soldeer, entries: ['src'], lockfileOnly: true }), /^Error: buildGitHubBundle: --lockfile is only valid for JS bundles$/u)
-  t.assert.deepStrictEqual(soldeer.calls, [])
   // Refused before anything is fetched.
   const none = fakeClient({})
   const refused = [

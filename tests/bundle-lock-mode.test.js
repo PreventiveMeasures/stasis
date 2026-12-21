@@ -90,7 +90,7 @@ test('stasis bundle with no lock mode given holds the build to a stasis.lock.jso
   t.assert.ok(existsSync(join(dir, 'locks', 'app.lock.json')))
   t.assert.ok(!existsSync(lockPath))
   writeFileSync(join(dir, 'run.sh'), 'echo 1\n')
-  await t.assert.rejects(only({ entries: ['run.sh'] }), /^Error: bundleCommand: --lockfile is only valid for JS bundles$/u)
+  await t.assert.rejects(only({ entries: ['run.sh'] }), /^Error: bundleCommand: --lockfile is only valid for JS, \.sol and \.rs bundles$/u)
   for (const lock of ['ignore', 'none']) await t.assert.rejects(only({ lock }), { message: `bundleCommand: --lockfile-only: lock = ${lock} writes no lockfile` }) // eslint-disable-line no-await-in-loop -- one project
 }))
 

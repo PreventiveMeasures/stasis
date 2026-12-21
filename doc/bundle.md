@@ -120,8 +120,15 @@ checked against how it was installed.
 default `frozen`, it only checks an existing one. The bundle is still built and
 checked, so the lockfile is refused wherever the bundle would be.
 
+A Solidity or Rust build, alone or beside JS entries, is checked against no
+lockfile. `--lockfile` and `--lockfile-only` write its lockfile where none is
+there: one there is refused, never read (remove it to write it anew), and so is
+`frozen` given, which would hold the build to one. A `.php`, `.sh`/`.bash` or
+`.teal` bundle has no lockfile.
+
 ```sh
 stasis bundle --lockfile-only src/index.js   # writes stasis.lock.json, or checks the build against an existing one
+stasis bundle --lockfile-only src/lib.rs     # writes stasis.lock.json, refused if one is there
 ```
 
 ## Dependencies from the lockfile (`--deptree`)
@@ -1362,17 +1369,17 @@ entries, given together (`stasis bundle src/index.js src/Token.sol`) or by
 [entries](#entry-options-stasisconfigjson), are built apart and merged, their
 paths relative to the same root (at the cwd); a directory entry is Solidity's.
 A single-language flag (`--conditions`, `--mapping`, `--cargo-features`) is
-refused: set it per entry. `--lockfile` is refused. `--deptree` builds JS and
+refused: set it per entry. `--lockfile` is the union's. `--deptree` builds JS and
 Solidity entries of one JS lockfile's tree; Rust ones beside them need
 [`lockfiles`](github-bundle.md#several-lockfiles-lockfiles) naming each tree,
 each entry built of the tree that installs it.
 
 ```sh
-stasis bundle [--deptree] [--mapping=path/to/remappings(.txt|.toml)] [--manifests] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/(file.sol|dir) ...
+stasis bundle [--deptree] [--mapping=path/to/remappings(.txt|.toml)] [--manifests] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/(file.sol|dir) ...
 stasis bundle [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.php ...
 stasis bundle [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.(sh|bash) ...
 stasis bundle [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.teal ...
-stasis bundle [--deptree] [--cargo] [--cargo-features=a,b,pkg/c] [--cargo-no-default-features] [--cargo-all-features] [--cargo-workspace] [--cargo-target=(triple|host)] [--cargo-manifests] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.rs ...
+stasis bundle [--deptree] [--cargo] [--cargo-features=a,b,pkg/c] [--cargo-no-default-features] [--cargo-all-features] [--cargo-workspace] [--cargo-target=(triple|host)] [--cargo-manifests] [--lockfile=path/to/stasis.lock.json] [--lockfile-only] [--add] [--format=(br|tgz)] [--output=(path|-)] path/to/file.rs ...
 ```
 
 A Solidity directory entry stands for every `.sol` file under it
