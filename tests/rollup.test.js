@@ -13,7 +13,7 @@ const rollup = pluginTests({
   imported: (name) => new RegExp(`from '${name}'`),
   missing: /file not attested in bundle: file:.*\/src\/hello\.js/,
 })
-const { capture, load, fails, inFixture, cleanDir, defers } = rollup
+const { build, capture, load, fails, inFixture, cleanDir, defers, builtinsNotRedirected } = rollup
 
 describe('StasisRollup (spawned, concurrent)', { concurrency: CONCURRENCY }, () => {
   rollup.coreTests()
@@ -23,6 +23,14 @@ describe('StasisRollup (spawned, concurrent)', { concurrency: CONCURRENCY }, () 
   for (const [what, externals] of [['Node built-ins', ['node:constants', 'path']], ['user externals (electron)', ['electron']]]) {
     defers(`bundle=load defers ${what} to rollup instead of looking them up in the bundle`, externals, { STASIS_TEST_ROLLUP_EXTERNAL: JSON.stringify(externals) })
   }
+
+  builtinsNotRedirected("bundle=load does not follow a tampered bundle's edge for a built-in", {
+    async check(t, dir, env) {
+      const emitted = await build(t, dir, env)
+      for (const name of ['fs', 'node:fs']) t.assert.match(emitted, new RegExp(`from '${name}'`))
+      t.assert.doesNotMatch(emitted, /greet/)
+    },
+  })
 
   // src/ is out of scope, and still loads from disk.
   test('node_modules scope bundle=load serves the package from the bundle after node_modules is deleted', inFixture('nm', async (t, dir) => {
