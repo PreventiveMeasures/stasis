@@ -13,7 +13,8 @@ import { pack } from '@preventive/archive/tar.js'
 import { githubBundleCommand } from '../stasis/src/cmd/github-bundle.js'
 import { Vfs, buildGitHubBundle, buildVfsBundle, createVfsHost } from '../stasis/src/vfs-bundle.js'
 import { generatePrismaClients, generatedMiss, reachedProjects, withPrismaClients } from '../stasis/src/vfs-bundle/prisma.js'
-import { fakeClient, json } from './vfs-bundle-github.helper.js'
+import { fakeClient } from './vfs-bundle-github.helper.js'
+import { json } from './vfs.helper.js'
 import { captureWarningsAsync } from './warnings.helper.js'
 
 /* eslint-disable no-await-in-loop -- each case waits on its own build, in order, its warnings read after it */

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { cpSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -11,3 +11,9 @@ export const withTmp = (fn) => async (t) => {
     rmSync(dir, { recursive: true, force: true })
   }
 }
+
+// The same, in a copy of the directory `fixture`.
+export const withCopy = (fixture, fn) => withTmp((t, dir) => {
+  cpSync(fixture, dir, { recursive: true })
+  return fn(t, dir)
+})

@@ -5,7 +5,7 @@ import { brotliCompressSync, brotliDecompressSync } from 'node:zlib'
 
 import { buildBundle, bundleCommand } from '../stasis/src/cmd/bundle.js'
 import { withTmp } from './tmp.helper.js'
-import { lockfile } from './vfs-bundle-github.helper.js'
+import { lockfile } from './vfs.helper.js'
 
 // `stasis bundle` and the stasis.lock.json there: what it builds held to what the lockfile records,
 // by the lock mode the project's runs take (EXODUS_STASIS_LOCK, or frozen where stasis.config.json

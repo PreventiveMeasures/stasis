@@ -6,7 +6,7 @@ import { dirname, join, matchesGlob as nodeMatchesGlob, posix, relative } from '
 import { diskHost } from '@exodus/stasis-core/host'
 import { createVfsHost } from '../stasis/src/vfs-bundle.js'
 import { globSync, matchesGlob } from '../stasis/src/vfs-bundle/glob.js'
-import { vfsOf } from './vfs-bundle-github.helper.js'
+import { vfsOf } from './vfs.helper.js'
 
 // vfs-bundle/glob.js: Node's own fs.globSync and path.matchesGlob over a host's tree, here a Vfs
 // holding what a directory on disk holds, globbed as Node globs that.

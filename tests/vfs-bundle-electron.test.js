@@ -10,7 +10,7 @@ import { zip } from '@preventive/archive/zip.js'
 
 import { buildVfsBundle, setCacheDir } from '../stasis/src/vfs-bundle.js'
 import { electronInstalls, electronReleases } from '../stasis/src/vfs-bundle/electron.js'
-import { json, lockfile, vfsOf } from './vfs-bundle-github.helper.js'
+import { json, lockfile, vfsOf } from './vfs.helper.js'
 
 // The package and its zips are kept in the test's cache store, so nothing is fetched but where fetch is mocked.
 

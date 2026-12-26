@@ -9,7 +9,8 @@ import { State } from '@exodus/stasis-core/state'
 import { bundleCommand } from '../stasis/src/cmd/bundle.js'
 import { githubBundleCommand } from '../stasis/src/cmd/github-bundle.js'
 import { buildGitHubBundle } from '../stasis/src/vfs-bundle.js'
-import { fakeClient, json, lockfile } from './vfs-bundle-github.helper.js'
+import { fakeClient } from './vfs-bundle-github.helper.js'
+import { json, lockfile } from './vfs.helper.js'
 import { withTmp } from './tmp.helper.js'
 
 // A companion lockfile is built only once it is wanted: by --lockfile, or by a read of

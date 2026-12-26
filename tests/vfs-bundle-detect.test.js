@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import { posix } from 'node:path'
 
 import { Vfs, buildVfsBundle, loadNodeModules } from '../stasis/src/vfs-bundle.js'
-import { json, lockfile } from './vfs-bundle-github.helper.js'
+import { json, lockfile } from './vfs.helper.js'
 
 // Without a packageManager, @exodus/stasis/vfs-bundle takes the one whose lockfile installs cwd:
 // each supported one's, where that package manager would install cwd from, and only where exactly

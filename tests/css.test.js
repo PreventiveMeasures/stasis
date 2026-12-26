@@ -11,7 +11,8 @@ import { classifyExtension, classifyFormat } from '@exodus/stasis-core/util'
 import { buildBundle } from '../stasis/src/cmd/bundle.js'
 import { cssRequests, cssSpecifiers } from '../stasis/src/css.js'
 import { buildGitHubBundle } from '../stasis/src/vfs-bundle.js'
-import { fakeClient, json, lockfile } from './vfs-bundle-github.helper.js'
+import { fakeClient } from './vfs-bundle-github.helper.js'
+import { json, lockfile } from './vfs.helper.js'
 import { withTmp } from './tmp.helper.js'
 
 // A stylesheet is code, format `css`, and its imports are followed as webpack's css-loader follows them.

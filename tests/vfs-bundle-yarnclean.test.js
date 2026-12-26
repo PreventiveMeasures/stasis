@@ -8,7 +8,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { buildGitHubBundle, createVfsHost, loadNodeModules } from '../stasis/src/vfs-bundle.js'
 import { yarnclean } from '../stasis/src/vfs-bundle/yarnclean.js'
-import { HIDE_MINIMATCH, fakeClient, json, lockfile, vfsOf } from './vfs-bundle-github.helper.js'
+import { HIDE_MINIMATCH, fakeClient } from './vfs-bundle-github.helper.js'
+import { json, lockfile, vfsOf } from './vfs.helper.js'
 
 // vfs-bundle/yarnclean.js: the node_modules deptree lays out, cleaned by each .yarnclean in the
 // directory installed and above it as `yarn autoclean` cleans Yarn's, whatever installs it.

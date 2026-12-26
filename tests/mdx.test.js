@@ -12,7 +12,7 @@ import { classifyExtension, classifyFormat } from '@exodus/stasis-core/util'
 import { buildBundle } from '../stasis/src/cmd/bundle.js'
 import { parseMdx } from '../stasis/src/mdx.js'
 import { writeProject } from './fixture-archive.helper.js'
-import { json } from './vfs-bundle-github.helper.js'
+import { json } from './vfs.helper.js'
 import { withTmp } from './tmp.helper.js'
 
 const stasisDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'stasis')

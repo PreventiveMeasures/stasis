@@ -20,7 +20,8 @@ import { Vfs, buildGitHubBundle, buildVfsBundle, bundleFileBytes, suggestedEntri
 import { readStasisTgz } from '../stasis/src/parse.js'
 import { stampPrivateRepos } from '../stasis/src/vfs-bundle/github.js'
 import { HttpError } from '../stasis/src/validate.js'
-import { HEAD, HIDE_MINIMATCH, fakeClient, json, lockfile, vfsOf } from './vfs-bundle-github.helper.js'
+import { HEAD, HIDE_MINIMATCH, fakeClient } from './vfs-bundle-github.helper.js'
+import { json, lockfile, vfsOf } from './vfs.helper.js'
 import { NOT_UTF8_NPMRC, NPM_TOKEN, npmTokenVars, tokenHome, withoutNpmTokenVars } from './tokens.helper.js'
 
 // @exodus/stasis/vfs-bundle's buildGitHubBundle over a fake @preventive/upstream/github.js client

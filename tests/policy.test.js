@@ -14,7 +14,7 @@ import { State } from '@exodus/stasis-core/state'
 import { bundleCommand } from '../stasis/src/cmd/bundle.js'
 import { bundlePlan, readConfigEntries } from '../stasis/src/cmd/bundle-options.js'
 import { buildVfsBundle } from '../stasis/src/vfs-bundle.js'
-import { json, lockfile, vfsOf } from './vfs-bundle-github.helper.js'
+import { json, lockfile, vfsOf } from './vfs.helper.js'
 import { withTmp } from './tmp.helper.js'
 
 // stasis.config.json's allowedPaths / disallowedPaths / allowedModules / disallowedModules, at its

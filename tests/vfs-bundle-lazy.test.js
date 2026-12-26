@@ -12,7 +12,8 @@ import { Vfs, buildGitHubBundle, buildVfsBundle } from '../stasis/src/vfs-bundle
 import { inRounds, lazyView, packagesAsking, untouchedMemo } from '../stasis/src/vfs-bundle/lazy.js'
 import { Scan } from '../stasis/src/scan.js'
 import { githubBundleCommand } from '../stasis/src/cmd/github-bundle.js'
-import { HEAD, fakeClient, json } from './vfs-bundle-github.helper.js'
+import { HEAD, fakeClient } from './vfs-bundle-github.helper.js'
+import { json } from './vfs.helper.js'
 import { withTmp } from './tmp.helper.js'
 import { captureWarningsAsync } from './warnings.helper.js'
 
