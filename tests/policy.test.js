@@ -413,6 +413,7 @@ test('a file extra names, or a run reads, is held to the rules as the file it li
   configure(tmp, { disallowedPaths: ['secrets'] })
   const read = runCliSync(['run', '--bundle=add', '--fs=sync', 'r.js'], { cwd: tmp })
   t.assert.ok(read.stderr.includes(message), read.stderr)
+  t.assert.equal(read.status, 1)
   noBundle(t, tmp)
   // A State records the link's path, refused as it is recorded.
   t.assert.throws(() => stateIn(tmp, { lock: 'add' }).addFile(urlOf(tmp, 'src/link.js'), { inferFormat: false }), { message })
