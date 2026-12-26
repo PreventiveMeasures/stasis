@@ -5,7 +5,7 @@ import { diskHost } from '@exodus/stasis-core/host'
 import { JS_EXTENSIONS, toPosix } from '@exodus/stasis-core/util'
 import { WRAPPERS, branchFolder, parseDefine, walkFolded } from './define.js'
 import { isDir, isFile } from './resolve-typescript.js'
-import { getParser, literalSpec, syntaxErrors, walkAst } from './scan.js'
+import { getParser, literalSpec, requiredSpec, syntaxErrors, walkAst } from './scan.js'
 
 // `next build` takes an app's files by name: a `next.config.*` entry stands for them, found as Next 16 finds them
 // (find-pages-dir.js, route-discovery.js, next-app-loader, is-metadata-route.js, create-compiler-aliases.js), none run.
@@ -44,15 +44,13 @@ const isDotted = (name) => name.startsWith('.')
 export function mdxPluginsOf(program) {
   const named = new Set()
   walkAst(program, (node) => {
-    const spec = node.type === 'ImportDeclaration' || node.type === 'ImportExpression' ? literalSpec(node.source)
-      : node.type === 'CallExpression' && node.callee.type === 'Identifier' && node.callee.name === 'require' ? literalSpec(node.arguments[0])
-      : null
+    const spec = node.type === 'ImportDeclaration' || node.type === 'ImportExpression' ? literalSpec(node.source) : requiredSpec(node)
     if (MDX_PLUGINS.has(spec)) named.add(spec)
   })
   return named
 }
 
-const keyName = (key, computed) => (key.type === 'Identifier' && !computed ? key.name : literalSpec(key))
+export const keyName = (key, computed) => (key.type === 'Identifier' && !computed ? key.name : literalSpec(key))
 
 // The values `node` sets `name` to: an object literal's property, or an assignment to a member.
 export function setsOf(node, name) {
@@ -67,44 +65,47 @@ export function setsOf(node, name) {
 // each one's, all of which must agree; `remedy` follows each refusal.
 function settingOf(program, defines, { what, at, read, remedy, kinds }) {
   const fold = branchFolder(defines, program, { constants: true })
+  const undecided = (test) => new Error(`${what} by a test the build's defines don't decide (at offset ${test.start}): define what it tests${remedy ? `, or ${remedy}` : ''}`)
   const decided = (value) => {
-    while (WRAPPERS.has(value.type) || (value.type === 'ConditionalExpression' && fold?.(value) !== undefined)) {
-      value = WRAPPERS.has(value.type) ? value.expression : fold(value)[1]
-    }
-    if (value.type === 'ConditionalExpression') throw new Error(`${what} by a test the build's defines don't decide (at offset ${value.start}): define what it tests${remedy ? `, or ${remedy}` : ''}`)
-    return value
+    if (WRAPPERS.has(value.type)) return decided(value.expression)
+    if (value.type !== 'ConditionalExpression') return value
+    const taken = fold(value)
+    if (taken === undefined) throw undecided(value)
+    return decided(taken[1])
   }
   const refused = (value, as) => new Error(`${what} other than as ${as} (at offset ${value.start})${remedy ? `: ${remedy}` : ''}`)
   const values = []
   let branch
   const surely = walkFolded(fold, program, (node, within) => {
-    const sets = at(node, decided, refused)
+    const sets = at(node, decided)
     for (const set of sets) {
       values.push(read(decided(set), refused))
       branch ??= within
     }
     return sets.length > 0
   })
-  if (!surely && branch !== undefined) throw new Error(`${what} by a test the build's defines don't decide (at offset ${branch.start}): define what it tests${remedy ? `, or ${remedy}` : ''}`)
+  if (!surely && branch !== undefined) throw undecided(branch)
   const [first, ...rest] = values
   if (rest.some((value) => !isDeepStrictEqual(value, first))) throw new Error(`${what} to different ${kinds}${remedy ? `: ${remedy}` : ''}`)
   return first
 }
 
-// A literal list alone: any other can't be read without running it.
+// A literal list alone, each of its strings `valid`: any other can't be read without running it.
+function listIn(value, refused, as, valid) {
+  const list = value.type === 'ArrayExpression' ? value.elements.map(literalSpec) : []
+  if (list.length === 0 || !list.every(valid)) throw refused(value, as)
+  return list
+}
+
 function pageExtensionsOf(program, label, defines) {
-  const read = (value, refused) => {
-    const list = value.type === 'ArrayExpression' ? value.elements.map(literalSpec) : []
-    if (list.length === 0 || !list.every((ext) => ext && !/[/\\]/u.test(ext))) throw refused(value, 'a list of extensions')
-    return list
-  }
+  const read = (value, refused) => listIn(value, refused, 'a list of extensions', (ext) => ext && !/[/\\]/u.test(ext))
   const remedy = "name the app's entries instead"
   return settingOf(program, defines, { what: `${label} sets pageExtensions`, at: (node) => setsOf(node, 'pageExtensions'), read, remedy, kinds: 'lists' }) ?? DEFAULT_PAGE_EXTENSIONS
 }
 
 // `turbopack`'s object literal, or none: Next 16 reads no other key for it (`experimental.turbo` is gone).
 const TURBOPACK = 'turbopack'
-const isTurbopackMember = (node) => node.type === 'MemberExpression' && keyName(node.property, node.computed) === TURBOPACK
+const isTurbopackMember = (node) => node?.type === 'MemberExpression' && keyName(node.property, node.computed) === TURBOPACK
 // The values `node` sets `turbopack.<name>` to: in `turbopack`'s object, or by an assignment to it.
 const turbopackSets = (name, label) => (node, decided) => {
   const inObject = setsOf(node, TURBOPACK).flatMap((set) => {
@@ -114,8 +115,7 @@ const turbopackSets = (name, label) => (node, decided) => {
     }
     return setsOf(object, name)
   })
-  const assigned = node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression' && keyName(node.left.property, node.left.computed) === name && isTurbopackMember(node.left.object)
-  return assigned ? [...inObject, node.right] : inObject
+  return isTurbopackMember(node.left?.object) ? [...inObject, ...setsOf(node, name)] : inObject
 }
 
 // An alias's targets, tried in turn: a request, or `false` for an empty module.
@@ -123,9 +123,7 @@ function aliasTargets(value, refused) {
   if (value.type === 'Literal' && value.value === false) return [false]
   const one = literalSpec(value)
   if (one !== null) return [one]
-  const list = value.type === 'ArrayExpression' ? value.elements.map(literalSpec) : []
-  if (list.length === 0 || list.includes(null)) throw refused(value, 'string literals, `false`, a list of them or an object of them by condition')
-  return list
+  return listIn(value, refused, 'string literals, `false`, a list of them or an object of them by condition', (spec) => spec !== null)
 }
 
 // Each key's targets, or by condition its object's, in order.
@@ -165,11 +163,8 @@ export function turbopackAliasOf(aliases, spec, client) {
   return taken?.map((target) => (target === false || star === undefined ? target : target.replaceAll('*', star)))
 }
 
-function resolveExtensionsRead(value, refused) {
-  const list = value.type === 'ArrayExpression' ? value.elements.map(literalSpec) : []
-  if (list.length === 0 || !list.every((ext) => ext?.startsWith('.') && ext.length > 1 && !/[/\\]/u.test(ext))) throw refused(value, 'a list of extensions, each with its dot')
-  return list.map((ext) => ext.slice(1))
-}
+const resolveExtensionsRead = (value, refused) =>
+  listIn(value, refused, 'a list of extensions, each with its dot', (ext) => ext?.startsWith('.') && ext.length > 1 && !/[/\\]/u.test(ext)).map((ext) => ext.slice(1))
 
 // --next: what Turbopack resolves the app by beside its defaults, its config's `turbopack.resolveAlias` (each key's
 // `targets`, or its `conditions`' as [name, targets] pairs) and `resolveExtensions`, each null where unset.
@@ -230,35 +225,32 @@ export function nextAppFiles(name, configFile, { host = diskHost, define, shown 
   const ext = `\\.(?:${extensions.map((e) => RegExp.escape(e)).join('|')})$`
   const named = (names) => new RegExp(`^(?:${names.join('|')})${ext}`, 'u')
   const files = []
-  const add = (at, rel) => files.push(toPosix(relative(dir, join(at, rel))))
+  const add = (at, rels) => {
+    for (const rel of rels) files.push(toPosix(relative(dir, join(at, rel))))
+  }
   if (appDir !== undefined) {
     const anywhere = named(SEGMENT_FILES)
-    const atRoot = named(ROOT_FILES)
+    const atRoot = named(ROOT_FILES) // anchored, so of the app directory itself alone
     // A private folder (`_components`) is none of the app's routes, nor anything under it.
-    for (const rel of filesUnder(host, appDir, (part) => part.startsWith('_'))) {
-      const file = basename(rel)
-      if (anywhere.test(file) || (file === rel && atRoot.test(file))) add(appDir, rel)
-    }
+    add(appDir, filesUnder(host, appDir, (part) => part.startsWith('_')).filter((rel) => anywhere.test(basename(rel)) || atRoot.test(rel)))
   }
   if (pagesDir !== undefined) {
     const page = new RegExp(ext, 'u')
-    for (const rel of filesUnder(host, pagesDir)) {
-      if (page.test(rel) && !(rel.endsWith('.d.ts') && extensions.includes('ts'))) add(pagesDir, rel)
-    }
+    add(pagesDir, filesUnder(host, pagesDir).filter((rel) => page.test(rel) && !(rel.endsWith('.d.ts') && extensions.includes('ts'))))
   }
   const beside = dirname(appDir ?? pagesDir)
-  for (const file of filesIn(host, beside, named(BESIDE_FILES))) add(beside, file)
+  add(beside, filesIn(host, beside, named(BESIDE_FILES)))
   // The client's instrumentation: in src/, else beside the config, whichever has one.
   const client = named(['instrumentation-client'])
   for (const at of [join(dir, 'src'), dir]) {
     const found = filesIn(host, at, client)
-    for (const file of found) add(at, file)
+    add(at, found)
     if (found.length > 0) break
   }
   // A page by an extension of pageExtensions the scan can't follow (`.vue`).
   const other = files.find((file) => !JS_EXTENSIONS.has(extname(file)) && !DOCUMENT_EXTENSIONS.has(extname(file)))
   if (other !== undefined) throw new Error(`${name}: ${shown(join(dir, other))} is one of the app's entries by ${shown(configFile)}'s pageExtensions, and no JS/TS, MDX or Markdown file the scan can follow: name the app's entries instead`)
-  if (plugins.size > 0) for (const at of [dir, join(dir, 'src')]) for (const file of filesIn(host, at, MDX_COMPONENTS)) add(at, file)
+  if (plugins.size > 0) for (const at of [dir, join(dir, 'src')]) add(at, filesIn(host, at, MDX_COMPONENTS))
   if (nextra) {
     // As the scan reads them: `.md` as Markdown, `.mdx` as MDX.
     walkAst(program, (node) => {
@@ -268,14 +260,8 @@ export function nextAppFiles(name, configFile, { host = diskHost, define, shown 
     })
     const contents = NEXTRA_CONTENT.map((sub) => join(dir, sub)).filter((path) => isDir(path, host))
     if (contents.length > 1) throw new Error(`${name}: ${shown(configFile)}: its app has both ${contents.map(shown).join(' and ')}, of which nextra takes one: keep one`)
-    for (const content of contents) {
-      for (const rel of filesUnder(host, content, isDotted)) if (DOCUMENT_EXTENSIONS.has(extname(rel)) || NEXTRA_META.test(basename(rel))) add(content, rel)
-    }
-    if (appDir !== undefined) {
-      for (const rel of filesUnder(host, appDir, isDotted)) {
-        if ((NEXTRA_META.test(basename(rel)) && !NEXTRA_UNLISTED.test(rel)) || (rel === basename(rel) && NEXTRA_GLOBAL_META.test(rel))) add(appDir, rel)
-      }
-    }
+    for (const content of contents) add(content, filesUnder(host, content, isDotted).filter((rel) => DOCUMENT_EXTENSIONS.has(extname(rel)) || NEXTRA_META.test(basename(rel))))
+    if (appDir !== undefined) add(appDir, filesUnder(host, appDir, isDotted).filter((rel) => (NEXTRA_META.test(basename(rel)) && !NEXTRA_UNLISTED.test(rel)) || NEXTRA_GLOBAL_META.test(rel)))
   }
   return [...new Set(files)].toSorted()
 }

@@ -11,7 +11,7 @@ import { parseShard, serializeShard } from './shard.js'
 import { bundledIntegrity, canonicalizePath, inScope, sha512integrity, readFileSyncMaybe, noupsert, realContained, sourceBytes, writeFileAtomic } from './state-util.js'
 import { compressBundleText } from './brotli.js'
 import { parseBundleFile } from './bundle-file.js'
-import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, bundlerKey, isBundlerKey, keyParts, parseKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, consumerBase, entryKeyOf, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importEdges, importTargetsEqual, installedAccounts, LOCK_FILE, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, SPLIT_WASM, splitNodeModulesPath, splitSuffix, suffixedURLReason, toPosix, unionImports, upsert, upsertFormat, WASM_EXT, withFilledOf, withMetadataOf, attestsFormat, reconcileFormat, GENERIC_FORMATS, mdxFormat, stylesheetFormat } from './util.js'
+import { ATTESTED_METADATA, attestsAny, BUNDLE_FILE, bundlerKey, isBundlerKey, keyParts, parseKey, CODE_EXTENSIONS, CONFIG_FILE, EMPTY_MODULE_PATH, canObserveExecuteBits, classifyFormat, consumerBase, entryKeyOf, erasedTypeScriptFormat, hasNodeModulesSegment, heldToAccounts, importEdges, importTargetsEqual, installedAccounts, LOCK_FILE, mapFiles, memoized, mergeModuleMaps, isNativeArtifact, isPathWithin, isPlainObject, isStasisArtifactName, isStatFormat, isSubpackage, isTgzName, defaultBundleName, ROOT_FILES, TGZ_FILE, moduleFileKey, moduleInfo, narrowExecutable, nestedMap, nodeExtFormat, observeExecutable, relativeEscapes, sameAttested, sortedByPath, SPLIT_WASM, splitNodeModulesPath, splitSuffix, suffixedURLReason, toPosix, unionImports, upsert, upsertFormat, WASM_EXT, withFilledOf, withMetadataOf, attestsFormat, GENERIC_FORMATS, mdxFormat, stylesheetFormat } from './util.js'
 import { detectRepo, inNamespaceOf, invalidPackageConfig, isPackagesManifest, manifestIdentity, namedManifestOf, packageJSONStat, packageJSONText, packageRepo, readModuleManifest, scopeManifestOf, vendoredPackageOf } from './bundle-util.js'
 import { classifiedFiles, expandExtra, fileKind } from './add.js'
 import { linksOn, moduleExcluder } from './policy.js'
@@ -630,7 +630,7 @@ export class State {
 
     // findPackageJSON may land on a `{"type":"module"}` marker lacking name/version.
     const { dir: nmRoot, rel: nmRel } = this.#installedPackageOf(file) ?? {}
-    let pkgAbsolute, rootPkg, name, version, vendored, subpackage
+    let pkgAbsolute, rootPkg, name, version, nested
     if (nmRoot) {
       pkgAbsolute = resolve(this.root, nmRoot, 'package.json')
       rootPkg = pkgAbsolute === closestPkgAbsolute ? closestPkg : readPackageJSON(this.#host, pkgAbsolute)
@@ -638,10 +638,11 @@ export class State {
       assert.ok(name, `Missing name in ${this.relative(pkgAbsolute)}`)
       assert.ok(version, `Missing version in ${this.relative(pkgAbsolute)}`)
       const vendor = vendoredPackageOf(nmRel, name, this.#manifestsBelow(nmRoot))
-      vendored = vendor?.vendored
-      if (closestPkg !== undefined && closestPkgAbsolute !== pkgAbsolute && !vendor?.below) {
-        subpackage = this.#subpackageOf(nmRoot, nmRel, closestPkg, name)
-        const held = subpackage !== undefined && closestPkg.name !== undefined ? undefined : this.#heldManifest(nmRoot, nmRel, closestPkgAbsolute, closestPkg)
+      const { dir: sub, ...identity } = vendor?.vendored ?? {}
+      if (sub !== undefined) nested = { vendored: { [sub]: Object.freeze(identity) } }
+      else if (closestPkg !== undefined && closestPkgAbsolute !== pkgAbsolute && !vendor?.below) {
+        nested = this.#subpackageOf(nmRoot, nmRel, closestPkg, name)
+        const held = nested !== undefined && closestPkg.name !== undefined ? undefined : this.#heldManifest(nmRoot, nmRel, closestPkgAbsolute, closestPkg)
         if (held && !isPackagesManifest(held.file, held.pkg, rootPkg)) assert.fail(`Inconsistent data between ${held.file} and ${this.relative(pkgAbsolute)}`)
       }
     } else {
@@ -681,7 +682,7 @@ export class State {
     const repo = module.repo === undefined && rootPkg ? packageRepo(rootPkg) : undefined
     if (repo !== undefined) this.modules.set(dir, moduleInfo({ ...module, repo }))
 
-    return { absolute, file, dir, module: this.modules.get(dir), closestType, vendored, subpackage }
+    return { absolute, file, dir, module: this.modules.get(dir), closestType, nested }
   }
 
   // The innermost `node_modules/<name>` with a package.json: one without (a bundler's `dist/node_modules/.pnpm/…`) is a directory of the package around it.
@@ -717,7 +718,7 @@ export class State {
     if (closest.name !== undefined && !inNamespaceOf(closest.name, name)) return undefined
     const found = namedManifestOf(nmRel, this.#manifestsBelow(nmRoot))
     if (found === undefined || !isSubpackage(found.pkg.name, name, found.dir)) return undefined
-    return { dir: found.dir, ...manifestIdentity(found.pkg) }
+    return { subpackages: { [found.dir]: Object.freeze(manifestIdentity(found.pkg)) } }
   }
 
   addFile(url, options = {}) {
@@ -789,15 +790,14 @@ export class State {
     if (isEntry) this.entries.add(file)
     this.#record(located, source, { noun: 'File', half: asResource ? 'resources' : 'sources', format, reason, fsRead })
 
-    const known = format ? this.formats.get(file) : undefined
-    if (known !== undefined && known !== format && (GENERIC_FORMATS.has(known) || GENERIC_FORMATS.has(format))) this.formats.set(file, reconcileFormat(format, known, file))
-    else if (format) noupsert(this.formats, file, format)
+    const generic = GENERIC_FORMATS.has(format) || GENERIC_FORMATS.has(this.formats.get(file))
+    if (format) (generic ? upsertFormat : noupsert)(this.formats, file, format)
 
     if (!synthetic) this.#recordExecutable(file, absolute)
   }
 
   // In this order, as mergeShard carries on past a throw with what landed before it.
-  #record({ file, dir, module, vendored, subpackage }, bytes, { noun, half, format, reason = 'run', fsRead = false }) {
+  #record({ file, dir, module, nested }, bytes, { noun, half, format, reason = 'run', fsRead = false }) {
     const integrity = sha512integrity(bytes)
     noupsert(this.hashes, file, integrity)
     this.#filesCapturedThisRun.add(file)
@@ -827,11 +827,7 @@ export class State {
 
     if (!Object.hasOwn(module.files, rel)) module.files[rel] = integrity
     assert.equal(module.files[rel], integrity)
-    for (const [field, entry] of [['vendored', vendored], ['subpackages', subpackage]]) {
-      if (entry === undefined || Object.hasOwn(this.modules.get(dir)[field] ?? {}, entry.dir)) continue
-      const { dir: sub, ...identity } = entry
-      this.modules.set(dir, withMetadataOf(this.modules.get(dir), { [field]: { [sub]: Object.freeze(identity) } }))
-    }
+    if (nested !== undefined) this.modules.set(dir, withMetadataOf(this.modules.get(dir), nested))
     if (this.config.bundle) noupsert(this[half], file, bytes.toString(format === 'resource:base64' ? 'base64' : 'utf8'))
   }
 
@@ -1248,9 +1244,7 @@ export class State {
   // this.formats less a 'stat:*' the unified attestation upgraded, else the bundle fails its lockfile check at load.
   #formatsForBundle() {
     const merged = this.#mergedFormats()
-    const upgraded = ([file, format]) => isStatFormat(format) && merged.get(file) !== format
-    if (!this.formats.entries().some(upgraded)) return this.formats
-    return new Map(this.formats.entries().filter((entry) => !upgraded(entry)))
+    return new Map(this.formats.entries().filter(([file, format]) => !isStatFormat(format) || merged.get(file) === format))
   }
 
   #detectedRepo = memoized(() => detectRepo(this.root, this.#host))
@@ -1266,15 +1260,7 @@ export class State {
   }
 
   #bundle(half, contents, formats, { entries = this.entries, imports = this.imports } = {}) {
-    const modules = new Map()
-    for (const [dir, info] of this.modules) {
-      const files = Object.create(null)
-      for (const rel of Object.keys(info.files)) {
-        const content = contents.get(moduleFileKey(dir, rel))
-        if (content !== undefined) files[rel] = content
-      }
-      if (Object.keys(files).length > 0) modules.set(dir, moduleInfo({ ...info, files }))
-    }
+    const modules = new Map([...mapFiles(this.modules, (file) => contents.get(file))].filter(([, { files }]) => Object.keys(files).length > 0))
     return new Bundle({
       config: this.config.values,
       entries,
@@ -1343,7 +1329,7 @@ export class State {
     const realRoot = this.#host.realpath(this.root)
     const claims = this.#reasonClaims()
     const exists = memoized((rel) => packageJSONStat(this.#host, resolve(this.root, rel))?.isFile() ?? false)
-    const read = (rel) => {
+    const read = memoized((rel) => {
       const buf = readModuleManifest({ baseDir: this.root, realBase: realRoot, rel, host: this.#host })
       if (!buf) return null
       try {
@@ -1352,15 +1338,11 @@ export class State {
       } catch {
         return null
       }
-    }
+    })
     // By path, each manifest to add with the files it serves.
     const served = new Map()
-    const serve = (rel, of, buf) => {
-      if (this.#bundled(rel)) return
-      const known = served.get(rel)
-      if (known !== undefined) return void known.of.push(...of)
-      buf ??= read(rel)?.buf
-      if (buf !== undefined) served.set(rel, { buf, of: [...of] })
+    const serve = (rel, of) => {
+      if (!this.#bundled(rel) && read(rel) !== null) served.set(rel, [...(served.get(rel) ?? []), ...of])
     }
     for (const [dir, module] of this.modules) {
       const own = moduleFileKey(dir, 'package.json')
@@ -1373,7 +1355,7 @@ export class State {
         const nearest = this.#bundled(file) ? scopeManifestOf(file, dir, exists) : undefined
         if (nearest !== undefined) upsert(scopes, nearest, () => []).push(file)
       }
-      for (const [rel, of] of scopes) serve(rel, of, rel === own ? manifest.buf : undefined)
+      for (const [rel, of] of scopes) serve(rel, of)
     }
     for (const [url, picked] of redirects) {
       const rel = this.#canonicalFileMaybe(url)
@@ -1381,9 +1363,9 @@ export class State {
       if (rel !== undefined && of.length > 0) serve(rel, of)
     }
     // Derived BEFORE the adds below, so one fold's manifest can't count as another bucket's consumer evidence.
-    const toAdd = [...served].map(([rel, { buf, of }]) => ({ rel, buf, consumers: [...claims].filter(([, claimed]) => of.some((file) => claimed.has(file))).map(([who]) => who) }))
-    for (const { rel, buf, consumers } of toAdd) {
-      this.addFile(this.#urlOf(rel), { source: buf, reason: null })
+    const toAdd = [...served].map(([rel, of]) => ({ rel, consumers: [...claims].filter(([, claimed]) => of.some((file) => claimed.has(file))).map(([who]) => who) }))
+    for (const { rel, consumers } of toAdd) {
+      this.addFile(this.#urlOf(rel), { source: read(rel).buf, reason: null })
       for (const who of consumers) this.#recordReason(who, rel)
     }
   }
@@ -1413,7 +1395,7 @@ export class State {
 
     // A preload-cached stasis-core module: the resolve hook records the edge but the load hook never fires.
     const isStasisCoreFile = (file) => STASIS_CORE_FILE_RE.test(`/${file}`)
-    const imported = new Set(this.imports.values().flatMap((byParent) => byParent.values()).flatMap((specifiers) => specifiers.values()))
+    const imported = new Set(importEdges(this.imports).map(([, , , file]) => file))
     const stasisCoreMissing = [...imported].filter((file) => typeof file === 'string' && isStasisCoreFile(file) &&
       !this.hashes.has(file) && !this.#bundled(file) && inScope(this, this.#urlOf(file)))
     if (stasisCoreMissing.length === 0) return

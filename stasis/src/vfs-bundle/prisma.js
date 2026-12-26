@@ -6,6 +6,7 @@ import { compileFunction } from 'node:vm'
 import { NO_ENTRY, readJson } from '@exodus/stasis-core/bundle-util'
 import { CODE_EXTENSIONS, hasNodeModulesSegment, isPathWithin, isPlainObject, memoized, pathExt } from '@exodus/stasis-core/util'
 import { createVfs } from '@preventive/vfs'
+import { ancestors } from '../loaders/paths.js'
 import { isDir, isFile, loadTsconfigCompilerOptions } from '../resolve-typescript.js'
 import { getParser, literalSpec, syntaxErrors } from '../scan.js'
 import { projectView } from '../project-view.js'
@@ -406,9 +407,7 @@ const isPothosTypes = (text) => /^\uFEFF?\/\* eslint-disable \*\//u.test(text) &
 // A link on the way to `output`, which `prisma generate` writes through but stasis would replace. A file above it
 // fails, as it does there.
 function linkOnTheWay(host, output) {
-  const names = output.split('/').slice(1)
-  for (let i = 1; i <= names.length; i++) {
-    const at = `/${names.slice(0, i).join('/')}`
+  for (const at of [...ancestors(output)].toReversed().slice(1)) {
     let link
     try {
       link = host.readlink(at)
@@ -417,7 +416,7 @@ function linkOnTheWay(host, output) {
       throw error
     }
     if (link !== null) return `its output ${output} runs through the link ${at}, which stasis doesn't write through`
-    if (i < names.length && isFile(at, host)) throw new Error(`prisma: ${output} runs through the file ${at}`)
+    if (at !== output && isFile(at, host)) throw new Error(`prisma: ${output} runs through the file ${at}`)
   }
   return undefined
 }
@@ -587,6 +586,27 @@ export async function generatePrismaClients({ host, root, projects, strict = tru
 }
 /* eslint-enable no-await-in-loop */
 
+// The types Pothos would write at `output`, else `why` stasis doesn't generate them.
+function pothosOutput({ host, dir, path, generator, generators, dmmf, output }) {
+  if (hasNodeModulesSegment(output)) return { why: `its output ${output} is in node_modules, which stasis leaves as installed` }
+  // As `prisma generate` finds its bin, beside the project's `prisma`.
+  const pothos = installedPackage(host, dir, POTHOS_PACKAGE)
+  if (!POTHOS_VERSIONS.includes(pothos?.version)) return { why: `stasis generates as Pothos ${POTHOS_VERSIONS.at(-1)} to ${POTHOS_VERSIONS[0]} do, and ${pothos === null ? 'none is installed' : `${pothos.file} is ${pothos.version}`}` }
+  // As its generator requires it, from where the package really is.
+  const typescript = pothosPrints(pothos.version) ? installedPackage(host, host.realpath(posix.dirname(pothos.file)), 'typescript') : undefined
+  if (typescript !== undefined && !TYPESCRIPT_VERSIONS.includes(typescript?.version)) {
+    const range = `TypeScript ${TYPESCRIPT_VERSIONS.at(-1)} to ${TYPESCRIPT_VERSIONS[0]}`
+    return { why: `Pothos ${pothos.version} writes with TypeScript's printer, stasis as ${range} print, and ${typescript === null ? 'none is installed' : `${typescript.file} is ${typescript.version}`}` }
+  }
+  const { why, location } = pothosClient(generator, generators, path)
+  if (why !== undefined) return { why }
+  // Another value Pothos writes as JSON from 4.15.0, and before fails to print.
+  if (!['undefined', 'string'].includes(typeof generator.config.pluginPath)) throw new Error(`prisma: ${path}: generator ${generator.name}'s pluginPath is no string`)
+  const replaced = replacing(host, output)
+  if (replaced !== undefined) return { why: replaced }
+  return { version: pothos.version, types: pothosTypes({ version: pothos.version, dmmf, config: generator.config, location, output }) }
+}
+
 // Each client, then each Pothos's types, so that `outputs` lists them; why one isn't generated in `reasons` by its output.
 async function generateSchema({ host, dir, path, prisma, say, skip, reasons }) {
   const files = await readingSchema(path, () => schemaFilesAt(host, path))
@@ -640,42 +660,14 @@ async function generateSchema({ host, dir, path, prisma, say, skip, reasons }) {
       continue
     }
     const output = outputOf(generator, path)
-    const not = (why) => {
+    const { why, version, types } = pothosOutput({ host, dir, path, generator, generators: config.generators, dmmf, output })
+    if (why !== undefined) {
       reasons.set(output, why)
       skip(writer, why, committedOutput(host, generator, path))
-    }
-    if (hasNodeModulesSegment(output)) {
-      not(`its output ${output} is in node_modules, which stasis leaves as installed`)
       continue
     }
-    // As `prisma generate` finds its bin, beside the project's `prisma`.
-    const pothos = installedPackage(host, dir, POTHOS_PACKAGE)
-    if (!POTHOS_VERSIONS.includes(pothos?.version)) {
-      not(`stasis generates as Pothos ${POTHOS_VERSIONS.at(-1)} to ${POTHOS_VERSIONS[0]} do, and ${pothos === null ? 'none is installed' : `${pothos.file} is ${pothos.version}`}`)
-      continue
-    }
-    // As its generator requires it, from where the package really is.
-    const typescript = pothosPrints(pothos.version) ? installedPackage(host, host.realpath(posix.dirname(pothos.file)), 'typescript') : undefined
-    if (typescript !== undefined && !TYPESCRIPT_VERSIONS.includes(typescript?.version)) {
-      const range = `TypeScript ${TYPESCRIPT_VERSIONS.at(-1)} to ${TYPESCRIPT_VERSIONS[0]}`
-      not(`Pothos ${pothos.version} writes with TypeScript's printer, stasis as ${range} print, and ${typescript === null ? 'none is installed' : `${typescript.file} is ${typescript.version}`}`)
-      continue
-    }
-    const client = pothosClient(generator, config.generators, path)
-    if (client.why !== undefined) {
-      not(client.why)
-      continue
-    }
-    // Another value Pothos writes as JSON from 4.15.0, and before fails to print.
-    if (!['undefined', 'string'].includes(typeof generator.config.pluginPath)) throw new Error(`prisma: ${path}: generator ${generator.name}'s pluginPath is no string`)
-    const replaced = replacing(host, output)
-    if (replaced !== undefined) {
-      not(replaced)
-      continue
-    }
-    const types = pothosTypes({ version: pothos.version, dmmf, config: generator.config, location: client.location, output })
     // One file, at its output.
-    outputs.push({ dir: output, files: new Map([['', types]]), schema: path, generator: generator.name, prisma: prisma.version, pothos: pothos.version })
+    outputs.push({ dir: output, files: new Map([['', types]]), schema: path, generator: generator.name, prisma: prisma.version, pothos: version })
   }
   return outputs
 }

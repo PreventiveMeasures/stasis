@@ -441,7 +441,6 @@ export function loadComposerAutoload(baseDir) {
 
 // As Composer looks a class up, falling back past a prefix whose file is absent: an absent file is no hole.
 export function resolveClassFile(fqcn, autoload, baseDir) {
-  if (!autoload || !fqcn) return null
   const name = fqcn.replace(/^\\+/u, '')
   if (!name) return null
   const within = (dir, sub) => (dir ? `${dir}/${sub}` : sub)

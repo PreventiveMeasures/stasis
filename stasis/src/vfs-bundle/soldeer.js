@@ -42,8 +42,8 @@ function updatedRemappings(existing, deps, { regenerate, where }) {
     let found = false
     rest = rest.filter(([name, target]) => {
       const path = components(target).slice(0, 2)
-      const folder = path.at(-1)
-      const matches = folder === undefined || ['/', '.', '..'].includes(folder) ? false : folderMatches(dep, folder)
+      const folder = path.at(-1) ?? ''
+      const matches = folderMatches(dep, folder)
       if (matches === null) throw new Error(`${where}: "${name}=${target}" names ${folder}, which \`soldeer install\` may rewrite to dependencies/${dep.folder}`)
       if (!matches) return true
       lines.push(`${name}=${target.replaceAll(path.join('/').replace(/^\/\//u, '/'), `dependencies/${dep.folder}`)}`)

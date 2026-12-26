@@ -112,9 +112,7 @@ function nativePattern(node) {
 const NODE_GYP_BUILD = 'node-gyp-build'
 
 // `require('node-gyp-build')(__dirname)`, as bufferutil and utf-8-validate load their addon.
-const loadsPrebuilds = ({ callee, arguments: args }) =>
-  callee.type === 'CallExpression' && callee.callee.type === 'Identifier' && callee.callee.name === 'require' &&
-  literalSpec(callee.arguments[0]) === NODE_GYP_BUILD && args.length === 1 && args[0].type === 'Identifier' && args[0].name === '__dirname'
+const loadsPrebuilds = ({ callee, arguments: args }) => requiredSpec(callee) === NODE_GYP_BUILD && args.length === 1 && isNamed(args[0], '__dirname')
 
 // What code names to load or read without importing it: `require.resolve('x')`, its resolution recorded as a require()'s
 // is (a run observes it), and `new URL('./x.wasm', import.meta.url)`, the file it names carried whole, as a bundler
@@ -129,6 +127,8 @@ export const nodeConditions = (kind, extra) => (REQUIRE_KINDS.has(kind)
   : new Set(['node', 'import', 'module-sync', 'node-addons', ...extra]))
 
 const isNamed = (node, name) => node?.type === 'Identifier' && node.name === name
+// The literal `require('x')` names, null for any other node.
+export const requiredSpec = (node) => (node.type === 'CallExpression' && isNamed(node.callee, 'require') ? literalSpec(node.arguments[0]) : null)
 export const isImportMeta = (node, name) => node?.type === 'MemberExpression' && !node.computed && isNamed(node.property, name) &&
   node.object.type === 'MetaProperty' && isNamed(node.object.meta, 'import')
 
@@ -156,7 +156,7 @@ export function walkAst(node, fn) {
 
 // Off the AST, as type erasure drops a type-only statement (`import { type A }` still loads); oxc's records can't tell.
 // `references`: RESOLVE_KIND's and URL_KIND's specifiers too.
-function collectSpecifiers(program, defines = new Map(), typesOnly = () => false, references = true) {
+function collectSpecifiers(program, defines, typesOnly, references) {
   const specs = []
   for (const node of program.body) {
     if (node.type === 'ImportDeclaration') {
@@ -326,7 +326,7 @@ export class Scan {
   }
 
   #takeIn(url, scanned, queue) {
-    const { file, imports, unresolved, parseErrors, queued, loans = [] } = this.#oneInstance(url, scanned)
+    const { file, imports, unresolved, parseErrors, queued, loans } = this.#oneInstance(url, scanned)
     this.files.set(url, file)
     for (const e of file.edges) if ((e.native || e.asset) && e.child) this.#leaves.add(e.child)
     for (const [key, specMap] of imports) nestedMap(this.imports, key).set(url, specMap)
@@ -474,8 +474,8 @@ export class Scan {
   }
 
   #specifiersOf(file, result) {
-    const typesErased = () => result.strippedSource !== null || !this.keepsTypeImports?.(file)
-    return collectSpecifiers(result.parsed.program, this.defines, this.babel ? (node) => listsTypesOnly(node, result) && typesErased() : undefined, this.references)
+    const typesOnly = (node) => this.babel && listsTypesOnly(node, result) && (result.strippedSource !== null || !this.keepsTypeImports?.(file))
+    return collectSpecifiers(result.parsed.program, this.defines, typesOnly, this.references)
   }
 
   // True: an import tells --typescript and none refuses it; false: one refuses it or an entry doesn't parse; null: none.
@@ -498,7 +498,7 @@ export class Scan {
   #importTell(file, format, { kind, spec: given }) {
     const conditions = this.#conditionsOf(kind, format)
     const { spec, resolved } = this.#resolveEdge(file, given, conditions)
-    if (resolved.builtin || resolved.empty || resolved.excluded !== undefined) return null
+    if (resolved.builtin || resolved.empty || resolved.excluded) return null
     const isPath = isPathRequest(spec)
     if (resolved.path !== undefined) {
       if (this.excludes?.(resolved.path) !== undefined) return null
@@ -517,8 +517,7 @@ export class Scan {
       return { reason: 'MODULE_NOT_FOUND', target: () => this.customResolve.missTargets?.(file, spec, conditions) }
     }
     if (isBuiltin(spec)) return { builtin: true }
-    const excluded = this.#excludedPackage(file, spec)
-    if (excluded !== undefined) return { excluded }
+    if (this.#excludedPackage(file, spec)) return { excluded: true }
     try {
       const path = this.host.resolve(file, spec, conditions)
       return { url: pathToFileURL(path).toString(), path }
@@ -543,7 +542,7 @@ export class Scan {
 
   // A hint for the unresolved report only, never an edge. None where `spec` is `given` without its suffix and lands on a
   // module, which --typescript would refuse too (SUFFIXED_MODULE).
-  #typescriptCandidate(parentFile, spec, conditions, given = spec) {
+  #typescriptCandidate(parentFile, spec, conditions, given) {
     if (this.typescript) return null
     let url = null
     if (this.customResolve) url = this.typescriptResolve?.(parentFile, spec, conditions)?.url ?? null
@@ -575,15 +574,14 @@ export class Scan {
 
   // Before Node reads the package (a lazy tree fetches it); not for a self-reference, which goes through its own exports.
   #excludedPackage(parentFile, spec) {
-    if (this.excludes === null || isPathRequest(spec) || spec.startsWith('#')) return undefined
+    if (this.excludes === null || isPathRequest(spec) || spec.startsWith('#')) return false
     const name = packageName(spec)
     const dir = dirname(parentFile)
     const excluded = upsert(this.#excludedPackages, `${dir}\0${name}`, () => {
       const found = locatePackage(dir, name, this.host)
       return found !== null && this.excludes(join(found.pkgDir, 'package.json'), { installed: true }) !== undefined
     })
-    if (!excluded) return undefined
-    return ownPackage(parentFile, spec, this.host, readJson) === null ? EXCLUDED_REASON : undefined
+    return excluded && ownPackage(parentFile, spec, this.host, readJson) === null
   }
 
   // As Node loads it: under the format its name and package declare, or for a typeless .js/.ts the one Node detects.
@@ -839,7 +837,7 @@ export class Scan {
       // An `empty` edge is recorded but neither queued nor counted as unresolved.
       if (resolved.builtin) edges.push({ ...s, builtin: true })
       else if (resolved.empty) edges.push({ ...s, empty: true })
-      else if (resolved.excluded !== undefined) addMiss(s, resolved.excluded)
+      else if (resolved.excluded) addMiss(s, EXCLUDED_REASON)
       // An addon a require() resolves to, also as a package's main (napi-rs's `@swc/core-linux-x64-gnu`), and any WASM,
       // which an import instantiates but in the source phase. Not under a custom resolver, as addNatives.
       else if (resolved.url !== undefined) {

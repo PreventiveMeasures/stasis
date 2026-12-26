@@ -28,15 +28,13 @@ export function extractBashCalls(content) {
 
 export function resolveBashCall(ref, fromFile, { knownFiles, baseDir } = {}) {
   const present = (p) => Boolean(p) && isFileIn(p, knownFiles, baseDir)
-  // Null when it escapes baseDir or names baseDir itself.
-  const resolveRel = (r) => applyToDir(fromFile, r.split('/')) || null
-
   // An absolute path only if the project has it, so `/etc/...` is dropped.
   if (ref.startsWith('/')) {
     const stripped = ref.replace(/^\/+/u, '')
     return present(stripped) ? stripped : null
   }
-  const sibling = resolveRel(ref)
+  // Null when it escapes baseDir or names baseDir itself.
+  const sibling = applyToDir(fromFile, ref.split('/')) || null
   if (present(sibling)) return sibling
   // Bash and shellcheck take it from the cwd, so the root's.
   const fromRoot = applyToDir('', ref.split('/'))

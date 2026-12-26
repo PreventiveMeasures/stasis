@@ -47,9 +47,9 @@ if (isMainThread) {
   parentPort.on('message', ({ port, code: input, options }) => {
     try {
       // transformSync: the worker is already off the main thread, async only adds overhead
-      const { code, map } = babel.transformSync(input, options)
+      const { code } = babel.transformSync(input, options)
       // only plain data crosses the port -- a full Babel result carries non-cloneable state
-      port.postMessage({ result: { code, map } })
+      port.postMessage({ result: { code } })
     } catch (error) {
       port.postMessage({ error })
     }

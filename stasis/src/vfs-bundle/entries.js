@@ -2,7 +2,7 @@ import { join, normalize, posix, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { readJson, readText } from '@exodus/stasis-core/bundle-util'
-import { isAutoExcludedDir, isPathWithin, isPlainObject, memoized, posixPathEscapes, relativeEscapes } from '@exodus/stasis-core/util'
+import { isAutoExcludedDir, isPathWithin, isPlainObject, posixPathEscapes, relativeEscapes } from '@exodus/stasis-core/util'
 import { Vfs } from '@preventive/vfs'
 import { checkGenerate, checkVfsOptions, entryParts, fieldResolverFor, viteResolved } from '../cmd/bundle.js'
 import { configuredBuilds } from '../cmd/bundle-options.js'
@@ -128,15 +128,12 @@ function rustEntries(host, dir, options = {}) {
   const textOf = (at) => readText(host, join(real, at, 'Cargo.toml'))
   const top = textOf('.')
   if (top === null) return []
-  const root = { dir: '.', ...parseCargoManifest(top, 'Cargo.toml') }
-  const manifestAt = memoized((at) => {
-    const text = textOf(at)
-    if (text === null) return null
-    const file = posix.join(at, 'Cargo.toml')
-    return { ...parseCargoManifest(text, file, root), doc: readToml(text, file) }
-  })
+  const root = parseCargoManifest(top, 'Cargo.toml')
   const targetsOf = (at) => {
-    const { doc, package: { edition } } = manifestAt(at)
+    const file = posix.join(at, 'Cargo.toml')
+    const text = textOf(at)
+    const { edition } = parseCargoManifest(text, file, root).package
+    const doc = readToml(text, file)
     const pkg = doc.package
     const own = (rel) => posix.join(at, rel)
     const found = []

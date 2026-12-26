@@ -1,6 +1,5 @@
 import { join, posix } from 'node:path'
 
-import { readText } from '@exodus/stasis-core/bundle-util'
 import { isPathWithin } from '@exodus/stasis-core/util'
 import { isTomlTable, readToml } from '../loaders/toml.js'
 import { ancestors } from '../loaders/paths.js'
@@ -8,10 +7,8 @@ import { ancestors } from '../loaders/paths.js'
 // One that doesn't parse is left for the build to refuse.
 function manifestDoc(host, dir) {
   const file = join(dir, 'Cargo.toml')
-  const text = readText(host, file)
-  if (text === null) return null
   try {
-    return readToml(text, file)
+    return readToml(host.readFile(file).toString('utf8'), file)
   } catch {
     return null
   }

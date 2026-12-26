@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from 
 import { readRegularFileOrNull, readText } from '@exodus/stasis-core/bundle-util'
 import { diskHost } from '@exodus/stasis-core/host'
 import { canonicalizePath } from '@exodus/stasis-core/state-util'
-import { archiveIntegrity, fromEntries, isPlainObject, memoized, posixPathEscapes, relativeEscapes, toPosix, upsert } from '@exodus/stasis-core/util'
+import { archiveIntegrity, fromEntries, isPathWithin, isPlainObject, memoized, posixPathEscapes, toPosix, upsert } from '@exodus/stasis-core/util'
 
 import { LockfileError, linkCargo, parseCargoConfig, parseCargoLock, parseCargoManifest as readCargoManifest, readCargoVendor, resolveCargoFeatures } from '@preventive/lockfile/cargo.js'
 import { matches, parseVersion, parseVersionReq } from '@preventive/lockfile/rust-semver.js'
@@ -50,8 +50,6 @@ function manifestOf(text, doc, file, workspace) {
   const root = workspace?.cargo.workspace === undefined ? undefined : workspace.cargo
   const cargo = readNamed(file, () => readCargoManifest(text, isTomlTable(doc.workspace) ? undefined : root))
   const pkg = cargo.package
-  const lib = table(doc.lib)
-  const build = table(doc.package ?? doc.project)?.build
   const deps = new Map()
   for (const d of pkg?.dependencies ?? []) {
     const key = normName(d.name)
@@ -72,10 +70,10 @@ function manifestOf(text, doc, file, workspace) {
   }
   return {
     cargo,
-    package: pkg === undefined ? null : { name: pkg.name, version: pkg.version, edition: pkg.edition, build: typeof build === 'string' || build === false ? build : null },
+    package: pkg === undefined ? null : { name: pkg.name, version: pkg.version, edition: pkg.edition, build: pkg.build ?? null },
     resolver: cargo.workspace?.resolver ?? pkg?.resolver ?? null,
     isWorkspace: cargo.workspace !== undefined,
-    lib: { name: typeof lib?.name === 'string' ? lib.name : null, path: typeof lib?.path === 'string' ? lib.path : null, procMacro: pkg?.procMacro === true },
+    lib: { name: pkg?.lib.name ?? null, path: pkg?.lib.path ?? null, procMacro: pkg?.procMacro === true },
     deps,
   }
 }
@@ -163,9 +161,7 @@ function toolCwd(baseDir) {
   const root = parse(process.cwd()).root
   if (!home) return root
   if (baseDir === null) return home
-  const base = canonicalizePath(baseDir)
-  const homeAbs = canonicalizePath(home)
-  return homeAbs === base || homeAbs.startsWith(base.endsWith(sep) ? base : base + sep) ? root : home
+  return isPathWithin(canonicalizePath(baseDir), canonicalizePath(home)) ? root : home
 }
 
 // `$RUSTC` when set, as cargo honours it (a target only another toolchain knows, as Solana's).
@@ -203,12 +199,7 @@ export function resolutionFromMetadata(metadata, baseDir, { locate = null } = {}
   const relDir = (manifestPath) => {
     if (typeof manifestPath !== 'string') return null
     const dir = dirname(manifestPath)
-    for (const base of new Set([baseDir, realBase])) {
-      const rel = toPosix(relative(base, dir))
-      if (rel === '') return '.'
-      if (!relativeEscapes(rel)) return rel
-    }
-    return null
+    return projectRel(baseDir, dir) ?? projectRel(realBase, dir)
   }
   const dirOf = new Map()
   for (const p of metadata.packages ?? []) {
@@ -277,7 +268,7 @@ function vendorSource(configs) {
   const replaced = new Set(sources.values().map((s) => (s.replaceWith === null ? null : follow(s.replaceWith))).filter((d) => d !== null))
   return follow('crates-io') ?? (replaced.size === 1 ? [...replaced][0] : null)
 }
-const vendorRel = (baseDir, found) => projectRel(resolve(baseDir), found.config.abs, found.path)?.replace(/\/+$/u, '') || null
+const vendorRel = (baseDir, found) => projectRel(baseDir, found.config.abs, found.path)
 
 // A tree laid out from a lockfile holds crates.io's packages in vendor/ alone, as `cargo vendor` writes them.
 export function checkVendorDir(baseDir, from, files, configs = cargoConfigs(baseDir, from, files)) {
@@ -355,8 +346,6 @@ function retarget(graph, to) {
   const retargeted = (pkg) => ({ ...pkg, dependencies: pkg.dependencies.map((d) => (d.target === undefined ? d : { ...d, target: to(d.target) })) })
   return { ...graph, packages: fromEntries(Object.entries(graph.packages).map(([key, pkg]) => [key, retargeted(pkg)])) }
 }
-
-const NO_CFGS_SET = { names: new Set(), any: false }
 
 const unitKey = (featureCtx, platform) => `${featureCtx}|${platform}`
 export const TARGET_UNIT = unitKey('target', 'target')
@@ -448,7 +437,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     return null
   }
   const libPath = memoized((m) => targetFile(m, m.lib.path, 'src/lib.rs', 'lib path'))
-  const libName = (m) => normName(m.lib.name ?? m.package?.name ?? '')
   const buildScript = memoized((m) => targetFile(m, m.package.build, 'build.rs', 'build script'))
   const isTestTarget = (fileRel) => isTestTargetPath(packageFor(fileRel)?.dir ?? '.', fileRel)
   // An example, unlike a test or bench, isn't compiled with `cfg(test)`, but links the dev-dependencies too.
@@ -474,7 +462,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
       return []
     }
   }
-  const subdirs = (dir) => direntsOf(dir).filter((e) => e.isDirectory()).map((e) => (dir === '.' ? e.name : `${dir}/${e.name}`))
   // A symlinked copy counts too, unlike in exact().
   const vendored = memoized(() => {
     const index = { byName: new Map(), byLib: new Map() }
@@ -484,7 +471,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
       if (!m?.package) continue
       const entry = { version: m.package.version, dir: m.dir, git: checksumOf(m.dir)?.git ?? null }
       upsert(index.byName, normName(m.package.name), () => []).push(entry)
-      upsert(index.byLib, libName(m), () => []).push(entry)
+      upsert(index.byLib, m.lib.name, () => []).push(entry)
     }
     return index
   })
@@ -517,17 +504,14 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     verified.add(fileRel)
   }
   // A package checksum other than the one Cargo.lock locks is a copy of another crate, which cargo refuses to build.
-  const lockChecked = new Set()
-  const checkLocked = (m) => {
-    if (lockChecked.has(m.dir)) return
-    lockChecked.add(m.dir)
+  const checkLocked = memoized((m) => {
     const hex = checksumOf(m.dir)?.package
     const lk = hex ? lockfile() : null
     const locked = lk === null ? [] : lockKeysOf(lk, m).map((key) => lk.lock.packages[key].checksum).filter(Boolean)
     if (locked.length > 0 && !locked.includes(hex)) {
       throw new Error(`${m.dir}/.cargo-checksum.json: the package checksum of ${nameVersion(m)}, ${hex}, isn't the one ${lk.file} locks (${locked.join(', ')}): vendor it again`)
     }
-  }
+  })
   const buildWorkspaceRoot = memoized(() => {
     const pkg = entries.map(packageFor).find((m) => m && !isVendoredDir(m.dir))
     return pkg === undefined ? readManifest('.') : rootManifestOf(pkg)
@@ -565,28 +549,17 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
       })
     : null
   // In the order they apply: the cargo configs' (nearest first), then the workspace root manifest's.
-  const patchSources = memoized(() => {
+  const patches = memoized(() => {
     const root = buildWorkspaceRoot()
+    const listed = (patch, at, from) => Object.entries(patch).flatMap(([source, specs]) => Object.entries(specs).map(([name, spec]) => ({ source, crate: normName(name), by: spec.source, at, from })))
     return [
-      ...configs.map((c) => ({ patch: readNamed(c.file, () => parseCargoConfig([c.text])).patch, at: (path) => projectRel(baseAbs, c.abs, path), from: c.file })),
-      ...(root ? [{ patch: root.cargo.patch, at: (path) => manifestPath(root, path), from: root.file }] : []),
+      ...configs.flatMap((c) => listed(readNamed(c.file, () => parseCargoConfig([c.text])).patch, (path) => projectRel(baseAbs, c.abs, path), c.file)),
+      ...(root ? listed(root.cargo.patch, (path) => manifestPath(root, path), root.file) : []),
     ]
   })
-  const patchFor = (crate, r) => {
-    for (const { patch, at, from } of patchSources()) {
-      for (const [source, specs] of Object.entries(patch)) {
-        if (!patchesSource(source, r)) continue
-        for (const [name, spec] of Object.entries(specs)) {
-          if (normName(name) === crate) return { spec, dir: spec.source.type === 'path' ? at(spec.source.path) : null, from }
-        }
-      }
-    }
-  }
   const patchesSource = (source, r) => {
-    if (r.source === 'git') return r.origin !== null && canonicalUrl(source) === canonicalUrl(r.origin)
-    if (r.source !== 'registry') return false
-    if (r.origin === null) return source === 'crates-io' || CRATES_IO_INDEXES.has(canonicalUrl(source))
-    return source === r.origin || canonicalUrl(source) === canonicalUrl(r.origin)
+    if (r.origin !== null) return canonicalUrl(source) === canonicalUrl(r.origin)
+    return r.source === 'registry' && (source === 'crates-io' || CRATES_IO_INDEXES.has(canonicalUrl(source)))
   }
   const sourceKind = (source) => (source === undefined ? 'path' : (source.startsWith('git+') ? 'git' : 'registry'))
   const lockKeysOf = (lk, m) => {
@@ -626,20 +599,21 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     const crate = normName(request.package)
     const req = request.version
     const fits = (ver) => req === null || satisfies(ver, req)
-    const patch = patchFor(crate, request)
-    if (patch?.spec.source.type === 'path') {
-      if (patch.dir === null) {
+    const patch = patches().find((p) => p.crate === crate && patchesSource(p.source, request))
+    if (patch?.by.type === 'path') {
+      const dir = patch.at(patch.by.path)
+      if (dir === null) {
         warn(`[loader.cargo] ${patch.from} patches ${crate} with a path outside the bundle root`)
         return null
       }
-      const t = asPackage(patch.dir)
+      const t = asPackage(dir)
       // cargo uses a patch only where its version satisfies the requirement ("patch … was not used").
       if (t !== null && fits(t.package.version)) return t
       warn(t === null
-        ? `[loader.cargo] ${patch.from} patches ${crate} with ${patch.dir}, which holds no Cargo.toml with a [package]`
+        ? `[loader.cargo] ${patch.from} patches ${crate} with ${dir}, which holds no Cargo.toml with a [package]`
         : `[loader.cargo] ${patch.from}'s patch of ${crate} (${t.package.version}) doesn't satisfy ${who}'s requirement ${req}: not used`)
     }
-    const kind = patch?.spec.source.type === 'git' ? 'git' : request.source
+    const kind = patch?.by.type === 'git' ? 'git' : request.source
     // A copy without `.cargo-checksum.json` could be either.
     const candidates = (vendored().byName.get(crate) ?? []).filter((c) => c.git === null || c.git === (kind === 'git'))
     if (candidates.length === 0) return null
@@ -778,13 +752,11 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     const keyOf = new Map()
     const dirOf = new Map()
     const queue = [...memberDirs]
-    for (const { patch, at, from } of patchSources()) {
-      for (const spec of Object.values(patch).flatMap((specs) => Object.values(specs))) {
-        if (spec.source.type !== 'path') continue
-        const dir = at(spec.source.path)
-        if (dir === null) return { why: `${from} patches with a path outside the bundle root` }
-        queue.push(dir)
-      }
+    for (const { by, at, from } of patches()) {
+      if (by.type !== 'path') continue
+      const dir = at(by.path)
+      if (dir === null) return { why: `${from} patches with a path outside the bundle root` }
+      queue.push(dir)
     }
     for (const dir of queue) {
       if (keyOf.has(dir)) continue
@@ -802,9 +774,9 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     // A copy the lockfile doesn't list needs no checksums: cargo never reads it.
     const vendor = Object.create(null)
     const held = new Map()
-    for (const sub of subdirs(vendorDir)) {
-      const name = posix.basename(sub)
-      const m = name.startsWith('.') ? null : manifestAt(sub)
+    for (const { name } of direntsOf(vendorDir).filter((e) => e.isDirectory() && !e.name.startsWith('.'))) {
+      const sub = posix.join(vendorDir, name)
+      const m = manifestAt(sub)
       if (!m?.package) continue
       const sums = checksumOf(sub)
       const id = nameVersion(m)
@@ -871,17 +843,6 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     return texts
   }
 
-  const helpersPrinted = (m) => {
-    const crates = new Map()
-    if (linksLacking(m, 'build', crates)) return { names: new Set(), any: true }
-    const names = new Set()
-    for (const t of crates.values()) {
-      const printed = libPrinted(t)
-      if (printed.any) return printed
-      for (const name of printed.names) names.add(name)
-    }
-    return { names, any: false }
-  }
   const linksLacking = (p, kind, crates) => p.deps.values().some((d) => d.kinds.values().some((r) => {
     if (r.kind !== kind || tableOn(r.target, 'host') === false) return false
     const t = resolveDep(p, d, r)
@@ -892,7 +853,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   }))
   const libPrinted = memoized((t) => {
     const lib = libPath(t)
-    return lib === null ? NO_CFGS_SET : cfgsPrinted(crateTexts(lib))
+    return cfgsPrinted(lib === null ? [] : crateTexts(lib))
   }, (t) => t.dir)
 
   const ROLE_KINDS = { build: ['build'], test: ['normal', 'dev'], normal: ['normal'] }
@@ -928,7 +889,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     const packageOf = (d) => (d.resolved === undefined ? null : readManifest(x.dirOf.get(d.resolved)))
     const declared = deps.filter((d) => normName(d.name) === norm)
     if (declared.length > 0) return asRoots(linkedTables(declared, roles, platforms, packageOf, true))
-    return asRoots(linkedTables(deps.filter((d) => d.name === d.package && d.resolved !== undefined && libName(packageOf(d)) === norm), roles, platforms, packageOf, false))
+    return asRoots(linkedTables(deps.filter((d) => d.name === d.package && d.resolved !== undefined && packageOf(d).lib.name === norm), roles, platforms, packageOf, false))
   }
   // A declared name is the manifest's word: one that doesn't resolve in-tree never falls back to a vendored copy.
   const depCrate = (m, norm, roles, platforms) => {
@@ -941,14 +902,13 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
       // Only a dependency that may have lib name `norm` is resolved: a non-crate name (`u8::MAX`) warns of nothing.
       const mayBe = (r) => {
         if (!r.path) return vendored().byLib.has(norm)
-        const t = r.dir === null ? null : readManifest(r.dir)
-        return Boolean(t?.package) && libName(t) === norm
+        return r.dir !== null && readManifest(r.dir)?.lib.name === norm
       }
       for (const other of m.deps.values()) {
         const named = [...other.kinds.values()].filter((r) => !r.renamed && mayBe(r)) // a rename is used by its key, not its lib name
         const found = linkedTables(named, roles, platforms, (r) => {
           const t = resolveDep(m, other, r)
-          return t && libName(t) === norm ? t : null
+          return t?.lib.name === norm ? t : null
         }, false)
         if (found.length > 0) return asRoots(found)
       }
@@ -968,7 +928,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   const crateCandidates = (name, fromFile, { roots = null, units = null } = {}) => {
     const norm = normName(name)
     const m = packageFor(fromFile)
-    if (m && libName(m) === norm) {
+    if (m?.lib.name === norm) {
       const lib = libPath(m)
       if (lib && lib !== fromFile) return [{ file: lib, key: '*' }]
     }
@@ -999,12 +959,19 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
   const ofVendored = (fn, none) => ofPackage((m, fileRel, arg) => (isVendoredDir(m.dir) ? fn(m, fileRel, arg) : none), none)
   const rustflagCfgs = memoized(() => rustflagsCfgsOf(configs, env))
   const cfgsSetOf = memoized((m) => {
+    const names = new Set(rustflagCfgs())
     const script = m ? buildScript(m) : null
-    const printed = script === null ? NO_CFGS_SET : cfgsPrinted(crateTexts(script))
-    const helpers = script === null || printed.any ? NO_CFGS_SET : helpersPrinted(m)
-    const any = printed.any || helpers.any
-    const names = new Set([...rustflagCfgs(), ...printed.names, ...helpers.names])
-    return names.size === 0 && !any ? NO_CFGS_SET : { names, any }
+    if (script === null) return { names, any: false }
+    const printed = cfgsPrinted(crateTexts(script))
+    const helpers = new Map()
+    if (printed.any || linksLacking(m, 'build', helpers)) return { names, any: true }
+    for (const name of printed.names) names.add(name)
+    for (const t of helpers.values()) {
+      const lib = libPrinted(t)
+      if (lib.any) return { names, any: true }
+      for (const name of lib.names) names.add(name)
+    }
+    return { names, any: false }
   })
   const byDir = (nodes, context, value) => {
     const prefix = nodeKey(context, '')
@@ -1037,8 +1004,7 @@ export function createCargoContext(baseDir, { entries = [], features = [], noDef
     },
     // Path-[patch]ed in-tree packages and what they depend on: crates out of the tree may turn their features on.
     patchReach() {
-      const patched = patchSources().flatMap(({ patch, at }) => Object.values(patch).flatMap(Object.values).filter((spec) => spec.source.type === 'path').map((spec) => at(spec.source.path)))
-      const dirs = new Set(patched.filter((dir) => dir !== null))
+      const dirs = new Set(patches().filter(({ by }) => by.type === 'path').map(({ by, at }) => at(by.path)).filter((dir) => dir !== null))
       for (const dir of dirs) for (const r of readManifest(dir)?.deps.values().flatMap((d) => d.kinds.values()) ?? []) if (r.dir !== null) dirs.add(r.dir)
       return dirs
     },

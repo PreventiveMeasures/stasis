@@ -4,18 +4,11 @@ import { createFieldResolver } from './resolve-fields.js'
 // A stylesheet's imports as css-loader (Next.js's) takes them, read off CSS Syntax Level 3 tokens, so a comment, a
 // string or an escape hides or spells one as it does for the loader.
 
-const code = (c) => c?.charCodeAt(0) ?? -1
-const isLetter = (n) => (n >= 0x41 && n <= 0x5A) || (n >= 0x61 && n <= 0x7A)
-const isDigit = (n) => n >= 0x30 && n <= 0x39
-const isNameStart = (c) => {
-  const n = code(c)
-  return isLetter(n) || n === 0x5F || n > 0x7F
-}
-const isName = (c) => isNameStart(c) || isDigit(code(c)) || c === '-'
-const isHex = (c) => {
-  const n = code(c)
-  return isDigit(n) || (n >= 0x41 && n <= 0x46) || (n >= 0x61 && n <= 0x66)
-}
+// Each takes one UTF-16 unit, or undefined past the end, which is none of them.
+const isDigit = (c) => c >= '0' && c <= '9'
+const isNameStart = (c) => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c === '_' || c > '\u007F'
+const isName = (c) => isNameStart(c) || isDigit(c) || c === '-'
+const isHex = (c) => isDigit(c) || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')
 const isSpace = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f'
 const isNewline = (c) => c === '\n' || c === '\r' || c === '\f'
 // A backslash starting an escape: not one before a newline (a string's line continuation, else a bare `\`).

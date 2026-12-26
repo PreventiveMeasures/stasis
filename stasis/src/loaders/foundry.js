@@ -4,7 +4,7 @@
 import { join, posix, resolve } from 'node:path'
 
 import { byName, diskHost } from '@exodus/stasis-core/host'
-import { compareText, nestedMap, toPosix } from '@exodus/stasis-core/util'
+import { compareText, memoized, nestedMap, toPosix } from '@exodus/stasis-core/util'
 import { isDir, isFile } from '../resolve-typescript.js'
 import { canonicalize, dirEntries, isAbs, normalComps, projectOwnership, projectRelative, readUtf8OrNull, shownFrom, stripPrefix } from './solidity-ownership.js'
 import { isTomlTable, readToml } from './toml.js'
@@ -107,22 +107,14 @@ const toSolcRemapping = (r) => ({ context: r.context, prefix: withSlash(r.name),
 // Profile names are case-insensitive (figment's `Profile`).
 const foundryProfile = (env) => (env.FOUNDRY_PROFILE || 'default').toLowerCase()
 
-// `RelativeRemappingPathBuf::with_root`.
-function withRoot(parent, path) {
-  const rest = stripPrefix(path, parent)
-  if (rest !== null) return { parent, path: rest }
-  return { parent: isAbs(path) ? null : parent, path }
-}
+// `RelativeRemappingPathBuf::with_root`: a path not under `root` stays as it is.
+const withRoot = (root, path) => stripPrefix(path, root) ?? path
 
 // `RelativeRemapping::new`.
-const toRelative = (r, root) => ({ context: r.context === null ? null : withRoot(root, r.context).path, name: r.name, path: withRoot(root, r.path) })
+const toRelative = (r, root) => ({ context: r.context === null ? null : withRoot(root, r.context), name: r.name, path: withRoot(root, r.path) })
 
 // `From<RelativeRemapping> for Remapping`.
-function fromRelative(rr) {
-  const { parent, path } = rr.path
-  const joined = parent === null ? path : rustJoin(parent, path)
-  return { context: rr.context, name: withSlash(rr.name), path: withSlash(joined) }
-}
+const fromRelative = (rr, root) => ({ context: rr.context, name: withSlash(rr.name), path: withSlash(rustJoin(root, rr.path)) })
 
 // `relative_remapping_preserving_context_boundary`.
 function relativePreservingBoundary(r, root) {
@@ -132,39 +124,25 @@ function relativePreservingBoundary(r, root) {
 }
 
 // `Display for RelativeRemapping`.
-const displayRelative = (rr) => withSlash(`${rr.context === null ? '' : `${rr.context}:`}${rr.name}=${rr.path.path}`)
+const displayRelative = (rr) => withSlash(`${rr.context === null ? '' : `${rr.context}:`}${rr.name}=${rr.path}`)
 
-const relKey = (rr) => `${rr.context}\0${rr.name}\0${rr.path.parent === null ? '\u0001' : pathKey(rr.path.parent)}\0${pathKey(rr.path.path)}`
+const relKey = (rr) => `${rr.context}\0${rr.name}\0${pathKey(rr.path)}`
 
-// Forge's `Remappings`.
-class Remappings {
-  constructor(remappings, projectPaths = []) {
-    this.remappings = remappings
-    this.projectPaths = projectPaths
-  }
-
-  push(r) {
-    if (r.name.endsWith('.sol') && !r.path.endsWith('.sol')) return
-    const conflicting = this.remappings.some((e) => {
-      if (r.name.endsWith('.sol')) return e.name === r.name && e.context === r.context && e.path === r.path
-      return r.name.startsWith(withTrailing(e.name)) && e.context === r.context
-    })
-    if (conflicting) return
-    if (this.projectPaths.some((p) => p.toLowerCase() === r.name.toLowerCase())) return
-    this.remappings.push(r)
-  }
-
-  intoInner() {
-    return [...Map.groupBy(this.remappings, (r) => `${r.context}\0${r.name}`).values()].map(([r]) => r)
-  }
+// Forge's `Remappings::push`.
+function pushRemapping(remappings, r) {
+  if (r.name.endsWith('.sol') && !r.path.endsWith('.sol')) return
+  const conflicting = remappings.some((e) => {
+    if (r.name.endsWith('.sol')) return e.name === r.name && e.context === r.context && e.path === r.path
+    return r.name.startsWith(withTrailing(e.name)) && e.context === r.context
+  })
+  if (!conflicting) remappings.push(r)
 }
+
+// `Remappings::into_inner`.
+const intoInner = (remappings) => [...Map.groupBy(remappings, (r) => `${r.context}\0${r.name}`).values()].map(([r]) => r)
 
 // `remapping_name_is_prefix`.
-function nameIsPrefix(prefix, name) {
-  const p = trimSlashes(prefix)
-  const n = trimSlashes(name)
-  return p === n || (n.startsWith(p) && n.slice(p.length).startsWith('/'))
-}
+const nameIsPrefix = (prefix, name) => `${trimSlashes(name)}/`.startsWith(`${trimSlashes(prefix)}/`)
 
 const SRC_DIR = 'src'
 const JS_SRC_DIR = 'contracts'
@@ -202,27 +180,20 @@ function mergeOnSameLevel(candidates, currentDir, level, windowStart, insideNode
 }
 
 function findRemappingCandidates(currentDir, open, level, insideNodeModules, visited, host) {
-  let isCandidate = false
+  const entries = readDir(currentDir, host)
+  const isCandidate = entries.some((e) => e.isFile && e.name.endsWith('.sol'))
   let current
-  const search = []
-  for (const e of readDir(currentDir, host)) {
-    if (!isCandidate && e.isFile && e.name.endsWith('.sol')) {
-      isCandidate = true
-    } else if (e.isDir) {
-      let seen = visited
-      if (e.isSymlink) {
-        const target = canonicalize(e.path, host)
-        if (target !== null) {
-          current ??= canonicalize(currentDir, host)
-          if (visited.has(target) || (current !== null && pathStartsWith(current, target))) continue
-          seen = new Set(visited).add(target)
-        }
-      }
-      if (!noRecurse(e.name)) search.push([e, seen])
+  const candidates = entries.filter((e) => e.isDir).flatMap(({ path, name, isSymlink }) => {
+    let seen = visited
+    const target = isSymlink ? canonicalize(path, host) : null
+    if (target !== null) {
+      current ??= canonicalize(currentDir, host)
+      if (visited.has(target) || (current !== null && pathStartsWith(current, target))) return []
+      seen = new Set(visited).add(target)
     }
-  }
-
-  const candidates = search.flatMap(([{ path, name }, seen]) => findRemappingCandidates(path, isLibName(name) ? path : open, isLibName(name) ? level + 1 : level, insideNodeModules, seen, host))
+    if (noRecurse(name)) return []
+    return findRemappingCandidates(path, isLibName(name) ? path : open, isLibName(name) ? level + 1 : level, insideNodeModules, seen, host)
+  })
 
   const windowStart = nextNestedWindow(open, currentDir)
   if (isCandidate || candidates.filter((c) => c.level === level && pathEq(c.windowStart, windowStart)).length > 1) {
@@ -293,27 +264,25 @@ const STANDALONE_SECTIONS = new Set([
   'coverage', 'mutation', 'tracing', 'labels', 'dependencies', 'soldeer', 'vyper', 'bind_json',
 ])
 
-// `[profile.<name>]` wins over the legacy `[<name>]`, key by key.
+// `[profile.<name>]`, read last, wins over the legacy `[<name>]`, key by key.
 function parseFoundryToml(text, file = null) {
-  const current = new Map()
-  const legacy = new Map()
+  const profiles = new Map()
   const topLevel = new Map()
-  const read = (map, name, table) => {
-    const profile = name.toLowerCase()
-    const dict = nestedMap(map, profile)
+  const read = (name, table, legacy) => {
+    const dict = nestedMap(profiles, name.toLowerCase())
     for (const [key, value] of Object.entries(table)) {
       const k = snakeCase(key)
-      if (k !== 'extends' || map === current) dict.set(k, value) // forge reads `extends` from `[profile.<name>]` only
+      if (k !== 'extends' || !legacy) dict.set(k, value) // forge reads `extends` from `[profile.<name>]` only
     }
   }
-  for (const [key, value] of Object.entries(readToml(text, file))) {
+  const toml = readToml(text, file)
+  for (const [key, value] of Object.entries(toml)) {
     if (!isTomlTable(value)) topLevel.set(snakeCase(key), value)
-    else if (key === 'profile') {
-      for (const [name, table] of Object.entries(value)) if (isTomlTable(table)) read(current, name, table)
-    } else if (!STANDALONE_SECTIONS.has(key)) read(legacy, key, value)
+    else if (!STANDALONE_SECTIONS.has(key)) read(key, value, true)
   }
-  const profiles = new Map(legacy)
-  for (const [name, dict] of current) profiles.set(name, new Map([...(profiles.get(name) ?? []), ...dict]))
+  if (isTomlTable(toml.profile)) {
+    for (const [name, table] of Object.entries(toml.profile)) if (isTomlTable(table)) read(name, table, false)
+  }
   return { profiles, topLevel }
 }
 
@@ -341,31 +310,29 @@ function readFoundryProfiles(file, profile, { refused = () => null, show, host }
   if (refusal) throw new ConfigRefused(`${name}: refusing to read it: ${refusal}`)
   const text = readUtf8OrNull(file, name, host)
   if (text === null) return { profiles: new Map(), topLevel: new Map(), files: [] }
-  let { profiles, topLevel } = parseFoundryToml(text, name)
-  const files = [file]
-  const ext = profiles.get(profile)?.get('extends')
-  if (ext !== undefined) {
-    if (!isExtends(ext)) throw new Error(`${name}: \`extends\` must be a path, or a table with a \`path\` and an optional \`strategy\` (${[...EXTEND_STRATEGIES].join(', ')})`)
-    const { path: extPath, strategy = 'extend-arrays' } = typeof ext === 'string' ? { path: ext } : ext
-    // Joined, not normalized: the read resolves a `..` after a symlink as forge's does, from where the link leads.
-    const baseFile = rustJoin(posix.dirname(file), extPath)
-    const baseRefusal = refused(baseFile)
-    if (baseRefusal) throw new ConfigRefused(`${name}: refusing to extend ${extPath}: ${baseRefusal}`)
-    const baseName = show(baseFile)
-    const baseText = readUtf8OrNull(baseFile, baseName, host)
-    if (baseText === null) throw new ConfigRefused(`${name}: the inherited config file does not exist: ${extPath}`)
-    const base = parseFoundryToml(baseText, baseName).profiles
-    if (base.get(profile)?.has('extends')) {
-      throw new ConfigRefused(`${name}: nested inheritance is not allowed (${extPath} has an 'extends' field in profile '${profile}')`)
-    }
-    if (strategy === 'no-collision') {
-      const collisions = [...(profiles.get(profile)?.keys() ?? [])].filter((k) => k !== 'extends' && base.get(profile)?.has(k))
-      if (collisions.length > 0) throw new ConfigRefused(`${name}: key collision in profile '${profile}' when extending ${extPath}: ${collisions.join(', ')}`)
-    }
-    profiles = mergeExtended(base, profiles, strategy)
-    files.push(baseFile)
+  const { profiles, topLevel } = parseFoundryToml(text, name)
+  const selected = profiles.get(profile)
+  const ext = selected?.get('extends')
+  if (ext === undefined) return { profiles, topLevel, files: [file] }
+  if (!isExtends(ext)) throw new Error(`${name}: \`extends\` must be a path, or a table with a \`path\` and an optional \`strategy\` (${[...EXTEND_STRATEGIES].join(', ')})`)
+  const { path: extPath, strategy = 'extend-arrays' } = typeof ext === 'string' ? { path: ext } : ext
+  // Joined, not normalized: the read resolves a `..` after a symlink as forge's does, from where the link leads.
+  const baseFile = rustJoin(posix.dirname(file), extPath)
+  const baseRefusal = refused(baseFile)
+  if (baseRefusal) throw new ConfigRefused(`${name}: refusing to extend ${extPath}: ${baseRefusal}`)
+  const baseName = show(baseFile)
+  const baseText = readUtf8OrNull(baseFile, baseName, host)
+  if (baseText === null) throw new ConfigRefused(`${name}: the inherited config file does not exist: ${extPath}`)
+  const base = parseFoundryToml(baseText, baseName).profiles
+  const inherited = base.get(profile)
+  if (inherited?.has('extends')) {
+    throw new ConfigRefused(`${name}: nested inheritance is not allowed (${extPath} has an 'extends' field in profile '${profile}')`)
   }
-  return { profiles, topLevel, files }
+  if (strategy === 'no-collision') {
+    const collisions = [...selected.keys()].filter((k) => inherited?.has(k))
+    if (collisions.length > 0) throw new ConfigRefused(`${name}: key collision in profile '${profile}' when extending ${extPath}: ${collisions.join(', ')}`)
+  }
+  return { profiles: mergeExtended(base, profiles, strategy), topLevel, files: [file, baseFile] }
 }
 
 // A missing selected profile falls back to the default, as forge does for dependency configs.
@@ -470,7 +437,7 @@ function loadNestedConfig(canonical, profile, { refused, show, host }) {
     libs: config.libs,
     files: [...config.files, ...(text === null ? [] : [txt])],
     // `sanitized()` roots them, then `Remapping::from` makes the path absolute and slash-terminated.
-    remappings: config.remappings.map((r) => fromRelative(relativePreservingBoundary(fromRelative({ ...r, path: { parent: null, path: r.path } }), canonical))),
+    remappings: config.remappings.map((r) => fromRelative(relativePreservingBoundary(r, canonical), canonical)),
     fileRemappings: text === null ? [] : parseRemappingLines(text, { label: txtName }),
   }
 }
@@ -497,22 +464,21 @@ function findNestedFoundryRemappings(root, libPaths, profile, files, ownership, 
   const pending = new Map()
   const addPending = (e) => pending.set(`${e.canonical}\0${e.path}`, e)
   for (const lib of libPaths) for (const e of foundryTomlDirEntries(rustJoin(root, lib), host)) addPending(e)
-  const seen = new Set([canonicalRoot])
-  const configs = new Map()
+  const configOf = memoized((entry) => {
+    const config = loadNestedConfig(entry.canonical, profile, { refused: refused(entry), show: show(entry), host })
+    for (const f of config?.files ?? []) files.add(lexical(entry, f))
+    return config
+  }, (entry) => entry.canonical)
+  const seen = new Set()
   const out = []
   while (pending.size > 0) {
     const [key, entry] = [...pending].reduce((min, e) => (cmpEntry(e[1], min[1]) < 0 ? e : min))
     pending.delete(key)
     if (entry.canonical === canonicalRoot) continue
-    if (!configs.has(entry.canonical)) {
-      const config = loadNestedConfig(entry.canonical, profile, { refused: refused(entry), show: show(entry), host })
-      configs.set(entry.canonical, config)
-      for (const f of config?.files ?? []) files.add(lexical(entry, f))
-    }
-    const config = configs.get(entry.canonical)
+    const config = configOf(entry)
     if (!config) continue
     for (const r of config.remappings) out.push([entry.path, rebaseNested(r, entry.canonical, entry.path), false])
-    for (const r of config.fileRemappings) out.push([entry.path, fromRelative(toRelative(r, entry.path)), false])
+    for (const r of config.fileRemappings) out.push([entry.path, fromRelative(toRelative(r, entry.path), entry.path), false])
     if (!entry.isSymlink && !seen.has(entry.canonical)) {
       seen.add(entry.canonical)
       for (const lib of config.libs) {
@@ -546,14 +512,15 @@ function configuredAutoRemapping(r, packageEntries) {
   return best === null ? r : { ...r, path: best.configured.path }
 }
 
-// `contextual_overlays`.
-function contextualOverlays(authoritative, refinement) {
+// `contextual_overlays`, and the refinement itself after them.
+function withOverlays(authoritative, refinement) {
   const applicable = authoritative.filter((m) => m.context === null || (refinement.context !== null && pathStartsWith(refinement.context, m.context)))
-  if (applicable.some((m) => nameIsPrefix(m.name, refinement.name))) return null
-  return applicable
+  if (applicable.some((m) => nameIsPrefix(m.name, refinement.name))) return []
+  const overlays = applicable
     .filter((m) => nameIsPrefix(refinement.name, m.name))
     .toSorted((a, b) => b.name.length - a.name.length)
     .map((m) => ({ ...m, context: refinement.context }))
+  return [...overlays, refinement]
 }
 
 // `expand_scoped_contextual_remapping`.
@@ -575,16 +542,10 @@ function insertClosest(m, key, path) {
   }
 }
 
-const withOverlays = (authoritative, r) => {
-  const overlays = contextualOverlays(authoritative, r)
-  return overlays ? [...overlays, r] : []
-}
-
 // `RemappingsProvider::get_remappings`.
 function providerRemappings(root, { userRemappings, libs, autoDetect, profile, files, ownership, host }) {
   const authoritativeUser = userRemappings.map((r) => (r.context === null ? r : { ...r, context: rustJoin(root, r.context) }))
-  const all = new Remappings([...userRemappings])
-  if (!autoDetect) return all.intoInner()
+  if (!autoDetect) return intoInner(userRemappings)
 
   const nested = findNestedFoundryRemappings(root, libs, profile, files, ownership, host)
   const auto = libs.map((lib) => findRemappingsWithContext(rustJoin(root, lib), host))
@@ -617,12 +578,13 @@ function providerRemappings(root, { userRemappings, libs, autoDetect, profile, f
   }
   for (const r of global) insertClosest(closest, r.name, r.path)
 
-  const explicit = new Set(all.remappings.map((r) => relKey(relativePreservingBoundary(r, root))))
+  const explicit = new Set(userRemappings.map((r) => relKey(relativePreservingBoundary(r, root))))
+  const all = [...userRemappings]
   for (const c of [...explicitContextual.toSorted(byContextDepth), ...contextualRemappings.toSorted(byContextDepth)]) {
-    if (!explicit.has(relKey(relativePreservingBoundary(c, root)))) all.push(c)
+    if (!explicit.has(relKey(relativePreservingBoundary(c, root)))) pushRemapping(all, c)
   }
-  for (const [name, path] of sortedEntries(closest, compareText)) all.push({ context: null, name, path })
-  return all.intoInner()
+  for (const [name, path] of sortedEntries(closest, compareText)) pushRemapping(all, { context: null, name, path })
+  return intoInner(all)
 }
 
 // Falls back to the detected lib dirs where forge would reject the settings: a pinned mapping file reads nothing else.
@@ -663,10 +625,11 @@ export function foundryProject(baseDir, { env = process.env, host = diskHost } =
   const provided = reread(providerRemappings(root, { userRemappings, libs: config.libs, autoDetect: config.autoDetect, profile, files, ownership, host }))
 
   // `forge build` re-reads them as config remappings, dropping aliases of its own input dirs...
-  const build = new Remappings([], [config.src, config.test, config.script].map((p) => `${p}/`))
-  for (const r of provided) build.push(r)
+  const inputDirs = new Set([config.src, config.test, config.script].map((p) => `${p}/`.toLowerCase()))
+  const build = []
+  for (const r of provided) if (!inputDirs.has(r.name.toLowerCase())) pushRemapping(build, r)
   // ...and hands them to solc as the config's `RelativeRemapping`s: slash-terminated.
-  const remappings = reread(build.intoInner()).map(toSolcRemapping)
+  const remappings = reread(intoInner(build)).map(toSolcRemapping)
 
   // One read from outside the root (`extends = "../base.toml"`) stays `../`, for --manifests to refuse.
   const relFiles = [...files].map((f) => projectRelative(root, f, host))
@@ -698,13 +661,9 @@ export function discoverSolidityConfig(baseDir, { mappingFile, env = process.env
   const { libs, profiled, files: libsFiles } = forge ? foundryLibs(baseDir, env, host) : { libs: [], profiled: false, files: [] }
   const ownership = projectOwnership(baseDir, libs, { soldeer: forge, host })
   const show = shownFrom(toPosix(resolve(baseDir)), host)
-  if (mappingFile) {
-    const abs = resolve(baseDir, mappingFile)
-    const { remappings, files, profiled: mappingProfiled } = readMapping(abs, { env, forge, host, show })
-    const envUsed = profiled || mappingProfiled ? [`FOUNDRY_PROFILE=${env.FOUNDRY_PROFILE}`] : []
-    return { remappings, libs, ownership, files: [...new Set([...files, ...libsFiles].map((f) => projectRelative(baseDir, f, host)))], envUsed }
-  }
-  const txt = join(baseDir, REMAPPINGS_TXT)
-  if (!isFile(txt, host)) return { remappings: [], libs, ownership, files: [], envUsed: [] }
-  return { remappings: readMapping(txt, { env, forge, host, show }).remappings, libs, ownership, files: [REMAPPINGS_TXT], envUsed: [] }
+  const mapping = resolve(baseDir, mappingFile || REMAPPINGS_TXT)
+  if (!mappingFile && !isFile(mapping, host)) return { remappings: [], libs, ownership, files: [], envUsed: [] }
+  const { remappings, files, profiled: mappingProfiled } = readMapping(mapping, { env, forge, host, show })
+  const envUsed = profiled || mappingProfiled ? [`FOUNDRY_PROFILE=${env.FOUNDRY_PROFILE}`] : []
+  return { remappings, libs, ownership, files: [...new Set([...files, ...libsFiles].map((f) => projectRelative(baseDir, f, host)))], envUsed }
 }

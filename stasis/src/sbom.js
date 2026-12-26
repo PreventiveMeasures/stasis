@@ -1,5 +1,5 @@
 import { compareVersions, valid } from '@preventive/upstream/semver.js'
-import { dependencyEcosystem } from '@exodus/stasis-core/util'
+import { compareText, dependencyEcosystem, upsert } from '@exodus/stasis-core/util'
 import pkg from '../package.json' with { type: 'json' }
 
 // Free of disk and brotli: the CLI's glue is src/cmd/sbom.js.
@@ -10,13 +10,6 @@ const newUuid = () => globalThis.crypto.randomUUID()
 
 // `soldeer` has no purl type; `cargo-git`, `cargo-unknown` and `npm:directory` may not be registry packages.
 const PURL_TYPES = new Set(['npm', 'composer', 'cargo', 'github'])
-
-// For a pre-`ecosystem` artifact; Composer's vendor packages live outside `node_modules`.
-function classifyScope(ecosystem, dir) {
-  if (dir === '.') return 'workspace'
-  if (ecosystem === 'composer') return 'dependency'
-  return dir.split('/').includes('node_modules') ? 'dependency' : 'workspace'
-}
 
 function splitName(ecosystem, name) {
   const namespaced = ecosystem === 'composer' || ecosystem === 'github' || ((ecosystem === 'npm' || ecosystem === 'npm:directory') && name.startsWith('@'))
@@ -35,42 +28,37 @@ export function buildPurl(ecosystem, rawName, version) {
 }
 
 function compareComponents(a, b) {
-  if (a.name !== b.name) return a.name < b.name ? -1 : 1
+  if (a.name !== b.name) return compareText(a.name, b.name)
   // As '': comparing raw undefined would be order-unstable.
   const [av, bv] = [a.version ?? '', b.version ?? '']
-  if (av !== bv) {
-    if (valid(av) && valid(bv)) return compareVersions(av, bv)
-    return av < bv ? -1 : 1
-  }
-  return a.ecosystem < b.ecosystem ? -1 : a.ecosystem > b.ecosystem ? 1 : 0
+  if (av !== bv) return valid(av) && valid(bv) ? compareVersions(av, bv) : compareText(av, bv)
+  return compareText(a.ecosystem, b.ecosystem)
 }
 
 // A vendored copy gets a purl only beside a version (Next.js's React copy, `react-builtin`, names no release).
 export function collectComponents(artifacts) {
   const seen = new Map()
   for (const artifact of artifacts) {
-    // An artifact where no bucket carries `ecosystem` predates the field: classifyScope tells deps apart.
+    // An artifact where no bucket carries `ecosystem` predates the field; Composer's vendor packages live outside `node_modules`.
     const tagged = artifact.modules.values().some((m) => m.ecosystem !== undefined)
     const fileEcosystem = artifact.formats?.values?.().some((format) => format === 'php') ? 'composer' : 'npm'
     for (const [dir, { name, version, ecosystem, vendored }] of artifact.modules) {
       if (!name) continue
       const known = dependencyEcosystem(dir, ecosystem)
       const eco = known ?? fileEcosystem
-      const scope = known !== undefined ? 'dependency' : tagged ? 'workspace' : classifyScope(fileEcosystem, dir)
+      const scope = known !== undefined || (!tagged && fileEcosystem === 'composer' && dir !== '.') ? 'dependency' : 'workspace'
       if (!version && scope !== 'workspace') continue
       const key = `${eco} ${name} ${version ?? ''}`
-      if (!seen.has(key)) seen.set(key, { name, version: version ?? undefined, scope, ecosystem: eco, purl: buildPurl(eco, name, version) })
-      const component = seen.get(key)
+      const component = upsert(seen, key, () => ({ name, version: version ?? undefined, scope, ecosystem: eco, purl: buildPurl(eco, name, version) }))
       if (scope === 'workspace') component.scope = 'workspace'
       for (const [sub, v] of Object.entries(vendored ?? {})) {
         component.vendored ??= new Map()
-        if (component.vendored.has(sub)) continue
-        component.vendored.set(sub, { dir: sub, name: v.name, version: v.version, ecosystem: eco, purl: v.version === undefined ? null : buildPurl(eco, v.name, v.version) })
+        upsert(component.vendored, sub, () => ({ dir: sub, name: v.name, version: v.version, ecosystem: eco, purl: v.version === undefined ? null : buildPurl(eco, v.name, v.version) }))
       }
     }
   }
   for (const component of seen.values()) {
-    if (component.vendored) component.vendored = [...component.vendored.values()].toSorted((a, b) => (a.dir < b.dir ? -1 : 1))
+    if (component.vendored) component.vendored = [...component.vendored.values()].toSorted((a, b) => compareText(a.dir, b.dir))
   }
   return [...seen.values()].toSorted(compareComponents)
 }

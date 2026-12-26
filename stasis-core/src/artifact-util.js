@@ -192,7 +192,6 @@ const DIR_METADATA = { vendored: dirMetadata('vendored', () => true), subpackage
 const DIR_FIELDS = Object.keys(DIR_METADATA)
 const METADATA = { ...RECORD_METADATA, ...DIR_METADATA }
 const MODULE_METADATA = Object.keys(METADATA)
-const OPTIONAL_KEYS = ['ecosystem', ...MODULE_METADATA]
 
 // The tag follows `directory`, which State#absorbBundleRecord may take off a record and later give back.
 const ecosystemOf = ({ ecosystem, directory }) => {
@@ -202,10 +201,9 @@ const ecosystemOf = ({ ecosystem, directory }) => {
 
 export const moduleInfo = (info) => {
   const record = { name: info.name, version: info.version }
-  for (const key of OPTIONAL_KEYS) {
-    const value = key === 'ecosystem' ? ecosystemOf(info) : info[key]
-    if (value !== undefined) record[key] = value
-  }
+  const ecosystem = ecosystemOf(info)
+  if (ecosystem !== undefined) record.ecosystem = ecosystem
+  for (const field of MODULE_METADATA) if (info[field] !== undefined) record[field] = info[field]
   record.files = info.files
   return record
 }
@@ -235,21 +233,14 @@ export function assertAttested(record, other, what) {
   for (const field of ATTESTED_METADATA) if (attestedOf(record, field) !== undefined) agree(field, record, other, what)
 }
 
-const filledBlock = (field, record, other) => {
-  const [ours, theirs] = [record[field], other[field]]
-  if (![ours, theirs].every((block) => block !== null && typeof block === 'object')) return undefined
-  return Object.keys(theirs).some((key) => ours[key] === undefined) ? Object.freeze({ ...theirs, ...ours }) : undefined
-}
-
 function withOf(record, other, what, attests, adds) {
   let added
   for (const field of Object.keys(RECORD_METADATA)) {
-    if (Object.hasOwn(AGREE, field) && attests(record, field) !== undefined && attests(other, field) !== undefined) {
-      agree(field, record, other, what)
-      const filled = filledBlock(field, record, other)
-      if (filled) (added ??= {})[field] = filled
-    } else if (adds && record[field] === undefined && other[field] !== undefined) (added ??= {})[field] = other[field]
+    if (Object.hasOwn(AGREE, field) && attests(record, field) !== undefined && attests(other, field) !== undefined) agree(field, record, other, what)
+    else if (adds && record[field] === undefined && other[field] !== undefined) (added ??= {})[field] = other[field]
   }
+  // One side may name an agreed patch's file where the other doesn't.
+  if (record.patch && record.patch.file === undefined && other.patch?.file !== undefined) (added ??= {}).patch = other.patch
   const stamped = stampedRepo(record.repo, other.repo)
   if (stamped) (added ??= {}).repo = stamped
   for (const field of adds ? DIR_FIELDS : []) {
@@ -389,11 +380,7 @@ function compareSegments(al, bl) {
   if (bl[i] === 'node_modules') return -1
 
   // Prefer example/ over example-something/: past segment i, the rest can't decide the order.
-  const an = `${al[i]}\0`
-  const bn = `${bl[i]}\0`
-  if (an < bn) return -1
-  if (an > bn) return 1
-  throw new Error('Unreachable')
+  return compareText(`${al[i]}\0`, `${bl[i]}\0`)
 }
 
 export const sortPaths = (a, b) => compareSegments(a.split('/'), b.split('/'))

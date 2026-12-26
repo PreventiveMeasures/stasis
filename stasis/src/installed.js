@@ -183,7 +183,7 @@ function hoistedAt(dir, host) {
 // whatever hoists there. Any other location's is `hoisted`'s key there, else held by name and version.
 function pnpmLocks(file, host, onUnreadable, { aliases, hoisted } = {}) {
   const current = basename(file) === 'lock.yaml'
-  const parsed = parseLock(file, host, onUnreadable, (text) => ({ lockfile: parsePnpmLockfile(text, { current }).lockfile }))
+  const parsed = parseLock(file, host, onUnreadable, (text) => parsePnpmLockfile(text, { current }))
   if (parsed === undefined) return undefined
   const { lockfile } = parsed
   const base = pnpmBase(file)
@@ -222,8 +222,7 @@ function pnpmLocks(file, host, onUnreadable, { aliases, hoisted } = {}) {
   const atProjects = (location, version) => {
     const as = nameAt(location)
     const records = (depending.get(as) ?? []).filter(([project]) => resolvedAt(project, as) === location).map(([, record]) => record)
-    const distinct = [...new Map(records.map((record) => [JSON.stringify(record), record])).values()]
-    return distinct.length > 1 ? distinct.find((record) => record.version !== version) ?? distinct[0] : distinct[0]
+    return records.find((record) => record.version !== version) ?? records[0]
   }
   const named = byId(ids)
   const placed = (location) => keyed.get(hoisted?.get(location))
@@ -356,16 +355,7 @@ function heldToSource(dir, real, files, source, directory, host, held) {
 // With `locate`, a patch's file is found and held to its hash, else refused.
 export function installedRecords(modules, root, host = diskHost, { stores = new Map(), layouts = new Map(), held = new Set(), locate = false } = {}) {
   const accounts = new Map()
-  let top
-  const rootReal = () => (top ??= resolve(host.realpath(resolve(root))))
-  const rooted = () => {
-    try {
-      rootReal()
-      return true
-    } catch {
-      return false
-    }
-  }
+  const top = memoized(() => resolve(host.realpath(resolve(root))))
   const layoutAt = (dir) => upsert(layouts, dir, () => layoutOf(dir, host))
   for (const [dir, info] of modules) {
     // An untagged bucket under node_modules is npm's too (an artifact from before the tag).
@@ -383,13 +373,12 @@ export function installedRecords(modules, root, host = diskHost, { stores = new 
       const [, store, name] = pnpm
       ;[layout, at] = [upsert(stores, store, () => storeOf(store, host)), [name]]
     } else {
-      if (!rooted()) return accounts
-      const rel = relative(top, real)
+      const rel = relative(top(), real)
       const parts = toPosix(rel).split('/')
       const segment = parts.indexOf('node_modules')
       if (relativeEscapes(rel) || segment === -1) continue
-      let from = resolve(top, ...parts.slice(0, segment))
-      while (layoutAt(from) === null && from !== top) from = dirname(from)
+      let from = resolve(top(), ...parts.slice(0, segment))
+      while (layoutAt(from) === null && from !== top()) from = dirname(from)
       ;[layout, at] = [layoutAt(from) ?? { installed: NONE }, [toPosix(relative(from, real)), info.version, info.name]]
     }
     const { installed, lockfile, locks, none } = layout
@@ -401,13 +390,12 @@ export function installedRecords(modules, root, host = diskHost, { stores = new 
     if (told === undefined || told.ambiguous) continue
     let directory
     if (told.directory !== undefined) {
-      if (!rooted()) return accounts
-      directory = toPosix(relative(top, told.directory)) || '.'
+      directory = toPosix(relative(top(), told.directory)) || '.'
       heldToSource(dir, real, Object.keys(info.files), told.directory, directory, host, held)
     }
     const metadata = installedMetadata(dir, info.ecosystem, { ...told, directory })
     // A record of the lockfile alone is held to, never recorded: its patch is not looked for.
-    if (locate && record !== undefined && metadata.patch) metadata.patch.file = toPosix(relative(rootReal(), told.patchAt(told.patchHash)))
+    if (locate && record !== undefined && metadata.patch) metadata.patch.file = toPosix(relative(top(), told.patchAt(told.patchHash)))
     accounts.set(dir, { ...metadata, ...(record === undefined && { locked: true }) })
   }
   return accounts

@@ -3,7 +3,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { readJson } from '@exodus/stasis-core/bundle-util'
 import { CONFIG_FILE, JS_EXTENSIONS, classifyFormat, isPathWithin, memoized, toPosix } from '@exodus/stasis-core/util'
-import { WRAPPERS } from './define.js'
+import { WRAPPERS, targetsIn } from './define.js'
 import { ancestors } from './loaders/paths.js'
 import { isFile, realpathOr } from './resolve-typescript.js'
 import { getParser, isImportMeta, walkAst } from './scan.js'
@@ -60,24 +60,7 @@ function staticPath(node, file, cwd, consts, depth = 0) {
   }
 }
 
-const namesIn = (pattern) => {
-  switch (pattern?.type) {
-    case 'Identifier':
-      return [pattern.name]
-    case 'ObjectPattern':
-      return pattern.properties.flatMap((property) => namesIn(property.type === 'RestElement' ? property.argument : property.value))
-    case 'ArrayPattern':
-      return pattern.elements.flatMap(namesIn)
-    case 'AssignmentPattern':
-      return namesIn(pattern.left)
-    case 'RestElement':
-      return namesIn(pattern.argument)
-    case 'TSParameterProperty':
-      return namesIn(pattern.parameter)
-    default:
-      return []
-  }
-}
+const namesIn = (pattern) => targetsIn(pattern).filter((node) => node.type === 'Identifier').map((node) => node.name).toArray()
 
 function migrationsFolders(file, source, cwd) {
   let program

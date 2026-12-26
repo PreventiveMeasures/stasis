@@ -1,5 +1,5 @@
 import { packageRepo } from '@exodus/stasis-core/bundle-util'
-import { consumerBase, dependencyEcosystem, moduleFileKey, NPM_DIRECTORY, sameGithub, upsert, withoutBom } from '@exodus/stasis-core/util'
+import { compareText, consumerBase, dependencyEcosystem, moduleFileKey, NPM_DIRECTORY, sameGithub, upsert, withoutBom } from '@exodus/stasis-core/util'
 import { advisories } from '@preventive/upstream/advisories.js'
 import { compareVersions, valid } from '@preventive/upstream/semver.js'
 import { isEvidenceFile } from './audit-corrections.js'
@@ -75,12 +75,8 @@ function* auditedRecords(modules) {
     if (ecosystem === undefined || !name || (!version && vendoredIn === undefined)) continue
     const evidence = Object.keys(files).filter((rel) => isEvidenceFile(name, version ?? null, rel, ecosystem))
     if (evidence.length === 0) continue
-    const host = vendoredIn === undefined ? undefined : modules.get(vendoredIn)
-    yield {
-      dir, name, ecosystem, repo, files, evidence,
-      version: version === undefined ? undefined : versionOf(ecosystem, version),
-      host: host === undefined ? undefined : `${host.name}@${host.version}`,
-    }
+    const host = modules.get(vendoredIn)
+    yield { dir, name, ecosystem, repo, files, evidence, version: versionOf(ecosystem, version), host: host && `${host.name}@${host.version}` }
   }
 }
 
@@ -176,7 +172,6 @@ function installedCell(adv, version, vendoredByKey) {
 }
 
 const severityRank = (row) => SEVERITY_ORDER[row.severity] ?? 99
-const byText = (a, b) => (a === b ? 0 : a < b ? -1 : 1)
 
 export function flattenAdvisories(found, reasonsByPkg = new Map(), whyByPkg = null, reasonFilter = null, vendoredByKey = new Map()) {
   const rows = []
@@ -195,7 +190,7 @@ export function flattenAdvisories(found, reasonsByPkg = new Map(), whyByPkg = nu
       reason,
     })
   }
-  return rows.toSorted((a, b) => severityRank(a) - severityRank(b) || byText(a.package, b.package) || byText(a.ecosystem, b.ecosystem) || (a.title < b.title ? -1 : 1))
+  return rows.toSorted((a, b) => severityRank(a) - severityRank(b) || compareText(a.package, b.package) || compareText(a.ecosystem, b.ecosystem) || (a.title < b.title ? -1 : 1))
 }
 
 export async function audit(files, { why = false, whyDeep = false, whyFull = false, reason = null, repoAdvisories = false, github, osv = false, lockfile = null } = {}) {
@@ -232,9 +227,6 @@ export async function audit(files, { why = false, whyDeep = false, whyFull = fal
     }
   }
   const others = [...byKey.values()]
-  if (asked.length === 0 && others.length === 0) {
-    return { packages, skipped, advisories: [], rows: [], npmMalware: [], why, whyDeep, whyFull, reason }
-  }
   // `internal` to advisories(): asked of its repository alone, its name never sent to OSV.
   const query = (list) => list.map(({ version, vendoredIn: _in, vendoredOnly: _only, private: isPrivate, ...pkg }) => ({ ...pkg, versions: [version], ...(isPrivate && { internal: true }) }))
   let result, elsewhere
@@ -261,7 +253,7 @@ export async function audit(files, { why = false, whyDeep = false, whyFull = fal
     whyByPkg = collectWhy(files, targetKeys, reason, { deep: whyDeep, full: whyFull, consumerName })
   }
   const rows = flattenAdvisories(result, reasons, whyByPkg, reason, vendoredOf(asked))
-  return { packages, skipped, advisories: result, rows, npmMalware, why, whyDeep, whyFull, reason }
+  return { packages, skipped, rows, npmMalware, why, reason }
 }
 
 // An advisory without a severity (RustSec's) is `unrated`.

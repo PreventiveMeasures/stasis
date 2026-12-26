@@ -18,7 +18,8 @@ const deprecatedInvalidSegmentRegEx = /(^|\\|\/)((\.|%2e)(\.|%2e)?|(n|%6e|%4e)(o
 const encodedSepRegEx = /%2F|%5C/iu
 const EXPORTS_PATTERN = /^((?:@[^/\\%]+\/)?[^./\\%][^/\\%]*)(\/.*)?$/u
 export const RELATIVE_REQUEST = /^\.\.?(?:\/|$)/u
-const TRAILING_SLASH = /\/$|(?:^|\/)\.\.?$/u
+// Resolved as a directory only, skipping LOAD_AS_FILE: '.', '..', a './..'-style tail, a trailing '/'.
+export const DIR_ONLY_REQUEST = /\/$|(?:^|\/)\.\.?$/u
 const RELATIVE_LOOKUP = /^\.(?:$|[./])/u
 
 const isArrayIndex = (key) => {
@@ -26,23 +27,8 @@ const isArrayIndex = (key) => {
   return `${n}` === key && n >= 0 && n < 0xFF_FF_FF_FF
 }
 
-function patternKeyCompare(a, b) {
-  const aIdx = a.indexOf('*')
-  const bIdx = b.indexOf('*')
-  const baseLenA = aIdx === -1 ? a.length : aIdx + 1
-  const baseLenB = bIdx === -1 ? b.length : bIdx + 1
-  if (baseLenA > baseLenB) return -1
-  if (baseLenB > baseLenA) return 1
-  if (aIdx === -1) return 1
-  if (bIdx === -1) return -1
-  if (a.length > b.length) return -1
-  if (b.length > a.length) return 1
-  return 0
-}
-
 function isConditionalExportsMainSugar(exports, pkgPath) {
   if (typeof exports === 'string' || Array.isArray(exports)) return true
-  if (typeof exports !== 'object' || exports === null) return false
   const keys = Object.keys(exports)
   const isSugar = (key) => key === '' || key[0] !== '.'
   const sugar = keys.length > 0 && isSugar(keys[0])
@@ -52,34 +38,37 @@ function isConditionalExportsMainSugar(exports, pkgPath) {
   return sugar
 }
 
-function bestPatternMatch(map, subpath) {
-  let bestMatch = ''
-  let bestMatchSubpath
+// The key of one `*` that takes `spec`: the longest prefix's, then with `longest` the longest key (Node's
+// PATTERN_KEY_COMPARE). With `empty` the `*` may take nothing, as tsc has it.
+export function bestPattern(map, spec, { empty = false, longest = true } = {}) {
+  let best = null
   for (const key of Object.keys(map)) {
-    const patternIndex = key.indexOf('*')
-    if (patternIndex === -1 || !subpath.startsWith(key.slice(0, patternIndex))) continue
-    const patternTrailer = key.slice(patternIndex + 1)
-    if (subpath.length >= key.length && subpath.endsWith(patternTrailer) && patternKeyCompare(bestMatch, key) === 1 && key.lastIndexOf('*') === patternIndex) {
-      bestMatch = key
-      bestMatchSubpath = subpath.slice(patternIndex, subpath.length - patternTrailer.length)
+    const star = key.indexOf('*')
+    if (star === -1 || key.indexOf('*', star + 1) !== -1) continue
+    const suffix = key.slice(star + 1)
+    if (spec.length < key.length - (empty ? 1 : 0) || !spec.startsWith(key.slice(0, star)) || !spec.endsWith(suffix)) continue
+    if (best === null || star > best.star || (longest && star === best.star && key.length > best.key.length)) {
+      best = { key, star, wildcard: spec.slice(star, spec.length - suffix.length) }
     }
   }
-  return bestMatch ? [bestMatch, bestMatchSubpath] : null
+  return best
+}
+
+// Up from `dir`, never out of a node_modules.
+export function* packageDirs(dir) {
+  for (; basename(dir) !== 'node_modules'; dir = dirname(dir)) {
+    yield dir
+    if (dirname(dir) === dir) return
+  }
 }
 
 function parsePackageName(specifier, base) {
-  let separatorIndex = specifier.indexOf('/')
   const isScoped = specifier[0] === '@'
-  let valid = true
-  if (isScoped) {
-    if (separatorIndex === -1) valid = false
-    else separatorIndex = specifier.indexOf('/', separatorIndex + 1)
-  }
-  const packageName = separatorIndex === -1 ? specifier : specifier.slice(0, separatorIndex)
-  if (!valid || /^\.|%|\\/u.test(packageName)) {
+  const packageName = specifier.split('/', isScoped ? 2 : 1).join('/')
+  if ((isScoped && !packageName.includes('/')) || /^\.|%|\\/u.test(packageName)) {
     throw codedError('ERR_INVALID_MODULE_SPECIFIER', `Invalid module "${specifier}" is not a valid package name imported from ${fileURLToPath(base)}`)
   }
-  return { packageName, packageSubpath: `.${separatorIndex === -1 ? '' : specifier.slice(separatorIndex)}`, isScoped }
+  return { packageName, packageSubpath: `.${specifier.slice(packageName.length)}`, isScoped }
 }
 
 export function createNodeResolver(host) {
@@ -109,14 +98,7 @@ export function createNodeResolver(host) {
     return pkg
   }
 
-  const readPackageScope = (checkPath) => {
-    for (let dir = dirname(checkPath); basename(dir) !== 'node_modules'; dir = dirname(dir)) {
-      const pkg = readPackage(join(dir, 'package.json'))
-      if (pkg.exists) return pkg
-      if (dirname(dir) === dir) break
-    }
-    return null
-  }
+  const readPackageScope = (checkPath) => packageDirs(dirname(checkPath)).map((dir) => readPackage(join(dir, 'package.json'))).find((pkg) => pkg.exists) ?? null
 
   const stat = (p) => {
     const st = host.stat(p)
@@ -216,26 +198,23 @@ export function createNodeResolver(host) {
     throwInvalidPackageTarget(packageSubpath, target, packageJSONUrl, internal)
   }
 
-  const throwExportsNotFound = (subpath, packageJSONUrl) => {
-    const pkgPath = fileURLToPath(new URL('.', packageJSONUrl))
-    throw codedError('ERR_PACKAGE_PATH_NOT_EXPORTED',
-      subpath === '.'
-        ? `No "exports" main defined in ${pkgPath}package.json`
-        : `Package subpath '${subpath}' is not defined by "exports" in ${pkgPath}package.json`)
+  // The target of `key` itself, else of the pattern of `map` that takes it.
+  const resolveKey = (map, key, packageJSONUrl, internal, conditions) => {
+    if (Object.hasOwn(map, key) && !key.includes('*') && !key.endsWith('/')) return resolvePackageTarget(packageJSONUrl, map[key], '', key, false, internal, conditions)
+    const match = bestPattern(map, key)
+    return match && resolvePackageTarget(packageJSONUrl, map[match.key], match.wildcard, match.key, true, internal, conditions)
   }
 
   const packageExportsResolve = (packageJSONUrl, packageSubpath, packageConfig, conditions) => {
     let exports = packageConfig.exports
     if (isConditionalExportsMainSugar(exports, fileURLToPath(packageJSONUrl))) exports = { '.': exports }
-    let resolved
-    if (Object.hasOwn(exports, packageSubpath) && !packageSubpath.includes('*') && !packageSubpath.endsWith('/')) {
-      resolved = resolvePackageTarget(packageJSONUrl, exports[packageSubpath], '', packageSubpath, false, false, conditions)
-    } else {
-      const match = bestPatternMatch(exports, packageSubpath)
-      if (match) resolved = resolvePackageTarget(packageJSONUrl, exports[match[0]], match[1], match[0], true, false, conditions)
-    }
-    if (resolved == null) throwExportsNotFound(packageSubpath, packageJSONUrl)
-    return resolved
+    const resolved = resolveKey(exports, packageSubpath, packageJSONUrl, false, conditions)
+    if (resolved != null) return resolved
+    const pkgPath = fileURLToPath(new URL('.', packageJSONUrl))
+    throw codedError('ERR_PACKAGE_PATH_NOT_EXPORTED',
+      packageSubpath === '.'
+        ? `No "exports" main defined in ${pkgPath}package.json`
+        : `Package subpath '${packageSubpath}' is not defined by "exports" in ${pkgPath}package.json`)
   }
 
   const packageImportsResolve = (name, base, conditions) => {
@@ -247,30 +226,18 @@ export function createNodeResolver(host) {
     const packageJSONUrl = packageConfig ? pathToFileURL(packageConfig.path) : undefined
     const imports = packageConfig?.imports
     if (imports) {
-      let resolved
-      if (Object.hasOwn(imports, name) && !name.includes('*')) {
-        resolved = resolvePackageTarget(packageJSONUrl, imports[name], '', name, false, true, conditions)
-      } else {
-        const match = bestPatternMatch(imports, name)
-        if (match) resolved = resolvePackageTarget(packageJSONUrl, imports[match[0]], match[1], match[0], true, true, conditions)
-      }
+      const resolved = resolveKey(imports, name, packageJSONUrl, true, conditions)
       if (resolved != null) return resolved
     }
     throw codedError('ERR_PACKAGE_IMPORT_NOT_DEFINED',
       `Package import specifier "${name}" is not defined${packageJSONUrl ? ` in package ${fileURLToPath(packageJSONUrl)}` : ''} imported from ${fileURLToPath(base)}`)
   }
 
-  const legacyMainResolve = (packageJSONUrl, packageConfig, base) => {
-    let guess
-    if (packageConfig.main !== undefined) {
-      for (const suffix of ['', '.js', '.json', '.node', '/index.js', '/index.json', '/index.node']) {
-        if (fileExists(guess = new URL(`./${packageConfig.main}${suffix}`, packageJSONUrl))) return guess
-      }
-    }
-    for (const index of ['./index.js', './index.json', './index.node']) {
-      if (fileExists(guess = new URL(index, packageJSONUrl))) return guess
-    }
-    const target = packageConfig.main === undefined ? {} : { target: fileURLToPath(new URL(`./${packageConfig.main}`, packageJSONUrl)) }
+  const legacyMainResolve = (packageJSONUrl, { main }, base) => {
+    const mains = main === undefined ? [] : ['', '.js', '.json', '.node', '/index.js', '/index.json', '/index.node'].map((suffix) => `./${main}${suffix}`)
+    const found = [...mains, './index.js', './index.json', './index.node'].values().map((guess) => new URL(guess, packageJSONUrl)).find(fileExists)
+    if (found !== undefined) return found
+    const target = main === undefined ? {} : { target: fileURLToPath(new URL(`./${main}`, packageJSONUrl)) }
     throw Object.assign(codedError('ERR_MODULE_NOT_FOUND', `Cannot find package '${fileURLToPath(new URL('.', packageJSONUrl))}' imported from ${fileURLToPath(base)}`), target)
   }
 
@@ -323,12 +290,8 @@ export function createNodeResolver(host) {
 
   const trySelf = (parentPath, request, conditions) => {
     const pkg = readPackageScope(parentPath)
-    if (!pkg || pkg.exports == null || pkg.name === undefined) return false
-    let expansion
-    if (request === pkg.name) expansion = '.'
-    else if (request.startsWith(`${pkg.name}/`)) expansion = `.${request.slice(pkg.name.length)}`
-    else return false
-    return viaEsm(() => packageExportsResolve(pathToFileURL(pkg.path), expansion, pkg, conditions), request, pkg.path, parentPath, dirname(pkg.path))
+    if (!pkg || pkg.exports == null || pkg.name === undefined || (request !== pkg.name && !request.startsWith(`${pkg.name}/`))) return false
+    return viaEsm(() => packageExportsResolve(pathToFileURL(pkg.path), `.${request.slice(pkg.name.length)}`, pkg, conditions), request, pkg.path, parentPath, dirname(pkg.path))
   }
 
   const resolveExports = (nmPath, request, conditions) => {
@@ -344,8 +307,7 @@ export function createNodeResolver(host) {
   const findPath = (request, paths, conditions) => {
     const absoluteRequest = isAbsolute(request)
     if (absoluteRequest) paths = ['']
-    else if (!paths || paths.length === 0) return false
-    const trailingSlash = TRAILING_SLASH.test(request)
+    const trailingSlash = DIR_ONLY_REQUEST.test(request)
     const insidePath = !(RELATIVE_REQUEST.test(request) && normalize(request).startsWith('..'))
     const exts = Object.keys(Module._extensions)
     for (const curPath of paths) {

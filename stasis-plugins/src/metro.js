@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 import { PluginState, fileURL, resolvePluginState } from './plugins.js'
 import { AUTO_INCLUDES, FILE_STAT, RN_CORE_INCLUDE_FILES, bundleDirHost, looksNative, metroAssetFiles, nativeInputs } from './metro-native.js'
-import { diskHost } from '@exodus/stasis-core/host'
+import { diskHost, realpathOr } from '@exodus/stasis-core/host'
 import { State } from '@exodus/stasis-core/state'
 // realReadFileSync: the plugin's own reads, which --fs must not record as the program's.
 import { inScope, realReadFileSync, sourceBytes } from '@exodus/stasis-core/state-util'
@@ -27,17 +27,12 @@ const entrySet = ({ entryPoints }) => new Set(entryPoints instanceof Set || Arra
 
 // A pnpm install links metro-transform-plugins only beside metro and its transform worker.
 function metroTransformPluginFiles(projectDir) {
-  for (const chain of [['metro-transform-plugins'], ['metro', 'metro-transform-worker', 'metro-transform-plugins']]) {
-    let file
-    try {
-      for (const name of chain) file = require.resolve(name, { paths: [file === undefined ? projectDir : dirname(file)] })
-    } catch {
-      continue
-    }
-    const { getTransformPluginCacheKeyFiles } = require(file)
-    return typeof getTransformPluginCacheKeyFiles === 'function' ? getTransformPluginCacheKeyFiles() : []
-  }
-  return []
+  const beside = (found, name) => found && resolveFrom(dirname(found), name)
+  const file = resolveFrom(projectDir, 'metro-transform-plugins') ??
+    ['metro-transform-worker', 'metro-transform-plugins'].reduce(beside, resolveFrom(projectDir, 'metro'))
+  if (file === undefined) return []
+  const { getTransformPluginCacheKeyFiles } = require(file)
+  return typeof getTransformPluginCacheKeyFiles === 'function' ? getTransformPluginCacheKeyFiles() : []
 }
 
 const WORKER_TOOLCHAIN = 'babel.config.js, @babel/core, the RN preset + plugins'
@@ -70,9 +65,7 @@ function isNativeDependency(dep) {
 }
 
 // Metro exports no default serializer: its internal one is under metro/src through ~0.82, metro/private from 0.81.4.
-let metroDefault
 function metroDefaultSerializer() {
-  if (metroDefault) return metroDefault
   const M = 'metro'
   let cause
   for (const dir of ['src', 'private']) {
@@ -81,8 +74,7 @@ function metroDefaultSerializer() {
         const mod = require(`${M}/${dir}/${lib}`)
         return mod.default ?? mod
       })
-      metroDefault = (entryPoint, preModules, graph, options) => bundleToString(baseJSBundle(entryPoint, preModules, graph, options)).code
-      return metroDefault
+      return (entryPoint, preModules, graph, options) => bundleToString(baseJSBundle(entryPoint, preModules, graph, options)).code
     } catch (error) {
       cause = error
     }
@@ -96,7 +88,6 @@ function metroDefaultSerializer() {
 // Prefer withStasis: serializerHook never sees preModules, and only withStasis can drop Metro's transform cache.
 export class StasisMetro {
   #stasis
-  #realRoot
   #bundleDirs
   // Snapshotted so a later chdir can't skew capture.
   #projectDir = process.cwd()
@@ -280,14 +271,8 @@ export class StasisMetro {
   }
 
   #realWithin(path) {
-    let real
-    try {
-      real = diskHost.realpath(path)
-      this.#realRoot ??= diskHost.realpath(this.#stasis.state.root)
-    } catch {
-      return null
-    }
-    return this.#within(real) && isPathWithin(this.#realRoot, real) ? real : null
+    const real = realpathOr(path, null)
+    return real !== null && this.#within(real) ? real : null
   }
 
   // Babel-inlined resources (`require('./messages.po')`) are build inputs but no Metro module, so no edge.
