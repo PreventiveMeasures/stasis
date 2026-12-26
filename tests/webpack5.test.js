@@ -15,7 +15,7 @@ import { brotliCompressSync, brotliDecompressSync } from 'node:zlib'
 import { withTmp } from './tmp.helper.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const helper = join(here, 'webpack5-run.helper.js')
+const helper = join(here, 'webpack-run.helper.js')
 const fullFixture = join(here, 'fixtures', 'webpack-full')
 
 const {
@@ -33,7 +33,7 @@ const {
 // actually overlap. Each test still gets its own subprocess -- and thus a fresh
 // preload singleton -- so the isolation the spawn model provides is unchanged.
 const run = async (entry, { cwd, env = {} }) => {
-  const child = spawn(process.execPath, [helper, entry], { cwd, env: { ...cleanEnv, ...env } })
+  const child = spawn(process.execPath, [helper, entry], { cwd, env: { ...cleanEnv, STASIS_TEST_WEBPACK: '5', ...env } })
   const stdoutChunks = []
   const stderrChunks = []
   child.stdout.on('data', (d) => stdoutChunks.push(d))

@@ -13,9 +13,7 @@
 // data: { name } }>) / `getSource()` / `output`, and the separate `preModules` array
 // the customSerializer receives.
 //
-// Like the webpack/esbuild helpers, a preload State is constructed first (mirroring
-// the plugin's options) so resolvePluginState lands in the reuse path; set
-// STASIS_TEST_PRELOAD=0 to exercise the standalone / noop / hard-throw paths.
+// See tests/plugin-run.helper.js for the options every such harness takes.
 //
 // Usage: node tests/metro-run.helper.js <entry> [<entry>...]
 // STASIS_TEST_METRO_GRAPH (JSON, required) -- the module graph manifest:
@@ -32,9 +30,6 @@
 // STASIS_TEST_METRO_MODE -- 'hook' (default) | 'customSerializer' | 'withStasis'.
 // STASIS_TEST_METRO_SERIALIZE_TWICE=1 -- serialize twice, modeling a dev-server rebuild
 //   (capture must refuse the second invocation, load must not).
-// STASIS_TEST_PLUGIN_OPTIONS (JSON)  -- routes through the plugin's options.
-// STASIS_TEST_PRELOAD_OPTIONS (JSON) -- overrides what the preload sees (sidecar/rule 6).
-// STASIS_TEST_PRELOAD=0              -- disables the preload State entirely.
 // STASIS_TEST_METRO_CACHE_STORES (JSON array) -- 'withStasis' mode only: a user-configured Metro
 //   transform cache on the input config.
 // STASIS_TEST_REPORT_CACHE_STORES=1 -- 'withStasis' mode only: print the returned + input
@@ -46,37 +41,13 @@
 import { resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
 
-import { State } from '@exodus/stasis-core/state'
+import { entriesOf, jsonEnv, pluginOptions, preload, writePreload } from './plugin-run.helper.js'
 
-const entries = process.argv.slice(2)
-if (entries.length === 0) {
-  console.error('Usage: metro-run.helper.js <entry> [...]')
-  process.exit(2)
-}
+const entries = entriesOf()
+const manifest = jsonEnv('METRO_GRAPH')
+if (!manifest) throw new Error('metro-run.helper.js requires STASIS_TEST_METRO_GRAPH')
 
-const graphRaw = process.env.STASIS_TEST_METRO_GRAPH
-if (!graphRaw) {
-  console.error('metro-run.helper.js requires STASIS_TEST_METRO_GRAPH')
-  process.exit(2)
-}
-const manifest = JSON.parse(graphRaw)
-
-const pluginOptionsRaw = process.env.STASIS_TEST_PLUGIN_OPTIONS
-const pluginOptions = pluginOptionsRaw ? JSON.parse(pluginOptionsRaw) : undefined
-
-const KNOWN_OPTION_KEYS = ['scope', 'lock', 'bundle', 'bundleFile', 'debug', 'resources', 'childProcess']
-const preloadOptionsRaw = process.env.STASIS_TEST_PRELOAD_OPTIONS
-const preloadOverrides = preloadOptionsRaw ? JSON.parse(preloadOptionsRaw) : undefined
-const preloadOptions = { preload: true }
-const sourceForPreload = preloadOverrides ?? pluginOptions
-if (sourceForPreload) {
-  for (const k of KNOWN_OPTION_KEYS) {
-    if (sourceForPreload[k] !== undefined) preloadOptions[k] = sourceForPreload[k]
-  }
-}
-const preloadDisabled = process.env.STASIS_TEST_PRELOAD === '0'
-const _preload = preloadDisabled ? undefined : new State(process.cwd(), preloadOptions)
-
+preload()
 const { StasisMetro, withStasis } = await import('../stasis/src/metro.js')
 
 // Build the Metro-shaped mock modules from the manifest.
@@ -143,9 +114,9 @@ if (mode === 'customSerializer') {
   // wires it onto the config's customSerializer, wrapping the base we provide.
   // The values stand in for CacheStore instances -- withStasis only counts/replaces them, never
   // calls in.
-  const storesRaw = process.env.STASIS_TEST_METRO_CACHE_STORES
+  const cacheStores = jsonEnv('METRO_CACHE_STORES')
   const input = { serializer: { customSerializer: baseSerializer } }
-  if (storesRaw) input.cacheStores = JSON.parse(storesRaw)
+  if (cacheStores) input.cacheStores = cacheStores
   if (process.env.STASIS_TEST_METRO_TRANSFORMER_PATH) input.transformerPath = process.env.STASIS_TEST_METRO_TRANSFORMER_PATH
   const config = withStasis(input, pluginOptions ?? {})
   // Second line is the purity check: the input object we passed must come back unchanged.
@@ -164,7 +135,7 @@ if (mode === 'customSerializer') {
   stasis.serializerHook(graph, delta)
 }
 
-if (State.preload) State.preload.write()
+writePreload()
 
 // Test-only visibility (STASIS_TEST_REPORT_SIGNAL_FLUSH=1): report whether the plugin opted
 // this build's children into the loader's SIGTERM shard flush -- metro.js sets
