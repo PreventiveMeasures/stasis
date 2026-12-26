@@ -9,7 +9,7 @@ import { lockfileFromBundle } from './extract.js'
 import { detectRepo, normalizeEntries, packageLookup, packageType, readJson, projectIdentity, statStrict } from './bundle-util.js'
 import { diskHost } from './host.js'
 import { excludedText, linksOn, moduleExcluder, parsePolicy, recordedIn } from './policy.js'
-import { bundledIntegrity, canonicalizePath } from './state-util.js'
+import { canonicalizePath } from './state-util.js'
 import { assertFormatOf, assertRealPathWithinBase, attestsAny, BUNDLE_FORMATS, classifyFormat, CONFIG_FILE, defaultBundleName, extraPattern, fileInBucket, hasNodeModulesSegment, heldToAccounts, inResources, installedAccounts, isAutoExcludedDir, isAutoExcludedFile, isBinaryPlist, isBrotliQuality, isExecutableMode, LOCK_FILE, memoized, moduleInfo, parseResourcesOption, sortedByPath, splitNodeModulesPath, toPosix, upsert, withAttestedOf, withFilledOf, withMetadataOf } from './util.js'
 
 // Snapshotted before `stasis run --fs` patches node:fs: outputMatcher must read the real disk, not be captured.
@@ -83,9 +83,10 @@ function heldToInstall(baseDir, artifacts) {
   }
 }
 
-function existingOf(what, parse) {
+function existingAt(what, abs, parse) {
+  if (!existsSync(abs)) return undefined
   try {
-    return parse()
+    return parse(readFileSync(abs))
   } catch (cause) {
     throw new Error(`add: failed to read the existing ${what}`, { cause })
   }
@@ -239,9 +240,6 @@ export function addCommand({ cwd = process.cwd(), entries, lockfileOnly = false,
   const project = projectIdentity(baseDir)
   const assemble = (files, repo) => assembleBundle(baseDir, files, project.name, project.version, repo)
 
-  const lockPath = join(baseDir, LOCK_FILE)
-  const hasLock = existsSync(lockPath)
-
   // A sweep must never attest what this run writes; isAutoExcludedFile's by-name rule can't know `dist/code.br`.
   const outputs = new Set([bundleFile, resourcesBundleFile]
     .filter((file) => file !== undefined)
@@ -258,9 +256,10 @@ export function addCommand({ cwd = process.cwd(), entries, lockfileOnly = false,
 
   const repo = detectRepo(baseDir)
   // Each artifact is read before a file is added to any: what one attests of a package is held of the others too.
-  const bundleAt = (file, abs = resolve(baseDir, file)) => (existsSync(abs) ? existingOf(`bundle at ${file}`, () => parseBundleFile(readFileSync(abs), file)) : undefined)
+  const bundleAt = (file) => existingAt(`bundle at ${file}`, resolve(baseDir, file), (bytes) => parseBundleFile(bytes, file))
   const bundles = new Map([bundleFile, resourcesBundleFile].filter(Boolean).map((file) => [file, bundleAt(file)]))
-  const lock = hasLock ? existingOf(LOCK_FILE, () => Lockfile.parse(readFileSync(lockPath, 'utf8'))) : undefined
+  const lockPath = join(baseDir, LOCK_FILE)
+  const lock = existingAt(LOCK_FILE, lockPath, (bytes) => Lockfile.parse(bytes.toString('utf8')))
   const attest = heldToInstall(baseDir, [...bundles, [LOCK_FILE, lock]].filter(([, artifact]) => artifact))
 
   // Every merge first, so every conflict surfaces before a byte lands; serializing in each write caps peak memory.
@@ -268,15 +267,11 @@ export function addCommand({ cwd = process.cwd(), entries, lockfileOnly = false,
   const writes = []
   const after = new Map(bundles)
   const plan = (target, existing, added, kind, write) => {
-    let merged = added
-    let before = 0
-    if (existing) {
-      check?.(existing, recordedIn(target))
-      before = fileCount(existing)
-      merged = existing.merge(added)
-    }
-    const total = fileCount(merged)
+    if (existing) check?.(existing, recordedIn(target))
+    const merged = existing ? existing.merge(added) : added
     if (write !== undefined) {
+      const before = existing ? fileCount(existing) : 0
+      const total = fileCount(merged)
       writes.push(() => write(merged))
       summary.push(`+${total - before} ${kind ? `${kind} ` : ''}(${total} total) -> ${target}`)
     }
@@ -308,9 +303,8 @@ export function addCommand({ cwd = process.cwd(), entries, lockfileOnly = false,
 
   // `check` sees only what it already records: the files added were checked as the bundles'.
   const writeLock = (merged) => writeFileSync(lockPath, merged.serialize())
-  if (hasLock) {
-    const added = Lockfile.fromBundle(assemble(allFiles), (file, content) => bundledIntegrity(content, allFiles.get(file).format))
-    plan(LOCK_FILE, lock, attest(lock, added), '', writeLock)
+  if (lock) {
+    plan(LOCK_FILE, lock, attest(lock, lockfileFromBundle(assemble(allFiles))), '', writeLock)
   } else if (lockfileOnly) {
     const created = [...after.values()].filter(Boolean).map(lockfileFromBundle).reduce((a, b) => a.merge(b))
     // It attests what a bundle the add leaves alone carries too: held to the policy whole.

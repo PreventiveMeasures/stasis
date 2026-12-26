@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { basename, dirname, resolve } from 'node:path'
 import { existsSync, realpathSync } from 'node:fs'
 import assert from 'node:assert/strict'
-import { parseLeadingOptions, valueFlagsOf } from '@exodus/stasis-core/util'
+import { commaList, parseLeadingOptions } from '@exodus/stasis-core/util'
 import { addCli, brotliQualityOption, extractCli, parseRunOptions, pruneCli, runProgram, setEnv, setRunEnv } from '@exodus/stasis-core/cli'
 import pkg from '../package.json' with { type: 'json' }
 
@@ -63,13 +63,29 @@ async function warningsOnFailure(build) {
   }
 }
 
-async function cacheDir() {
-  const { userCacheDir } = await import('../src/cmd/cache-dir.js')
+function orFail(run) {
   try {
-    return userCacheDir()
+    return run()
   } catch (cause) {
     fail(`Error: ${cause.message}`)
   }
+}
+
+async function cacheDir() {
+  const { userCacheDir } = await import('../src/cmd/cache-dir.js')
+  return orFail(userCacheDir)
+}
+
+// Of `argv`'s entries, else of those stasis.config.json names; `noEntries` says there are none.
+async function planOf(values, noEntries) {
+  const cwd = process.cwd()
+  const { bundlePlan, configEntries, readConfigEntries } = await import('../src/cmd/bundle-options.js')
+  return orFail(() => {
+    const config = readConfigEntries(cwd)
+    const entries = argv.length > 0 ? argv : configEntries(config)
+    if (entries.length === 0) fail(noEntries)
+    return { cwd, ...bundlePlan({ cwd, entries, values, config }) }
+  })
 }
 
 const command = argv.shift()
@@ -122,26 +138,24 @@ if (command === '-v' || command === '--version') {
   const loader = import.meta.resolve(values.mock ? '../src/loader-mock.js' : '@exodus/stasis-core/loader')
   await runProgram(argv, { nodeArgs, loader, imports: run.imports })
 } else if (command === 'bundle') {
-  const { BUNDLE_FLAGS, bundlePlan, configEntries, readConfigEntries } = await import('../src/cmd/bundle-options.js')
-  const values = parseLeadingOptions(argv, BUNDLE_FLAGS, { valueFlags: valueFlagsOf(BUNDLE_FLAGS), onError: fail })
-  const cwd = process.cwd()
-  let plan
-  try {
-    const config = readConfigEntries(cwd)
-    const entries = argv.length > 0 ? argv : configEntries(config)
-    if (entries.length === 0) fail('Nothing to bundle: no entry file given')
-    plan = bundlePlan({ cwd, entries, values, config })
-  } catch (cause) {
-    fail(`Error: ${cause.message}`)
-  }
+  const { BUNDLE_FLAGS } = await import('../src/cmd/bundle-options.js')
+  const values = parseLeadingOptions(argv, BUNDLE_FLAGS, { onError: fail })
+  const plan = await planOf(values, 'Nothing to bundle: no entry file given')
   if (plan.deptree) {
     const { setCacheDir } = await import('../src/vfs-bundle.js')
     setCacheDir(await cacheDir())
   }
   const { bundleCommand } = await import('../src/cmd/bundle.js')
-  await bundleCommand({ cwd, ...plan })
+  await bundleCommand(plan)
 } else if (command === 'github-bundle') {
+  const { BUNDLE_FLAGS } = await import('../src/cmd/bundle-options.js')
+  const shared = [
+    'mapping', 'manifests', 'output', 'format', 'scope', 'lockfile', 'lockfile-only', 'conditions', 'mainFields', 'metro', 'vite', 'platforms',
+    'jsx', 'flow', 'typescript', 'tsconfig', 'resources', 'define', 'package-json', 'next', 'brotli-quality',
+    'cargo-features', 'cargo-no-default-features', 'cargo-all-features', 'cargo-workspace', 'cargo-manifests',
+  ]
   const options = {
+    ...Object.fromEntries(shared.map((flag) => [flag, BUNDLE_FLAGS[flag]])),
     github: { type: 'string' },
     sha: { type: 'string' },
     tag: { type: 'string' },
@@ -150,36 +164,10 @@ if (command === '-v' || command === '--version') {
     'package-manager': { type: 'string' },
     'package-manager-version': { type: 'string' },
     'no-lazy': { type: 'boolean' },
-    mapping: { type: 'string' },
-    manifests: { type: 'boolean' },
-    output: { type: 'string', short: 'o' },
-    format: { type: 'string' },
-    scope: { type: 'string' },
-    lockfile: { type: 'string' },
-    'lockfile-only': { type: 'boolean' },
-    conditions: { type: 'string' },
-    mainFields: { type: 'string' },
-    metro: { type: 'boolean' },
-    vite: { type: 'boolean' },
-    platforms: { type: 'string', multiple: true },
-    jsx: { type: 'boolean' },
-    flow: { type: 'boolean' },
-    typescript: { type: 'boolean' },
-    tsconfig: { type: 'string' },
-    resources: { type: 'string' },
-    define: { type: 'string', multiple: true },
-    'package-json': { type: 'boolean' },
-    next: { type: 'boolean' },
-    'brotli-quality': { type: 'string' },
     generate: { type: 'string', multiple: true },
     'no-generate': { type: 'boolean' },
-    'cargo-features': { type: 'string', multiple: true },
-    'cargo-no-default-features': { type: 'boolean' },
-    'cargo-all-features': { type: 'boolean' },
-    'cargo-workspace': { type: 'boolean' },
-    'cargo-manifests': { type: 'boolean' },
   }
-  const parse = (args) => parseLeadingOptions(args, options, { valueFlags: valueFlagsOf(options), onError: fail })
+  const parse = (args) => parseLeadingOptions(args, options, { onError: fail })
   // `owner/name[/path]` is the first non-option argument where no --github precedes it, with options on either side.
   const rest = [...argv]
   const bare = parse(rest).github === undefined && rest.length > 0 ? argv.splice(argv.length - rest.length, 1)[0] : undefined
@@ -200,21 +188,13 @@ if (command === '-v' || command === '--version') {
   const lockfileOnly = Boolean(values['lockfile-only'])
   // Before anything is fetched.
   const { bundleFormat } = await import('../src/cmd/output.js')
-  try {
-    bundleFormat('github-bundle: ', { lockfileOnly, lockfile: values.lockfile, output: values.output, brotliQuality: values['brotli-quality'], format: values.format })
-  } catch (cause) {
-    fail(`Error: ${cause.message}`)
-  }
-  const list = (value) => [value ?? []].flat().flatMap((v) => v.split(',')).map((s) => s.trim()).filter(Boolean)
+  orFail(() => bundleFormat('github-bundle: ', { lockfileOnly, lockfile: values.lockfile, output: values.output, brotliQuality: values['brotli-quality'], format: values.format }))
+  const list = (value) => [value ?? []].flat().flatMap(commaList)
   const brotliQuality = brotliQualityOption(values['brotli-quality'], fail)
   let define
   if (values.define !== undefined) {
     const { parseDefineFlags } = await import('../src/define.js')
-    try {
-      define = parseDefineFlags(null, values.define)
-    } catch (cause) {
-      fail(`Error: ${cause.message}`)
-    }
+    define = orFail(() => parseDefineFlags(null, values.define))
   }
   let cargoFeatures
   if (values['cargo-features'] !== undefined) {
@@ -287,11 +267,11 @@ if (command === '-v' || command === '--version') {
     conditions: { type: 'string' },
     mainFields: { type: 'string' },
   }
-  const values = parseLeadingOptions(argv, options, { valueFlags: valueFlagsOf(options), onError: fail })
+  const values = parseLeadingOptions(argv, options, { onError: fail })
   if (argv.length === 0) fail('Nothing to build: no bundle or lockfile given')
   const listOf = (flag) => {
     if (values[flag] === undefined) return undefined
-    const list = values[flag].split(',').map((name) => name.trim()).filter(Boolean)
+    const list = commaList(values[flag])
     if (list.length === 0) fail(`Error: --${flag} must list at least one name`)
     return list
   }
@@ -362,22 +342,10 @@ if (command === '-v' || command === '--version') {
   await pruneCli(argv, { label: 'stasis', fail })
 } else if (command === 'audit') {
   const options = { why: { type: 'boolean' }, 'why-deep': { type: 'boolean' }, 'why-full': { type: 'boolean' }, reason: { type: 'string' }, 'repo-advisories': { type: 'boolean' }, 'no-repo-advisories': { type: 'boolean' } }
-  const values = parseLeadingOptions(argv, options, { valueFlags: valueFlagsOf(options), onError: fail })
+  const values = parseLeadingOptions(argv, options, { onError: fail })
   if (values['repo-advisories'] && values['no-repo-advisories']) fail('Error: --repo-advisories and --no-repo-advisories: give one')
   // With no file, planned now as a bare `stasis bundle` plans it, but built after the checks below.
-  let plan
-  if (argv.length === 0) {
-    const cwd = process.cwd()
-    const { bundlePlan, configEntries, readConfigEntries } = await import('../src/cmd/bundle-options.js')
-    try {
-      const config = readConfigEntries(cwd)
-      const entries = configEntries(config)
-      if (entries.length === 0) fail('Nothing to audit: no path to file given, nor entries in stasis.config.json to bundle')
-      plan = { cwd, ...bundlePlan({ cwd, entries, values: {}, config }) }
-    } catch (cause) {
-      fail(`Error: ${cause.message}`)
-    }
-  }
+  const plan = argv.length > 0 ? undefined : await planOf({}, 'Nothing to audit: no path to file given, nor entries in stasis.config.json to bundle')
   // A request a package: GitHub's anonymous rate wouldn't last a project, so without a token none is asked.
   const token = (await import('../src/cmd/tokens.js')).githubToken()
   if (values['repo-advisories'] && !token) fail('Error: --repo-advisories requires a GitHub token in GITHUB_TOKEN')
@@ -436,10 +404,7 @@ if (command === '-v' || command === '--version') {
     'no-lockfile': { type: 'boolean' },
     'allow-unverified': { type: 'boolean' },
     'show-valid': { type: 'boolean' },
-  }, {
-    valueFlags: ['--github', '--sha', '--directory', '--lockfile'],
-    onError: misused,
-  })
+  }, { onError: misused })
   if (argv.length !== 1) misused('Error: stasis validate takes one bundle, stasis.lock.json or .stasis.tgz')
   if (values.lockfile !== undefined && values['no-lockfile']) misused('Error: --lockfile and --no-lockfile: give one')
   // Cached where `stasis audit` caches, each tree and package held to its id or integrity as it is read.
@@ -470,7 +435,7 @@ if (command === '-v' || command === '--version') {
     format: { type: 'string' },
     output: { type: 'string', short: 'o' },
   }
-  const values = parseLeadingOptions(argv, options, { valueFlags: valueFlagsOf(options), onError: fail })
+  const values = parseLeadingOptions(argv, options, { onError: fail })
   if (!values.format) fail('Error: stasis sbom requires --format=(spdx|cyclonedx)')
   if (!['spdx', 'cyclonedx'].includes(values.format)) fail('Error: --format must be spdx or cyclonedx')
   if (argv.length === 0) fail('Nothing to export: no lockfile or bundle given')

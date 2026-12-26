@@ -11,7 +11,7 @@ import { State } from './state.js'
 import { excludedText } from './policy.js'
 import { installFsHooks } from './fs.js'
 import { inScope, sha512integrity, sourceBytes } from './state-util.js'
-import { GENERIC_FORMATS, MDX_FORMATS, NATIVE_BUILD_FORMATS, NODE_FORMATS, RESOURCE_FORMATS, SOURCE_LANGUAGE_FORMATS, STAT_FORMATS, STYLESHEET_FORMATS, WASM_EXT, erasedTypeScriptFormat, splitSuffix, upsert } from './util.js'
+import { GENERIC_FORMATS, MDX_FORMATS, NATIVE_BUILD_FORMATS, NODE_FORMATS, RESOURCE_FORMATS, SOURCE_LANGUAGE_FORMATS, STYLESHEET_FORMATS, WASM_EXT, erasedTypeScriptFormat, splitSuffix, upsert } from './util.js'
 
 // Snapshot off the namespace so `--fs` can't redirect stasis's own capture/shard reads.
 const { mkdtempSync, opendirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = fs
@@ -48,9 +48,6 @@ function assertNodeFormat(format, url) {
   if (format === undefined || GENERIC_FORMATS.has(format)) {
     const carried = format === undefined ? 'with no format' : `as '${format}'`
     throw new Error(`[stasis] cannot execute '${url}': the bundle carries it ${carried}, for Metro`)
-  }
-  if (STAT_FORMATS.has(format)) {
-    throw new Error(`[stasis] cannot import '${url}': the bundle carries only a payload-free stat record ('${format}')`)
   }
   throw new Error(`[stasis] cannot execute '${url}': attested format '${format}' is not a Node loader format`)
 }

@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer'
 import { join, posix, relative } from 'node:path'
 
 import { diskHost } from '@exodus/stasis-core/host'
-import { assertRealPathWithinBase, memoized, nestedMap, relativeEscapes, toPosix, upsert } from '@exodus/stasis-core/util'
+import { assertRealPathWithinBase, importTargetFiles, memoized, nestedMap, relativeEscapes, toPosix, upsert } from '@exodus/stasis-core/util'
 import { isFile } from '../resolve-typescript.js'
 import { TARGET_CFG_KEYS, TARGET_UNIT, VENDOR_DIR, cfgName, createCargoContext, evalCfg, evalCfgKey, isTestTargetPath, normName, normalizeCfg, normalizeRel } from './cargo.js'
 import { isFileIn, skipRead } from './paths.js'
@@ -643,14 +643,10 @@ export function scanRustItems(content, { features = null, maybeFeatures = null, 
   }
   // Not in dead code: a test's `quickcheck::quickcheck(…)` mustn't pull the dev-dependency in.
   const exprs = blankRanges(masked, blanked.toSorted((a, b) => a[0] - b[0]))
-  const keywordPaths = []
-  const leadPaths = []
-  for (const m of exprs.matchAll(LEAD_PATH_RE)) {
-    // A metavariable lead (`$trait::fmt(…)`) names nothing; `$crate::…` names this crate.
-    if (exprs[m.index - 1] === '$' && m[1] !== 'crate') continue
-    if (PATH_KEYWORDS.has(m[1])) keywordPaths.push(m)
-    else if (!NON_CRATE_LEADS.has(m[1])) leadPaths.push(m)
-  }
+  // A metavariable lead (`$trait::fmt(…)`) names nothing; `$crate::…` names this crate.
+  const paths = [...exprs.matchAll(LEAD_PATH_RE)].filter((m) => exprs[m.index - 1] !== '$' || m[1] === 'crate')
+  const keywordPaths = paths.filter((m) => PATH_KEYWORDS.has(m[1]))
+  const leadPaths = paths.filter((m) => !NON_CRATE_LEADS.has(m[1]))
   for (const m of [...keywordPaths, ...leadPaths]) {
     let after = m.index + m[0].length
     while (after < n && WS_RE.test(exprs[after])) after++
@@ -842,20 +838,16 @@ const anyOf = (alts) => {
     if (alt.length === 0) return []
     uniq.set(alt.map(leafKey).toSorted().join('&'), alt)
   }
-  let list = [...uniq.values()]
-  if (list.length > 1) {
-    const keys = list.map((alt) => new Set(alt.map(leafKey)))
-    list = list.filter((_, i) => !keys.some((other, j) => j !== i && other.size < keys[i].size && other.isSubsetOf(keys[i])))
-  }
-  if (list.length > 1 && (list.length > MAX_ALTERNATIVES || list.some((alt) => alt.some((l) => l.many !== undefined)))) return [{ key: UNDECIDED_KEY, value: null, neg: false, many: list }]
+  const keys = [...uniq.values()].map((alt) => new Set(alt.map(leafKey)))
+  const list = [...uniq.values()].filter((_, i) => !keys.some((other) => other.size < keys[i].size && other.isSubsetOf(keys[i])))
   if (list.length <= 1) return list[0] ?? []
+  if (list.length > MAX_ALTERNATIVES || list.some((alt) => alt.some((l) => l.many !== undefined))) return [{ key: UNDECIDED_KEY, value: null, neg: false, many: list }]
   return [{ key: 'any', value: null, neg: false, alts: list }]
 }
 // An `any` the loader doesn't follow: never decided, held, custom nor exclusive, so never a certain answer.
 const UNDECIDED_KEY = 'any(…)!'
 const negated = (leaves) => {
-  if (leaves.length === 0) return []
-  if (leaves.length > 1) return anyOf(leaves.map((l) => negated([l])))
+  if (leaves.length !== 1) return anyOf(leaves.map((l) => negated([l])))
   const [l] = leaves
   return l.alts === undefined ? [{ ...l, neg: !l.neg }] : l.alts.flatMap(negated)
 }
@@ -969,14 +961,6 @@ const entailed = (asker, set) => asker === undefined || set.key === '' || (!aske
 // Any other positive leaf is a custom `--cfg` (`loom`, `docsrs`), off unless the package may set it (cfgsSetFor).
 const KNOWN_CFG_KEYS = new Set([...TARGET_CFG_KEYS, 'false', 'feature', 'test', 'doctest', 'doc', 'debug_assertions', 'overflow_checks', 'panic', 'proc_macro', 'miri', 'sanitize', 'target_feature', 'target_thread_local', 'ub_checks', 'relocation_model', 'fmt_debug', 'clippy', 'rustfmt', 'variant'])
 const customKey = (key) => !KNOWN_CFG_KEYS.has(key) && !key.endsWith('!')
-const customMemo = new WeakMap()
-const NO_CUSTOM = () => false
-const customFor = (settable) => {
-  if (settable == null) return customKey
-  if (settable.any) return NO_CUSTOM
-  if (settable.names.size === 0) return customKey
-  return upsert(customMemo, settable, () => (key) => customKey(key) && !settable.names.has(key))
-}
 const doubtfulLeaf = (l, askerLeaves, custom) => (l.alts === undefined ? !l.neg && custom(l.key) : l.alts.every((alt) => cfgExclusive(alt, askerLeaves) || alt.some((m) => doubtfulLeaf(m, askerLeaves, custom))))
 const hasCustom = (leaves, custom) => leaves.some((l) => (l.alts === undefined ? !l.neg && custom(l.key) : l.alts.some((alt) => hasCustom(alt, custom))))
 const doubtful = (asker, set) => {
@@ -1349,8 +1333,7 @@ function macroOfCrate(target, rest, ctx) {
   if (r === null || r === VALUE_ONLY || r.kind !== 'item') return null
   const macroName = r.macroName ?? rest.at(-1)
   if (!definesMacro(ctx, r.file, macroName)) return null
-  const alternatives = macroAlternatives(ctx, r.alternatives, macroName)
-  return { kind: 'item', file: r.file, macroName, ...(alternatives === undefined ? {} : { alternatives }) }
+  return { kind: 'item', file: r.file, macroName, alternatives: macroAlternatives(ctx, r.alternatives, macroName) }
 }
 
 const definesMacro = (ctx, file, name) => ctx.fileMacros.get(file)?.has(name) === true
@@ -1525,7 +1508,7 @@ function resolvePathRef(ref, file, bindings, ctx) {
   if (!absolute && here) {
     const r = walkPath(segments, here.root, from, ctx, opts)
     if (r === VALUE_ONLY) valueOnly = true // bound here, but as a value: `log::…` names the crate
-    else if (r !== null && r.kind === 'crate' && ref.macroCall && r.rest?.length > 0) return { ...r, macro: macroOfCrate(r.file, r.rest, ctx) ?? undefined }
+    else if (r !== null && r.kind === 'crate' && ref.macroCall && r.rest?.length > 0) return { ...r, macro: macroOfCrate(r.file, r.rest, ctx) }
     else if (r !== null) return r
   }
   const lead = crateLead(ref, valueOnly ? NO_BINDINGS : bindings)
@@ -1536,7 +1519,7 @@ function resolvePathRef(ref, file, bindings, ctx) {
     return r === VALUE_ONLY ? null : r
   }
   const { file: target, alternatives } = ctx.crateOf(name, file)
-  if (target) return { kind: 'crate', name, file: target, alternatives, macro: ref.macroCall && segments.length > 1 ? macroOfCrate(target, segments.slice(1), ctx) ?? undefined : undefined }
+  if (target) return { kind: 'crate', name, file: target, alternatives, macro: ref.macroCall && segments.length > 1 ? macroOfCrate(target, segments.slice(1), ctx) : null }
   // At the crate root an exported macro is an item (anyhow's `pub use anyhow as format_err;`).
   const macro = segments.length === 1 && from === 'crate' ? ctx.exportedMacro(here.root, lead) : undefined
   if (macro !== undefined) return { kind: 'item', file: macro }
@@ -1609,7 +1592,6 @@ function templateRules(ctx) {
     },
   }
 }
-const templatesLess = memoized((own) => new Set([...TEMPLATE_MACROS].filter((name) => !own.has(name))), (own) => [...own].toSorted().join())
 
 const DEFAULT_UNITS = new Set([TARGET_UNIT])
 const unitsOf = (units, rel) => units?.get(rel) ?? DEFAULT_UNITS
@@ -1643,13 +1625,13 @@ function buildOf(rel, ctx, units = null) {
 
 // The tree pass reuses the walk's scan; content is compared too, as a caller may edit a map it reuses.
 const scanCache = new WeakMap()
-function cachedScan(sources, path, content, build, own = undefined) {
+function cachedScan(sources, path, content, build, own = new Set()) {
   const cache = nestedMap(scanCache, sources)
-  const templates = own === undefined ? undefined : templatesLess(own)
-  const key = templates === undefined ? path : `${path}\0${[...templates].join()}`
+  const templates = TEMPLATE_MACROS.difference(own)
+  const key = `${path}\0${[...templates].join()}`
   const hit = cache.get(key)
   if (hit && hit.content === content && hit.build === build) return hit.items
-  const items = scanRustItems(content, templates === undefined ? build : { ...build, templates })
+  const items = scanRustItems(content, { ...build, templates })
   cache.set(key, { build, content, items })
   return items
 }
@@ -1775,9 +1757,12 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
     // whose own contradict each other is compiled nowhere: every candidate is compatible with it, none certain.
     const set = joined !== f.leaves && cfgExclusive(joined.leaves, joined.leaves) && !cfgExclusive(f.leaves.leaves, f.leaves.leaves) ? f.leaves : joined
     const build = buildOf(path, ctx, units)
-    const settable = ctx?.cfgsSetFor(path) ?? null
-    const shared = upsert(nestedMap(nestedMap(askerSets, set.key), build), settable, () => ({ keys: new Set(set.leaves.map(leafKey)), compat: new Map(), sure: new Map(), doubt: new Map(), dead: new Map(), texts: new Map(), build, deadHere: deadUnder(set.leaves, build), contradictory: cfgExclusive(set.leaves, set.leaves), custom: customFor(settable) }))
-    f.asker = { file: path, set, ...shared }
+    // A build is one package's, so it tells the cfgs that package may set too.
+    f.asker = upsert(nestedMap(askerSets, set), build, () => {
+      const settable = ctx?.cfgsSetFor(path)
+      const custom = (key) => customKey(key) && !settable?.any && !settable?.names.has(key)
+      return { set, keys: new Set(set.leaves.map(leafKey)), compat: new Map(), sure: new Map(), doubt: new Map(), dead: new Map(), texts: new Map(), build, deadHere: deadUnder(set.leaves, build), contradictory: cfgExclusive(set.leaves, set.leaves), custom }
+    })
   }
   const moduleFiles = new Map()
   for (const [path, f] of files) upsert(nestedMap(moduleFiles, f.root), f.modulePath, () => []).push(path)
@@ -1793,7 +1778,6 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
   // in the files the `mod`s after it mount, and past a `#[macro_use] mod` in the mounting file.
   const mounts = new Map()
   const macroUseMods = new Map()
-  const filesOf = (target) => (target instanceof Map ? [...target.values()] : [target])
   // In tree order, so among several files defining or importing a name for one module the tree's own comes first.
   for (const [path, here] of files) {
     const items = scanned.get(path)
@@ -1820,13 +1804,13 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
       if (!scopes.has(modulePath)) scopes.set(modulePath, scopeDepthOf(decl.vis, parent))
       const target = specMap.get(`mod ${[...decl.inlinePath, decl.name].join('::')}`)
       if (target === undefined) continue
-      const mountedFiles = filesOf(target).filter((f) => f !== path)
-      const mount = { parent: path, offset: decl.offset, at: decl.at }
-      for (const f of mountedFiles) if (!mounts.has(f)) mounts.set(f, mount)
-      if (decl.macroUse && mountedFiles.length > 0) upsert(macroUseMods, mount.parent, () => []).push({ offset: mount.offset, at: mount.at, files: mountedFiles })
+      const { offset, at } = decl
+      const mountedFiles = [...importTargetFiles(target)].filter((f) => f !== path)
+      for (const f of mountedFiles) if (!mounts.has(f)) mounts.set(f, { parent: path, offset, at })
+      if (decl.macroUse) upsert(macroUseMods, path, () => []).push({ offset, at, files: mountedFiles })
     }
     for (const [spec, target] of specMap) {
-      if (spec.startsWith('include ') && !mounts.has(target) && target !== path) mounts.set(target, { parent: path, offset: Infinity, at: Infinity })
+      if (spec.startsWith('include ') && !mounts.has(target)) mounts.set(target, { parent: path, offset: Infinity, at: Infinity })
     }
     for (const [inline, vis] of items.inlineModuleVis) {
       const modulePath = `${here.modulePath}::${inline}`
@@ -1861,22 +1845,19 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
     ...(macroUseMods.get(file) ?? []).map((u) => ({ offset: u.offset, at: u.at, macros: new Map(u.files.flatMap((f) => [...macroExports(f)])) })),
   ].toSorted((a, b) => a.offset - b.offset || a.at - b.at))
   const before = (e, offset, at) => e.offset < offset || (e.offset === offset && e.at < at)
-  // The later definition of a name shadows the earlier, whichever kind each is.
-  const textualScope = (file, offset, at, scope) => {
-    const out = new Map(scope)
-    for (const e of fileEvents(file)) {
-      if (!before(e, offset, at)) break
-      for (const [name, where] of e.macros) out.set(name, where)
-    }
-    return out
-  }
   const macroAt = (file, name, offset, scope) => fileEvents(file).findLast((e) => before(e, offset, offset) && e.macros.has(name))?.macros.get(name) ?? scope.get(name)
   const inheriting = new Set()
   const inherited = memoized((file) => {
     const mount = mounts.get(file)
     if (mount === undefined || inheriting.has(file)) return new Map()
     inheriting.add(file)
-    return textualScope(mount.parent, mount.offset, mount.at, inherited(mount.parent))
+    const out = new Map(inherited(mount.parent))
+    // The later definition of a name shadows the earlier, whichever kind each is.
+    for (const e of fileEvents(mount.parent)) {
+      if (!before(e, mount.offset, mount.at)) break
+      for (const [name, where] of e.macros) out.set(name, where)
+    }
+    return out
   })
   // Per (name, file), asked once per reference: renames, a build script's tables and platforms differ by file.
   const crates = new Map()
@@ -1922,14 +1903,13 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
       }
       // A root the walk didn't load, or loaded as fewer units than this file names it as: the caller may load it again.
       const addCrate = (name, target, alternatives) => {
-        for (const file of alternatives === undefined ? [target] : alternatives.values()) {
-          if (file && ctx) {
-            const want = new Set([...unitsOf(units, path)].map((u) => ctx.unitOfCrate(file, u)))
-            const have = sources.has(file) ? unitsOf(units, file) : new Set()
-            if (!want.isSubsetOf(have)) for (const u of want) upsert(wanted, file, () => new Set()).add(u)
-          } else if (file && !sources.has(file)) wanted.set(file, DEFAULT_UNITS)
-        }
         add(`use ${name}`, target, alternatives)
+        if (!ctx) return // every crate named is one of `sources` then
+        for (const file of alternatives?.values() ?? [target]) {
+          const want = new Set([...unitsOf(units, path)].map((u) => ctx.unitOfCrate(file, u)))
+          const have = sources.has(file) ? unitsOf(units, file) : new Set()
+          if (!want.isSubsetOf(have)) for (const u of want) upsert(wanted, file, () => new Set()).add(u)
+        }
       }
       // An uppercase lead is an `Enum::Variant` import, not a crate.
       const noteUnresolved = (name) => {
@@ -1942,7 +1922,7 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
         if (r === null) continue
         if (r.kind === 'crate') {
           addCrate(r.name, r.file, r.alternatives)
-          if (r.macro !== undefined) add(`${ref.spec}!`, r.macro.file, r.macro.alternatives)
+          if (r.macro) add(`${ref.spec}!`, r.macro.file, r.macro.alternatives)
         }
         else if (r.kind === 'unresolved') {
           // Only a `use`, or the package declaring a dependency of that name, reliably says a lead names a crate.
@@ -1995,7 +1975,7 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
         }
       }
       // A module whose import a path went through is a dependency too (bitflags' `$crate::__private::serde`).
-      const targets = new Set([...specMap.values()].flatMap(filesOf))
+      const targets = new Set(specMap.values().flatMap(importTargetFiles))
       for (const [owner, spec] of via) if (!targets.has(owner)) add(spec, owner)
     }
     return { out, unresolved, wanted }
@@ -2028,7 +2008,7 @@ export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null,
   // Files walked before and now compiled as more units, or in more crates: what they name may change.
   const revisit = new Set(entries.filter((e) => sources.has(e) && !formats?.has(e)))
 
-  let next = []
+  let next = entries
   const queue = (from, file, { rust, within = boundaryOf(from, ctx), as = unitsOf(units, from), crate = null }) => {
     if (rust) {
       rustFiles.add(file)
@@ -2130,8 +2110,8 @@ export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null,
     }
   }
 
-  for (let wave = entries; ;) {
-    const toLoad = [...new Set(wave)].filter((p) => !sources.has(p))
+  for (;;) {
+    const toLoad = [...new Set(next)].filter((p) => !sources.has(p))
     if (toLoad.length === 0 && revisit.size === 0) return sources
     const reads = toLoad.map(read)
     next = []
@@ -2149,7 +2129,6 @@ export async function collectRustFilesFromDisk(baseDir, entries, { cargo = null,
       for (const relPath of again) handle(relPath)
     }
     if (next.length === 0) placeUninvoked()
-    wave = next
   }
 }
 
@@ -2173,15 +2152,11 @@ export async function collectRustBundle(baseDir, entries, { cargo, buildScripts 
     await walk([...scripts])
   }
   await walk(entries)
-  const tried = new Set()
   const complete = async () => {
     const tree = buildRustTree(sources, { roots: [...roots], baseDir, cargo, formats, units })
-    const wanted = tree.wantedRoots.filter((r) => !unloaded.has(r) && (addTo(units, r, tree.wantedUnits.get(r)) || (!sources.has(r) && !tried.has(r))))
+    const wanted = tree.wantedRoots.filter((r) => !unloaded.has(r) && addTo(units, r, tree.wantedUnits.get(r)))
     if (wanted.length === 0) return tree
-    for (const r of wanted) {
-      tried.add(r)
-      roots.add(r)
-    }
+    for (const r of wanted) roots.add(r)
     await walk(wanted)
     return complete()
   }

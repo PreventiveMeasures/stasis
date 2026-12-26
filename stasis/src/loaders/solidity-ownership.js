@@ -50,10 +50,8 @@ export function projectRelative(root, abs, host = diskHost) {
   const rel = toSlashes(relative(root, abs))
   if (inRoot(rel) && !toSlashes(abs).split('/').includes('..')) return rel
   const real = realpathOrNull(abs, host)
-  const realRoot = realpathOrNull(root, host)
-  if (real !== null) return toSlashes(relative(realRoot ?? root, real))
-  const lexicalRoot = toSlashes(resolve(root))
-  return shownFrom(lexicalRoot, host, realRoot === null ? lexicalRoot : toSlashes(realRoot))(toSlashes(abs))
+  if (real !== null) return toSlashes(relative(realpathOrNull(root, host) ?? root, real))
+  return shownFrom(toSlashes(resolve(root)), host)(toSlashes(abs))
 }
 
 // The OS may fail to resolve what is there (past PATH_MAX, a loop, a dir it may not search), yet a read get through.

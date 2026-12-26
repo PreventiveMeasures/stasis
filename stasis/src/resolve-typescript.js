@@ -3,7 +3,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve as reso
 import { readText } from '@exodus/stasis-core/bundle-util'
 import { isTypeDeclaration, memoized, relativeEscapes, withoutBom } from '@exodus/stasis-core/util'
 import { diskHost, realpathOr as coreRealpathOr } from '@exodus/stasis-core/host'
-import { RELATIVE_REQUEST } from './resolve-node.js'
+import { bestPattern, DIR_ONLY_REQUEST, packageDirs, RELATIVE_REQUEST } from './resolve-node.js'
 import { hostMemo } from './vfs-bundle/lazy.js'
 
 // --typescript only completes a miss: a resolution that succeeded is never rewritten (a `.js` beats its `.ts`).
@@ -63,13 +63,6 @@ export function nearestPackage(file, host = diskHost, read = readManifest) {
     const pkg = isFile(pkgPath, host) ? read(pkgPath, host) : null
     if (pkg) return { pkgDir: dir, pkg }
     if (dirname(dir) === dir) return null
-  }
-}
-
-function* packageDirs(dir) {
-  for (; basename(dir) !== 'node_modules'; dir = dirname(dir)) {
-    yield dir
-    if (dirname(dir) === dir) return
   }
 }
 
@@ -171,20 +164,10 @@ function expandTarget(value, wildcard, conditions) {
   return key === undefined ? [] : expandTarget(value[key], wildcard, conditions)
 }
 
-// Exact key first (never one with a '*'), else the longest prefix; with `longest`, Node's PATTERN_KEY_COMPARE order.
+// Exact key first, never one with a '*'.
 function bestKey(map, spec, longest) {
   if (Object.hasOwn(map, spec) && !spec.includes('*')) return { key: spec, wildcard: null }
-  let best = null
-  for (const key of Object.keys(map)) {
-    const star = key.indexOf('*')
-    if (star === -1 || key.indexOf('*', star + 1) !== -1) continue
-    const suffix = key.slice(star + 1)
-    if (spec.length < key.length - 1 || !spec.startsWith(key.slice(0, star)) || !spec.endsWith(suffix)) continue
-    if (best === null || star > best.star || (longest && star === best.star && key.length > best.key.length)) {
-      best = { key, star, wildcard: spec.slice(star, spec.length - suffix.length) }
-    }
-  }
-  return best
+  return bestPattern(map, spec, { empty: true, longest })
 }
 
 // Node's PACKAGE_TARGET_RESOLVE refuses a target leaving the package ('..' hops and node_modules re-entry).
@@ -355,8 +338,6 @@ export function packageTsconfigPaths(cwd, { host = diskHost, lenient = false, pr
   }
 }
 
-// Specs Node resolves as a directory only, skipping LOAD_AS_FILE: '.', '..', a './..'-style tail, a trailing '/'.
-const DIR_ONLY_SPEC = /(?:^|\/)\.{1,2}$|\/$/u
 const IN_NODE_MODULES = /(?:^|[\\/])node_modules(?:[\\/]|$)/u
 
 // By real path: workspace packages linked in through node_modules really lie outside it, so they keep the mapping.
@@ -380,7 +361,7 @@ function typescriptTarget(parentFile, spec, { conditions, paths, host }) {
   const outputs = paths?.outputs ?? tsconfigOutputsOf({ host })
   if (isPathRequest(spec)) {
     const base = isAbsolute(spec) ? spec : resolvePath(dirname(parentFile), spec)
-    return probeTypescriptTarget(base, { dirOnly: DIR_ONLY_SPEC.test(spec), outputs, host })
+    return probeTypescriptTarget(base, { dirOnly: DIR_ONLY_REQUEST.test(spec), outputs, host })
   }
   // tsc's order: `paths` first, a `#` spec's included; a miss there still looks in `imports` or the packages.
   if (paths) {
@@ -404,5 +385,5 @@ function typescriptTarget(parentFile, spec, { conditions, paths, host }) {
     return typescriptExportsTarget(loc.pkgDir, pkg.exports, loc.subpath === '' ? '.' : `./${loc.subpath}`, { conditions, outputs, host })
   }
   // A bare package root is LOAD_AS_DIRECTORY only (never `node_modules/dep.ts`).
-  return probeTypescriptTarget(join(loc.pkgDir, loc.subpath), { dirOnly: loc.subpath === '' || DIR_ONLY_SPEC.test(spec), outputs, host })
+  return probeTypescriptTarget(join(loc.pkgDir, loc.subpath), { dirOnly: loc.subpath === '' || DIR_ONLY_REQUEST.test(spec), outputs, host })
 }

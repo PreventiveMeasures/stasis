@@ -125,7 +125,7 @@ function npmRoot(host, cwd, os) {
 }
 
 // A JS subtree is laid out alone where nothing above it is read: `file`, nor a .yarnclean, which cleans from above.
-const noneAbove = (file) => async (names, above) => !(await above()).some((dir) => dir.includes(file) || dir.includes(YARNCLEAN))
+const noneAbove = (file) => (names, above) => !above.some((dir) => dir.includes(file) || dir.includes(YARNCLEAN))
 const foundryIn = (names) => names.includes('foundry.toml') || names.includes('soldeer.toml')
 // Cargo reads a workspace's manifest and every .cargo/config above the package too.
 const cargoAbove = (names) => names.includes('Cargo.toml') || names.includes('.cargo')
@@ -182,7 +182,7 @@ const PACKAGE_MANAGERS = {
     version: '0.12.0',
     // Never above the git repository's root.
     root: (host, cwd) => nearest(cwd, (dir) => holding(host, 'foundry.toml', 'soldeer.toml')(dir) || isDir(join(dir, '.git'), host)) ?? cwd,
-    alone: async (names, above) => foundryIn(names) || !(await above()).some(foundryIn),
+    alone: (names, above) => foundryIn(names) || !above.some(foundryIn),
     projects: () => ['.'],
     installs: 'dependencies',
     hides: hasNodeModulesSegment,
@@ -198,7 +198,7 @@ const PACKAGE_MANAGERS = {
     // Nothing pins it: a rust-toolchain is the compiler's, and 1.94 to 1.99 vendor alike but for a `$comment`.
     version: '1.99.0',
     root: cargoRoot,
-    alone: async (names, above) => !(await above()).some(cargoAbove),
+    alone: (names, above) => !above.some(cargoAbove),
     projects: () => ['.'],
     installs: VENDOR_DIR,
     hides: hasNodeModulesSegment,
@@ -424,17 +424,14 @@ export function lockfileSpecs(name, project, cwd, lockfiles, os) {
 
 export const plannedTrees = ({ specs, ...options }) => specs.map((spec) => planTree({ ...options, ...spec }))
 
-// `plans`, where given, are plannedTrees(options) planned already.
-export async function layOutTrees(options) {
-  const plans = options.plans ?? plannedTrees(options)
+export async function layOutTrees(plans, options) {
   const claimed = new Map()
   for (const plan of plans) {
     const dirs = [...plan.projects].map((dir) => join(plan.root, dir, plan.pm.installs))
     for (const at of dirs) {
       const below = claimed.keys().find((dir) => dir.startsWith(`${at}/`))
-      const outer = nearest(at, (dir) => claimed.has(dir))
-      const clash = below !== undefined ? [below, at] : outer === null ? undefined : [outer, outer]
-      if (clash !== undefined) throw new Error(`${CONFIG_FILE}'s lockfiles names ${claimed.get(clash[0]).path} and ${plan.path}, which both install ${clash[1]}`)
+      const held = below ?? nearest(at, (dir) => claimed.has(dir))
+      if (held !== null) throw new Error(`${CONFIG_FILE}'s lockfiles names ${claimed.get(held).path} and ${plan.path}, which both install ${below === undefined ? held : at}`)
     }
     for (const at of dirs) claimed.set(at, plan)
   }
@@ -490,12 +487,10 @@ function forestOf(trees) {
     }
   }
   const within = (member, rel) => rel === member.at || rel.startsWith(member.prefix)
-  const hiders = members.filter((member) => member.hides !== undefined)
-  const rooted = members.some((member) => member.at === '')
-  const hides = rooted && hiders.length === 0 ? undefined : (rel) => {
+  const hides = (rel) => {
     // Out of every tree, a node_modules is none but on the way to one.
     if (!members.some((member) => within(member, rel))) return hasNodeModulesSegment(rel) && !members.some(({ at }) => at.startsWith(`${rel}/`))
-    return hiders.some((member) => within(member, rel) && member.hides(rel.slice(member.prefix.length)))
+    return members.some((member) => within(member, rel) && member.hides?.(rel.slice(member.prefix.length)))
   }
   const ownerOf = ownerIn(owners)
   const forest = {

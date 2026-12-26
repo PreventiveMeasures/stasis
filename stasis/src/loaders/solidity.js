@@ -9,10 +9,9 @@ import { isDir, isFile } from '../resolve-typescript.js'
 import { ancestors, applyToDir, collectFromDisk, isDotRelative } from './paths.js'
 import { decodeUtf8, realpathOrNull, solidityOwnership } from './solidity-ownership.js'
 
-const isIdentStart = (c) => (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 95 || c === 36
-const isDigit = (c) => c >= 48 && c <= 57
-const isIdentPart = (c) => isIdentStart(c) || isDigit(c)
-const isNumberPart = (c) => (isIdentPart(c) && c !== 36) || c === 46
+// A comment (`\n` or `\r` ends a line's, as in solc), an identifier, a number, a string's opening quote, or a `;`.
+// No `u` flag: with it, a comment of tens of MB overflows the stack.
+const TOKEN_RE = /\/\/[^\n\r]*|\/\*[\s\S]*?(?:\*\/|$)|[A-Za-z_$][\w$]*|\d[\w.]*|["';]/g
 const STRING_ESCAPES = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', 0: '\0' }
 
 const utf8 = (s) => [...Buffer.from(s, 'utf8')]
@@ -62,38 +61,18 @@ function readStringLiteral(text, i) {
 // Tokenized far enough that a commented-out import, or a string holding the word, is never taken for one.
 export function extractSolImports(content) {
   const specs = []
-  const n = content.length
   let inImport = false
-  let i = 0
-  while (i < n) {
-    const c = content.charCodeAt(i)
-    const next = content.charCodeAt(i + 1)
-    if (c === 47 && next === 47) { // `\n` or `\r` ends it, as in solc
-      let eol = i + 2
-      while (eol < n && content.charCodeAt(eol) !== 10 && content.charCodeAt(eol) !== 13) eol++
-      i = eol
-    } else if (c === 47 && next === 42) {
-      const close = content.indexOf('*/', i + 2)
-      i = close === -1 ? n : close + 2
-    } else if (c === 34 || c === 39) {
-      const { value, end } = readStringLiteral(content, i)
+  let m
+  for (TOKEN_RE.lastIndex = 0; (m = TOKEN_RE.exec(content)) !== null;) {
+    const [token] = m
+    if (token === '"' || token === "'") {
+      const { value, end } = readStringLiteral(content, m.index)
       // An unterminated literal ends the import too (solc rejects the file).
       if (inImport && value !== null) specs.push(value)
       inImport = false
-      i = end
-    } else if (isIdentStart(c)) {
-      let j = i + 1
-      while (j < n && isIdentPart(content.charCodeAt(j))) j++
-      if (j - i === 6 && content.startsWith('import', i)) inImport = true
-      i = j
-    } else if (isDigit(c)) {
-      let j = i + 1
-      while (j < n && isNumberPart(content.charCodeAt(j))) j++
-      i = j
-    } else {
-      if (c === 59) inImport = false
-      i++
-    }
+      TOKEN_RE.lastIndex = end
+    } else if (token === 'import') inImport = true
+    else if (token === ';') inImport = false
   }
   return specs
 }
@@ -237,11 +216,7 @@ export function expandSolidityEntries(baseDir, entries, host = diskHost) {
   const named = entries.map((e) => (e === '' ? '.' : e))
   for (const entry of named) {
     const dir = isDir(join(baseDir, entry), host)
-    if (!dir && entry.endsWith('.sol')) {
-      out.add(entry)
-      continue
-    }
-    const files = dir ? solidityFilesUnder(baseDir, entry, host) : []
+    const files = dir ? solidityFilesUnder(baseDir, entry, host) : entry.endsWith('.sol') ? [entry] : []
     if (files.length === 0) console.warn(`[stasis] Skipping ${shown(entry)}: ${dir ? 'no .sol files under it' : 'no such directory'}`)
     for (const f of files) out.add(f)
   }

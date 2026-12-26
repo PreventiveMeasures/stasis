@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { diskHost } from './host.js'
 import { POLICY_KEYS, parsePolicy } from './policy.js'
 import { canonicalizePath } from './state-util.js'
-import { assertFormatOf, BUNDLE_FORMATS, BUNDLE_MODES, CONFIG_FILE, extSetsEqual, FS_MODES, isBrotliQuality, isPlainObject, LOCK_MODES, parseBrotliQuality, configEntryReasons, parseExtraOption, parseLockfilesOption, parseResourcesOption, SCOPES } from './util.js'
+import { assertFormatOf, BUNDLE_FORMATS, BUNDLE_MODES, commaList, CONFIG_FILE, extSetsEqual, FS_MODES, isBrotliQuality, isPlainObject, LOCK_MODES, parseBrotliQuality, configEntryReasons, parseExtraOption, parseLockfilesOption, parseResourcesOption, SCOPES } from './util.js'
 
 export const DEFAULT_LOCK = 'add'
 
@@ -13,8 +13,6 @@ const envBool = (name, value) => {
   if (value === '1' || value === 'true') return true
   throw new RangeError(`${name} must be ''/'0'/'false' or '1'/'true' (got '${value}')`)
 }
-
-const envList = (value) => value.split(',').map((s) => s.trim()).filter(Boolean)
 
 const OPTIONS = {
   scope: { env: 'EXODUS_STASIS_SCOPE', valid: SCOPES },
@@ -30,7 +28,7 @@ const OPTIONS = {
   fs: { env: 'EXODUS_STASIS_FS', valid: FS_MODES },
   brotliQuality: { env: 'EXODUS_STASIS_BROTLI_QUALITY', parse: parseBrotliQuality },
   // Compared as parsed sets, not raw strings: ['png','svg'] and 'svg,png' are the same allowlist.
-  resources: { env: 'EXODUS_STASIS_RESOURCES', parse: (name, value) => parseResourcesOption('env', envList(value)), option: (value) => parseResourcesOption('options', value) },
+  resources: { env: 'EXODUS_STASIS_RESOURCES', parse: (name, value) => parseResourcesOption('env', commaList(value)), option: (value) => parseResourcesOption('options', value) },
 }
 const OPTION_KEYS = Object.keys(OPTIONS)
 
@@ -122,7 +120,7 @@ export class Config {
       packageJSON: val('packageJSON', false),
       fs: str('fs'),
       brotliQuality: this.#envValue('brotliQuality') ?? explicit.brotliQuality,
-      resources: parseResourcesOption('resources', this.#env.resources !== undefined ? envList(this.#env.resources) : explicit.resources),
+      resources: parseResourcesOption('resources', this.#env.resources !== undefined ? commaList(this.#env.resources) : explicit.resources),
       extra: [],
       entryReasons: [],
       policy: null,

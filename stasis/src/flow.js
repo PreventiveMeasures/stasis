@@ -14,13 +14,9 @@ export const hasFlowPragma = (source) => source.includes('@flow')
 const NOFLOW = '\n/* @noflow */'
 const NOFLOW_STRIPPED = `\n/* ${' '.repeat('@noflow'.length)} */`
 
-let flowRemoveTypes
-let hermesParser
-let generate
-
 // Offsets kept. A file not marked `@flow` is stripped as `@noflow`, marked so past its end; Flow code (`enum`s) stays.
 function stripFlowTypes(source, removeEmptyImports) {
-  flowRemoveTypes ??= require('flow-remove-types')
+  const flowRemoveTypes = require('flow-remove-types')
   if (hasFlowPragma(source)) return flowRemoveTypes(source, { all: true, removeEmptyImports }).toString()
   if (source.includes('@noflow')) return flowRemoveTypes(source, { removeEmptyImports }).toString()
   const stripped = flowRemoveTypes(source + NOFLOW, { removeEmptyImports }).toString()
@@ -33,8 +29,8 @@ export const inReactNative = (path) => splitNodeModulesPath(toPosix(path))?.name
 
 // Lowered as Metro's Babel lowers it, types kept; an `enum` then requires `flow-enums-runtime`.
 function lowerFlowSyntax(source) {
-  hermesParser ??= require('hermes-parser')
-  generate ??= require('@babel/generator').default
+  const hermesParser = require('hermes-parser')
+  const generate = require('@babel/generator').default
   const flow = hasFlowPragma(source)
   const ast = hermesParser.parse(source, {
     babel: true,

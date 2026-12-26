@@ -1,13 +1,13 @@
 import { basename, dirname, extname, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { diskHost } from '@exodus/stasis-core/host'
 import { classifyFormat, compareText, isForbiddenFile, isPathWithin, JS_EXTENSIONS, memoized, splitNodeModulesPath, toPosix } from '@exodus/stasis-core/util'
 import { babelNamedModules, parseModule, readLists, requireFrom, standardizeBabelName } from './cmd/bundle.js'
 import { WRAPPERS, branchFolder, parseDefine, walkFolded } from './define.js'
-import { isNextConfig, mdxPluginsOf, NEXTRA, setsOf } from './next-entries.js'
+import { ancestors } from './loaders/paths.js'
+import { isNextConfig, keyName, mdxPluginsOf, NEXTRA, setsOf } from './next-entries.js'
 import { isFile, loadTsconfigCompilerOptions, locatePackage, parseJsonc, readManifest, tsconfigFiles } from './resolve-typescript.js'
-import { getParser, literalSpec, packageName, Scan, walkAst } from './scan.js'
+import { getParser, literalSpec, packageName, requiredSpec, Scan, walkAst } from './scan.js'
 
 // Under `next` (doc/bundle.md#nextjs-toolchain---next): what `next build` and `next start` read of a Next.js app
 // besides the files it imports. Next itself, whose files Turbopack and the server load by paths no import spells;
@@ -103,12 +103,7 @@ const isScript = (file) => SCRIPT_EXTENSIONS.includes(extname(file).slice(1))
 const isTraced = (file) => JS_EXTENSIONS.has(extname(file)) && !DECLARATION.test(file)
 
 // The directories from `dir` up to `root`, both included.
-function* upTo(dir, root) {
-  for (let at = dir; isPathWithin(root, at); at = dirname(at)) {
-    yield at
-    if (at === root || dirname(at) === at) return
-  }
-}
+const upTo = (dir, root) => ancestors(dir).filter((at) => isPathWithin(root, at))
 
 const existing = (host, dir, names) => names.map((name) => join(dir, name)).filter((file) => isFile(file, host))
 const nearest = (host, dir, root, names) => upTo(dir, root).map((at) => existing(host, at, names)).find((found) => found.length > 0) ?? []
@@ -121,9 +116,9 @@ function installedDir(host, from, name) {
 // Which bundlers `next build` runs the app with, by the scripts of its package.json that run it: Turbopack from Next 16
 // but with `--webpack`, webpack before it but with `--turbopack`. Either, where none runs it.
 const NEXT_BUILD_RUN = /\bnext\s+build\b([^&|;]*)/gu
-function bundlersOf(dir, next, host) {
-  const major = Number.parseInt(readManifest(join(next, 'package.json'), host)?.version, 10)
-  const scripts = Object.values(readManifest(join(dir, 'package.json'), host)?.scripts ?? {}).filter((script) => typeof script === 'string')
+function bundlersOf(appPkg, nextPkg) {
+  const major = Number.parseInt(nextPkg?.version, 10)
+  const scripts = Object.values(appPkg?.scripts ?? {}).filter((script) => typeof script === 'string')
   const runs = scripts.flatMap((script) => [...script.matchAll(NEXT_BUILD_RUN)].map(([, args]) => new Set(args.split(/\s+/u))))
   if (runs.length === 0 || !Number.isInteger(major)) return { turbopack: true, webpack: true }
   const turbopack = new Set(runs.map((args) => (args.has('--webpack') ? false : args.has('--turbopack') || args.has('--turbo') ? true : major >= 16)))
@@ -171,7 +166,7 @@ function postcssPlugins(label, file, host) {
     else if (node.type === 'ObjectExpression') {
       for (const property of node.properties) {
         if (property.type !== 'Property' || (property.value.type === 'Literal' && property.value.value === false)) continue
-        const key = property.computed ? literalSpec(property.key) : property.key.type === 'Identifier' ? property.key.name : literalSpec(property.key)
+        const key = keyName(property.key, property.computed)
         if (key !== null) names.push(key)
       }
     }
@@ -195,14 +190,13 @@ function aliasesOf(file, host) {
 
 // Each tsconfig next.config's typescript.tsconfigPath may name, read as pageExtensions is, with Next's default where no
 // set surely runs. They must alias alike: Next resolves the app's imports by one of them.
-function tsconfigsOf(label, configFile, { host, defines, shown }) {
-  const program = parseModule(configFile, host)
+function tsconfigsOf(label, configFile, program, { host, defines, shown }) {
   const fold = branchFolder(defines, program, { constants: true })
   const paths = new Set()
   const take = (value) => {
     while (WRAPPERS.has(value.type)) value = value.expression
     if (value.type === 'ConditionalExpression') {
-      for (const side of fold?.(value)?.slice(1) ?? [value.consequent, value.alternate]) take(side)
+      for (const side of fold(value)?.slice(1) ?? [value.consequent, value.alternate]) take(side)
       return
     }
     const path = literalSpec(value)
@@ -226,8 +220,7 @@ function tsconfigsOf(label, configFile, { host, defines, shown }) {
 function binRequires(file, host) {
   const required = []
   walkAst(getParser().parseSync(`${file}.cjs`, host.readFile(file).toString('utf8')).program, (node) => {
-    if (node.type !== 'CallExpression' || node.callee.type !== 'Identifier' || node.callee.name !== 'require' || node.arguments.length !== 1) return
-    const spec = literalSpec(node.arguments[0])
+    const spec = node.arguments?.length === 1 ? requiredSpec(node) : null
     const found = spec === null ? undefined : requireFrom(dirname(file), spec, host)
     if (found !== undefined) required.push(found)
   })
@@ -237,7 +230,7 @@ function binRequires(file, host) {
 // What a Next app needs read besides its imports: `packages` carried whole, `roots` traced as Node code, `files` as
 // they are. `nexts`, each app's Next, whether `next start` compiles its next.config (a next.config.ts) with Next's SWC,
 // and which bundlers `next build` may run (`turbopack`, `webpack`); `started`, the files of `files` `next start` reads.
-export function nextToolchain(name, apps, { host = diskHost, root, define, shown = (path) => path } = {}) {
+function nextToolchain(name, apps, { host, root, define, shown }) {
   const defines = parseDefine(name, define)
   const packages = new Set()
   const roots = new Set()
@@ -254,13 +247,17 @@ export function nextToolchain(name, apps, { host = diskHost, root, define, shown
     // (@swc/helpers' `module`, for one).
     packages.add(next)
     const compiles = basename(configFile) === 'next.config.ts'
-    nexts.push({ dir: next, compiles, ...bundlersOf(dir, next, host) })
-    for (const dependency of Object.keys(readManifest(join(next, 'package.json'), host)?.dependencies ?? {})) {
+    const nextPkg = readManifest(join(next, 'package.json'), host)
+    const manifest = join(dir, 'package.json')
+    const appPkg = readManifest(manifest, host)
+    nexts.push({ dir: next, compiles, ...bundlersOf(appPkg, nextPkg) })
+    for (const dependency of Object.keys(nextPkg?.dependencies ?? {})) {
       const pkgDir = installedDir(host, next, dependency)
       if (pkgDir !== null) packages.add(pkgDir)
     }
+    const program = parseModule(configFile, host)
     // Nextra whole: its loader and page map file are read by paths no import spells. One not installed is the scan's miss.
-    if (mdxPluginsOf(parseModule(configFile, host)).has(NEXTRA)) {
+    if (mdxPluginsOf(program).has(NEXTRA)) {
       const nextra = installedDir(host, dir, NEXTRA)
       if (nextra !== null) packages.add(nextra)
     }
@@ -271,18 +268,15 @@ export function nextToolchain(name, apps, { host = diskHost, root, define, shown
       carry(file)
       for (const plugin of postcssPlugins(label, file, host)) plugins.push([plugin, file])
     }
-    const manifest = join(dir, 'package.json')
-    if (isFile(manifest, host)) {
-      started.add(manifest)
-      for (const plugin of namedIn(readManifest(manifest, host)?.postcss ?? null, 'plugins')) plugins.push([plugin, manifest])
-    }
+    if (isFile(manifest, host)) started.add(manifest)
+    for (const plugin of namedIn(appPkg?.postcss, 'plugins')) plugins.push([plugin, manifest])
     for (const file of existing(host, dir, BABEL_CONFIGS)) for (const named of babelNames(label, file, host)) plugins.push([named, file])
     for (const [plugin, from] of plugins) {
       const file = requireFrom(dirname(from), plugin, host)
       if (file === undefined) console.warn(`[stasis] ${shown(from)} names ${plugin}, which isn't installed for it; --next carries nothing of it`)
       else roots.add(file)
     }
-    const tsconfigs = tsconfigsOf(label, configFile, { host, defines, shown })
+    const tsconfigs = tsconfigsOf(label, configFile, program, { host, defines, shown })
     for (const tsconfig of tsconfigs) for (const file of tsconfigFiles(tsconfig, host)) files.add(file)
     // Which it compiles next.config.ts by, whatever tsconfigPath says.
     if (compiles && isFile(join(dir, 'tsconfig.json'), host)) {
@@ -345,7 +339,6 @@ function platformPackages(dir, host) {
 // And `started`.
 function deployedOf(scanner, { nexts, started, reached, host, packageDir, platformsOf }) {
   const code = new Set()
-  const queue = []
   const nextOf = (path) => nexts.find(({ dir }) => isPathWithin(dir, path))
   // A root, the app's own reaches included, is past the dead ends.
   const visit = (url, root = false) => {
@@ -354,7 +347,6 @@ function deployedOf(scanner, { nexts, started, reached, host, packageDir, platfo
     const next = nextOf(path)?.dir
     if (!root && (REACT_DEVELOPMENT.test(toPosix(path)) || (next !== undefined && NOT_DEPLOYED.test(toPosix(relative(next, path)))))) return
     code.add(url)
-    queue.push(url)
   }
   for (const url of reached) visit(url, true)
   for (const url of scanner.files.keys()) {
@@ -370,7 +362,8 @@ function deployedOf(scanner, { nexts, started, reached, host, packageDir, platfo
     const bin = join(dir, NEXT_BIN)
     if (isFile(bin, host)) for (const file of binRequires(bin, host)) if (!isPathWithin(join(dir, NEXT_COMMANDS), file)) visit(pathToFileURL(file).toString(), true)
   }
-  for (let i = 0; i < queue.length; i++) for (const { child } of scanner.files.get(queue[i]).edges) if (child !== undefined) visit(child)
+  // What visit() adds meanwhile is walked too.
+  for (const url of code) for (const { child } of scanner.files.get(url).edges) if (child !== undefined) visit(child)
   const packages = new Set()
   const deploy = (dir, platforms = true) => {
     if (dir === null || packages.has(dir)) return
@@ -412,7 +405,7 @@ function deployedOf(scanner, { nexts, started, reached, host, packageDir, platfo
 // TypeScript config's loader resolves its imports as TypeScript does); with what's carried whole, closed over the
 // per-platform packages of every package reached, the app's (`reached`) too. `present` drops what excludeModules
 // excludes.
-export function traceNextToolchain(name, entries, { host = diskHost, root, define, reached = [], excludes = null, typescript = false, typescriptPaths = null, memo = null, shown } = {}) {
+export function traceNextToolchain(name, entries, { host, root, define, reached, excludes, typescript, typescriptPaths, memo, shown }) {
   const apps = entries.filter(isNextConfig).map((configFile) => ({ configFile, entries: entries.filter((entry) => isPathWithin(dirname(configFile), entry)) }))
   const { packages, roots, files, nexts, started } = nextToolchain(name, apps, { host, root, define, shown })
   const present = (path) => excludes?.(path, { installed: true }) === undefined
@@ -429,7 +422,7 @@ export function traceNextToolchain(name, entries, { host = diskHost, root, defin
   const inBundled = (path) => {
     const split = splitNodeModulesPath(toPosix(relative(root, path)))
     const holder = split === null ? '' : split.dir.slice(0, -`/node_modules/${split.name}`.length)
-    return holder !== '' && holder !== split.dir && bundledOf(join(root, holder)).has(split.name)
+    return holder !== '' && bundledOf(join(root, holder)).has(split.name)
   }
   const scanner = new Scan({ resources: ANY_RESOURCE, typescript, typescriptPaths, host, excludes: (path, options) => excludes?.(path, options) ?? (inBundled(path) ? BUNDLED : undefined), memo })
   const whole = new Set()

@@ -10,12 +10,12 @@ function archived(path) {
 export function bundleFileReader(bytes, path) {
   if (isTgzName(path)) {
     const tgz = archived(path)
-    return (tgzBytes, tgzPath) => tgz.read(tgzBytes, tgzPath)
+    return () => tgz.read(bytes, path)
   }
   assert(!isGzip(bytes), `stasis: ${misnamedTgz(path)}`)
-  return parseBundleBytes
+  return () => parseBundleBytes(bytes)
 }
 
-export const parseBundleFile = (bytes, path) => bundleFileReader(bytes, path)(bytes, path)
+export const parseBundleFile = (bytes, path) => bundleFileReader(bytes, path)()
 
 export const bundleFileBytes = (bundle, path, brotliQuality) => (isTgzName(path) ? archived(path).write(bundle) : compressBundle(bundle, brotliQuality))

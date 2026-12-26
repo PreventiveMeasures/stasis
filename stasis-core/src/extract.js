@@ -48,8 +48,7 @@ function parsedFile(what, path, parse) {
 
 function parsedBundle(path) {
   const bytes = parsedFile('bundle', path, () => readFileSync(path))
-  const read = bundleFileReader(bytes, path)
-  return parsedFile('bundle', path, () => read(bytes, path))
+  return parsedFile('bundle', path, bundleFileReader(bytes, path))
 }
 
 function addToLockfile(lock, derived, lockAbs) {

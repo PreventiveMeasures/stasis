@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { Bundle } from '@exodus/stasis-core/bundle'
 import { State } from '@exodus/stasis-core/state'
 import { sha512integrity, sourceBytes } from '@exodus/stasis-core/state-util'
-import { bundlerLookupOf, CONFIG_FILE, entryKeyOf, importTargetFiles, parseKey, isPlainObject, JS_EXTENSIONS, toPosix, viteResolutionOf } from '@exodus/stasis-core/util'
+import { bundlerLookupOf, commaList, CONFIG_FILE, entryKeyOf, importTargetFiles, parseKey, isPlainObject, JS_EXTENSIONS, toPosix, viteResolutionOf } from '@exodus/stasis-core/util'
 import { StasisEsbuild } from '@exodus/stasis-plugins/esbuild'
 import { bundleDirHost } from '@exodus/stasis-plugins/metro-native'
 import { assetsDestFiles } from '@preventive/rn/assets-dest.js'
@@ -99,13 +99,13 @@ function buildableEntry(artifact, entryArg, { cwd, root, label }) {
   // As esbuild loads them: every conditions bucket's edges, every platform's target (a Set visits what is added to it).
   const reachable = new Set([entry])
   for (const parent of reachable) {
-    for (const byParent of artifact.imports?.values() ?? []) {
+    for (const byParent of artifact.imports.values()) {
       for (const target of byParent.get(parent)?.values() ?? []) {
         for (const file of importTargetFiles(target)) reachable.add(file)
       }
     }
   }
-  for (const [file, format] of artifact.formats ?? new Map()) {
+  for (const [file, format] of artifact.formats) {
     if (reachable.has(file) && !BUILDABLE_FORMATS.has(format)) {
       throw new Error(`stasis build only supports JavaScript/TypeScript bundles (esbuild); ${label} carries a '${format}' file (${file})`)
     }
@@ -134,11 +134,13 @@ function lookupOf({ metro, conditions, mainFields, platform }) {
   const bundled = bundlerLookupOf({ metro: metro !== undefined, conditions, mainFields })
   return { conditions: () => bundled.conditions, mainFields: bundled.mainFields }
 }
+const resolutionFlags = (conditions, mainFields) => [...conditions ? [`--conditions=${conditions.join(',')}`] : [], ...mainFields ? [`--mainFields=${mainFields.join(',')}`] : []]
+
 // The flags naming each build a bundle keeps an edge apart for.
 const lookupFlags = (keys) => keys.map((key) => {
   const { conditions, mainFields } = parseKey(key)
   const own = conditions.filter((condition) => condition !== 'module')
-  return [...own.length > 0 ? [`--conditions=${own.join(',')}`] : [], `--mainFields=${mainFields.join(',')}`].join(' ')
+  return resolutionFlags(own.length > 0 ? own : undefined, mainFields).join(' ')
 })
 
 // Verified by getFile.
@@ -186,12 +188,10 @@ const chainTransforms = (first, second) => async (source, file) => {
   return (await second(firstMade?.contents ?? source, { ...file, loader: firstMade?.loader ?? file.loader })) ?? firstMade
 }
 
-const resolutionFlags = (conditions, mainFields) => [...conditions ? [`--conditions=${conditions.join(',')}`] : [], ...mainFields ? [`--mainFields=${mainFields.join(',')}`] : []]
-
 // The entry's build's conditions and mainFields, as the artifact records them, where no flag names another build:
 // what its imports are looked up by.
 function withRecordedOptions(artifact, entry, flags, label) {
-  const recorded = artifact.entryOptions?.get(entry)
+  const recorded = artifact.entryOptions.get(entry)
   if (recorded === undefined || flags.conditions !== undefined || flags.mainFields !== undefined || flags.metro !== undefined) return flags
   const { conditions, mainFields } = recorded
   console.warn(`[stasis] ${entry}: ${resolutionFlags(conditions, mainFields).join(' ')}, as ${label} records its build`)
@@ -255,7 +255,7 @@ function withConfigOptions(state, entry, flags) {
   const defined = Object.entries(configured).filter(([key]) => !Object.hasOwn(define, key)).map(([key, value]) => `--define=${key}=${value}`)
   define = { ...configured, ...define }
   if (!shared) taken.push(...defined)
-  const listOf = (value, whose) => (value === undefined ? undefined : stringsOf(value, whose).flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean))
+  const listOf = (value, whose) => (value === undefined ? undefined : stringsOf(value, whose).flatMap(commaList))
   if (options.metro === true && !flags.recorded) {
     const platforms = [...new Set(listOf(options.platforms, `${named}: platforms`) ?? [])]
     if (platforms.length === 0) throw new Error(`${named} sets metro but names no platforms`)

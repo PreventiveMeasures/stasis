@@ -82,7 +82,7 @@ export function invertReason(reason, name = (consumer) => consumer) {
   return byFile
 }
 
-function pathsTo(adjRev, isHead, isTerminal, targetDir) {
+function pathsTo({ adjRev, srcImporters }, dirInfo, targetDir) {
   const results = []
   let truncated = false
   const inPath = new Set([targetDir])
@@ -91,8 +91,9 @@ function pathsTo(adjRev, isHead, isTerminal, targetDir) {
       truncated = true
       return
     }
-    const terminal = isTerminal(node)
-    if (isHead(node) || terminal) results.push(suffix)
+    const isHead = srcImporters.has(node) || !adjRev.has(node)
+    const terminal = TERMINAL_PACKAGES.has(dirInfo.get(node)?.name)
+    if (isHead || terminal) results.push(suffix)
     if (terminal) return
     for (const pred of adjRev.get(node) ?? []) {
       if (inPath.has(pred)) continue
@@ -175,29 +176,19 @@ export function collectWhy(files, targetKeys, reasonFilter = null, { deep = fals
     const { fileToDir, dirInfo } = moduleIndex(artifact)
     const fileReasons = invertReason(artifact.reason, consumerName)
     const graphs = bucketGraphs(artifact.imports, fileToDir, dirInfo, fileReasons)
-    const isTerminal = (node) => TERMINAL_PACKAGES.has(dirInfo.get(node)?.name)
 
-    const dirsByKey = new Map()
-    for (const [dir, info] of dirInfo) {
-      if (!info.dep || !info.name || !info.version) continue
-      const key = `${info.name}@${info.version}`
+    for (const [targetDir, { name, version, dep, evidence }] of dirInfo) {
+      if (!dep || !name || !version) continue
+      const key = `${name}@${version}`
       if (targetKeys && !targetKeys.has(key)) continue
-      upsert(dirsByKey, key, () => []).push(dir)
-    }
-
-    for (const [key, dirs] of dirsByKey) {
-      for (const targetDir of dirs) {
-        // As reasonIndex: a consumer importing it that recorded none of its evidence files is none.
-        const own = fileReasons === null ? [''] : new Set(dirInfo.get(targetDir).evidence.values().flatMap((f) => fileReasons.get(f) ?? []))
-        for (const bucket of own) {
-          if (reasonFilter !== null && !reasonMatches(reasonFilter, bucket)) continue
-          const { adjRev, srcImporters } = graphs.get(bucket) ?? EMPTY_GRAPH
-          const isHead = (node) => srcImporters.has(node) || !adjRev.has(node)
-          const { results, truncated } = pathsTo(adjRev, isHead, isTerminal, targetDir)
-          if (truncated) truncatedKeys.add(key)
-          // Bare where the filter names the one consumer; `build`'s keep theirs.
-          for (const p of results) addChain(key, bucket === reasonFilter ? '' : bucket, p.map((d) => dirInfo.get(d)?.name ?? d))
-        }
+      // As reasonIndex: a consumer importing it that recorded none of its evidence files is none.
+      const own = fileReasons === null ? [''] : new Set(evidence.values().flatMap((f) => fileReasons.get(f) ?? []))
+      for (const bucket of own) {
+        if (reasonFilter !== null && !reasonMatches(reasonFilter, bucket)) continue
+        const { results, truncated } = pathsTo(graphs.get(bucket) ?? EMPTY_GRAPH, dirInfo, targetDir)
+        if (truncated) truncatedKeys.add(key)
+        // Bare where the filter names the one consumer; `build`'s keep theirs.
+        for (const p of results) addChain(key, bucket === reasonFilter ? '' : bucket, p.map((d) => dirInfo.get(d)?.name ?? d))
       }
     }
   }

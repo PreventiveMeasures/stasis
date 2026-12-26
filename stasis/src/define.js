@@ -78,18 +78,23 @@ function memberPath(node, written = false) {
   return parts.join('.')
 }
 
+// Each name or member a pattern binds or assigns.
+export function* targetsIn(node) {
+  if (!node) return
+  if (node.type === 'ObjectPattern') for (const p of node.properties) yield* targetsIn(p.type === 'RestElement' ? p.argument : p.value)
+  else if (node.type === 'ArrayPattern') for (const e of node.elements) yield* targetsIn(e)
+  else if (node.type === 'AssignmentPattern') yield* targetsIn(node.left)
+  else if (node.type === 'RestElement') yield* targetsIn(node.argument)
+  else if (node.type === 'TSParameterProperty') yield* targetsIn(node.parameter)
+  else yield node
+}
+
 // A declaration of `process` or an assignment to `process.env.NODE_ENV` makes it the file's own, not the define's.
 // What is only declared for the type checker (`declare const __DEV__: boolean`) binds nothing.
 function ownPaths(program) {
   const paths = new Map()
-  const target = (node) => {
-    if (!node) return
-    if (node.type === 'ObjectPattern') for (const p of node.properties) target(p.type === 'RestElement' ? p.argument : p.value)
-    else if (node.type === 'ArrayPattern') for (const e of node.elements) target(e)
-    else if (node.type === 'AssignmentPattern') target(node.left)
-    else if (node.type === 'RestElement') target(node.argument)
-    else if (node.type === 'TSParameterProperty') target(node.parameter)
-    else {
+  const target = (pattern) => {
+    for (const node of targetsIn(pattern)) {
       const path = memberPath(node, true)
       if (path !== null) paths.set(path, (paths.get(path) ?? 0) + 1)
     }
@@ -227,7 +232,7 @@ const BRANCHES = {
 }
 const mayRun = (node, fold) => {
   if (node.type !== 'LogicalExpression') return BRANCHES[node.type] ?? []
-  return node.operator === '??' || fold?.({ type: 'ConditionalExpression', test: node.left }) === undefined ? ['right'] : []
+  return node.operator === '??' || fold({ type: 'ConditionalExpression', test: node.left }) === undefined ? ['right'] : []
 }
 
 const SURELY = Symbol('surely')
@@ -255,7 +260,7 @@ function exitOf(statement, fold) {
     }
     if (typeof node?.type !== 'string' || FUNCTIONS.has(node.type) || CLASSES.has(node.type)) return undefined
     if (EXITS.has(node.type)) return taken.has(`${node.type}:${node.label?.name ?? ''}`) ? undefined : (branch ?? SURELY)
-    const kept = fold?.(node)
+    const kept = fold(node)
     if (kept !== undefined) return walk(kept, branch, taken)
     if (node.type === 'TryStatement' && node.handler) {
       const caught = branch ?? node
@@ -272,14 +277,14 @@ function exitOf(statement, fold) {
 const LISTS = { __proto__: null, Program: 'body', BlockStatement: 'body', StaticBlock: 'body', SwitchCase: 'consequent' }
 const hoisted = (statement) => (statement.declaration ?? statement).type === 'FunctionDeclaration'
 
-// Walks `node`, skipping what `fold` (branchFolder's, or null) keeps from running and what follows a sure exit.
+// Walks `node`, skipping what `fold` (branchFolder's, with `constants`) keeps from running and what follows a sure exit.
 // `visit(node, branch)` tells whether `node` sets what's read, `branch` being the outermost undecided branch around it.
 // Returns whether a set surely runs: outside any branch, or on each side of an `if` or `?:`.
 export function walkFolded(fold, node, visit) {
   const sets = (at, branch) => {
     if (Array.isArray(at)) return at.reduce((surely, child) => sets(child, branch) || surely, false)
     if (typeof at?.type !== 'string') return false
-    const kept = fold?.(at)
+    const kept = fold(at)
     if (kept !== undefined) return sets(kept, branch)
     let surely = Boolean(visit(at, branch))
     const may = mayRun(at, fold)

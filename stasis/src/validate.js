@@ -399,6 +399,9 @@ async function patchOf(patches, pkg, files, locked, verdicts, recorded, recorded
     if (bundled) {
       ;[file, text] = bundled
       patch = { ...(hash !== undefined && { hash }), path: file, from: 'bundle' }
+      const verdict = (await verdicts).get(file)
+      if (verdict === 'differs' || verdict === 'unexpected') throw new PatchError('patch-not-in-repository')
+      patch.verified = verdict === 'matched'
     } else if (lock?.path) {
       patch = { hash, path: lock.path, from: locked.from }
       file = lock.file
@@ -411,14 +414,7 @@ async function patchOf(patches, pkg, files, locked, verdicts, recorded, recorded
       patch = { hash, path: found.path, from: locked.from }
       ;({ text, file } = found)
     }
-    let unverified = false
-    if (patch.from === 'bundle') {
-      const verdict = (await verdicts).get(patch.path)
-      if (verdict === 'differs' || verdict === 'unexpected') throw new PatchError('patch-not-in-repository')
-      unverified = verdict !== 'matched'
-      patch.verified = !unverified
-    }
-    return { patch, patched: patchedFiles(files, parsePatch(text)), unverified, file }
+    return { patch, patched: patchedFiles(files, parsePatch(text)), unverified: patch.verified === false, file }
   } catch (error) {
     return { patch: { ...patch, error: error instanceof PatchError ? error.code : 'patch-unreadable' }, patched: null }
   }

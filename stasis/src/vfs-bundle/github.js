@@ -13,7 +13,6 @@ import { MAX_TAR_BYTES } from '../parse.js'
 import { checkAhead, defaultEntries, entriesOf, entriesTrees, entryPattern, expandEntries } from './entries.js'
 import { checkNonEmpty, checkTree, detectPackageManager, forEntries, listsFile, lockfilesListed, lockfilesManagers, noLockfile, packageManagerOf, vfsHost } from './tree.js'
 
-// As upstream's tree verification bounds a tarball's unpacked size.
 // Upstream's verification refuses anything else from GitHub.
 const TREE_TYPES = new Set(['file', 'directory', 'symlink'])
 const LOCKFILE_ESCAPE = /(?:link:|file:|directory: |["'])\.\.(?![^/"'\s])/u
@@ -128,7 +127,7 @@ async function subtreeEntries(client, list, { github, directory, packageManager,
   const aboveNames = await Promise.all(above.map(async (path) => (await list(path)).map((entry) => entry.path)))
   // A stasis.config.json, stasis.lock.json or bundle above may be the build's root: its config, the lockfile it is held to.
   if (aboveNames.some((names) => names.some((name) => ROOT_FILES.includes(name)))) return null
-  if (!(await pm.alone(listing.map((entry) => entry.path), async () => aboveNames))) return null
+  if (!pm.alone(listing.map((entry) => entry.path), aboveNames)) return null
   const tree = (await list(above[0])).find((entry) => entry.path === posix.basename(directory) && entry.type === 'tree')?.sha
   if (tree === undefined) return null
   let files
@@ -203,7 +202,7 @@ async function repoTree(name, { github, sha, tag, branch, directory, path, clien
     throw refused
   }
   const told = packageManager === undefined ? await listedPackageManager(list, { directory, entries: options.entries, where }) : { listed: packageManager }
-  let found = told.listed
+  const found = told.listed
   // Unchecked where stasis.config.json may name the lockfiles in place of the one listed.
   const checked = packageManager ?? (told.configured ? undefined : found)
   if (checked !== packageManager) checkAhead(name, checked, options)
@@ -218,16 +217,15 @@ async function repoTree(name, { github, sha, tag, branch, directory, path, clien
   const lockfiles = configuredLockfiles(where, opened.cwd, opened.host)
   if (lockfiles !== undefined && subtree !== null) opened = await whole()
   options = { ...options, entries: expandEntries(where, opened.host, opened.cwd, options.entries) }
+  // The one given, which with lockfiles is the build's to refuse, else those of the lockfiles stasis.config.json names.
+  const chosen = packageManager === undefined ? lockfiles && lockfilesManagers(where, lockfiles) : [packageManager]
   // Where no lockfile installs the directory, those installing its entries: the build's to lay out.
-  const trees = lockfiles === undefined && packageManager === undefined ? entriesTrees(name, opened.host, opened.cwd, options, where) : undefined
-  if (lockfiles === undefined && packageManager === undefined && trees === undefined) {
-    found = detectPackageManager(where, opened.host, opened.cwd, { os: options.os, entriesOf: () => entriesOf(name, opened.host, opened.cwd, options) })
-    if (found !== checked) checkAhead(name, found, options)
+  const packageManagers = chosen ?? entriesTrees(name, opened.host, opened.cwd, options, where)?.map((tree) => tree.packageManager)
+  if (packageManagers === undefined) {
+    packageManager = detectPackageManager(where, opened.host, opened.cwd, { os: options.os, entriesOf: () => entriesOf(name, opened.host, opened.cwd, options) })
+    if (packageManager !== checked) checkAhead(name, packageManager, options)
   }
-  const detected = lockfiles === undefined && trees === undefined
-  // With lockfiles, none detected: a package manager given is the build's to refuse.
-  const packageManagers = trees?.map((tree) => tree.packageManager) ?? (lockfiles === undefined || packageManager !== undefined ? [found] : lockfilesManagers(where, lockfiles))
-  return { ...opened, client, sha, where, packageManager: detected ? found : packageManager, packageManagers, directory, entries: options.entries }
+  return { ...opened, client, sha, where, packageManager, packageManagers: packageManagers ?? [packageManager], directory, entries: options.entries }
 }
 
 // Nothing is read from disk: the tree comes from GitHub or setCacheDir's cache, held to its git tree id. `fetched`

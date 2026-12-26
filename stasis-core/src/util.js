@@ -223,6 +223,8 @@ export function parseBrotliQuality(name, value) {
 export const valueFlagsOf = (options) => Object.entries(options).filter(([, { type }]) => type === 'string')
   .flatMap(([name, { short }]) => (short === undefined ? [`--${name}`] : [`--${name}`, `-${short}`]))
 
+export const commaList = (value) => value.split(',').map((s) => s.trim()).filter(Boolean)
+
 // Stops at the first positional, so `run`'s forwarded child argv survives.
 export function parseLeadingOptions(argv, options, { valueFlags = valueFlagsOf(options), onError } = {}) {
   const takesValue = new Set(valueFlags)

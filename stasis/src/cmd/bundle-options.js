@@ -2,7 +2,7 @@ import { basename, isAbsolute, relative, resolve } from 'node:path'
 
 import { diskHost } from '@exodus/stasis-core/host'
 import { POLICY_KEYS, parsePolicy } from '@exodus/stasis-core/policy'
-import { CONFIG_FILE, entryGlob, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, mdxFormat, parseBrotliQuality, configEntryReasons, parseResourcesOption, relativeEscapes, SCOPES, sortedByPath, stylesheetFormat, toPosix } from '@exodus/stasis-core/util'
+import { commaList, CONFIG_FILE, entryGlob, hasNodeModulesSegment, isGlobPattern, isPlainObject, JS_EXTENSIONS, mdxFormat, parseBrotliQuality, configEntryReasons, parseResourcesOption, relativeEscapes, SCOPES, sortedByPath, stylesheetFormat, toPosix } from '@exodus/stasis-core/util'
 import { parseFeatureList } from '../loaders/cargo.js'
 import { PRODUCTION_DEFINE, parseDefineFlags } from '../define.js'
 import { directoryEntryError, isProduction, isSolidityEntry, readConfigFile } from './bundle.js'
@@ -95,7 +95,7 @@ export function checkCombinations(prefix, { metro, vite, conditions, mainFields,
 
 function listFlag(value, error) {
   if (value === undefined) return undefined
-  const list = value.split(',').map((s) => s.trim()).filter(Boolean)
+  const list = commaList(value)
   if (list.length === 0) throw new Error(error)
   return list
 }
@@ -149,7 +149,7 @@ function entriesLanguage(entries, cwd, host = diskHost) {
 function buildOptions(values, lang) {
   const options = Object.fromEntries(Object.entries(OPTION_FLAGS).map(([key, flag]) => [key, BUNDLE_FLAGS[flag].type === 'boolean' ? Boolean(values[flag]) : values[flag]]))
   const { metro, scope } = options
-  options.platforms = [...new Set((values.platforms ?? []).flatMap((p) => p.split(',')).map((s) => s.trim()).filter(Boolean))]
+  options.platforms = [...new Set((values.platforms ?? []).flatMap(commaList))]
   for (const [only, what, flags] of LANGUAGE_FLAGS) {
     // --platforms counts as --metro.
     const flag = lang[only] ? undefined : flags.find((name) => (name === 'metro' ? metro || options.platforms.length > 0 : values[name]))
