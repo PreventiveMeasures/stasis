@@ -51,52 +51,48 @@ test('sixel: three logos, 16 pixels square, in 8 colours at most, their backgrou
   const RED = '80;22;22'
   const GREY = '55;58;62'
   const OSV_RED = '88;13;16'
-  const images = { GITHUB, NPM, OSV }
-  // Each logo's pixels, by `x,y`, as they are known to be: undefined where it leaves the terminal's.
-  const known = {
+  // Each logo, and pixels of it, by `x,y`, as they are known to be: undefined where it leaves the terminal's.
+  const images = [
     // simple-icons' #181717, the Octocat white, the corners outside the mark.
-    GITHUB: { '7,0': BLACK, '0,7': BLACK, '7,7': WHITE, '6,13': WHITE, '0,0': undefined, '15,15': undefined },
+    ['GitHub', GITHUB, { '7,0': BLACK, '0,7': BLACK, '7,7': WHITE, '6,13': WHITE, '0,0': undefined, '15,15': undefined }],
     // simple-icons' #CB3837 to its corners, the n white, red between its legs.
-    NPM: { '0,0': RED, '15,15': RED, '5,6': WHITE, '11,10': WHITE, '8,10': RED },
+    ['npm', NPM, { '0,0': RED, '15,15': RED, '5,6': WHITE, '11,10': WHITE, '8,10': RED }],
     // The ring grey, apart from the red disc inside it.
-    OSV: { '7,0': GREY, '0,7': GREY, '7,4': OSV_RED, '5,4': undefined, '0,0': undefined },
-  }
-  for (const [name, image] of Object.entries(images)) {
+    ['OSV', OSV, { '7,0': GREY, '0,7': GREY, '7,4': OSV_RED, '5,4': undefined, '0,0': undefined }],
+  ]
+  for (const [name, image, known] of images) {
     const { colours, pixels } = draw(t, image)
     t.assert.ok(colours.size <= 8, `${name}: ${colours.size} colours`)
     t.assert.ok(pixels.size > 128, `${name}: draws most of its square`)
-    for (const [at, colour] of Object.entries(known[name])) t.assert.equal(pixels.get(at), colour, `${name} at ${at}`)
+    for (const [at, colour] of Object.entries(known)) t.assert.equal(pixels.get(at), colour, `${name} at ${at}`)
   }
 })
 
-const SIZES = [12, 14, 16, 20, 24, 28, 32, 40, 48]
+test('sixel: the logos at each size, square, in 8 colours at most, most of each drawn, npm\'s red to its edges', (t) => {
+  for (const size of [12, 14, 16, 20, 24, 28, 32, 40, 48]) {
+    // Two cells as wide as the logo, and twice as tall: that size, lowered by half of it.
+    const top = size / 2
+    for (const [name, image] of Object.entries(logos({ height: 2 * size, width: size / 2 }))) {
+      const { colours, pixels, height } = draw(t, image, size)
+      t.assert.equal(height, size + top, `${name} at ${size}: lowered by ${top}`)
+      t.assert.ok(colours.size <= 8, `${name} at ${size}: ${colours.size} colours`)
+      t.assert.ok(pixels.size > size * size * 0.4, `${name} at ${size}: draws most of its square`)
+      t.assert.ok([...pixels.keys()].every((at) => Number(at.split(',')[1]) >= top), `${name} at ${size}: nothing above it`)
+      if (name !== 'npm') continue
+      for (const at of [`0,${size}`, `${size - 1},${size}`]) {
+        const [r, g] = pixels.get(at).split(';').map(Number)
+        t.assert.ok(r > 70 && g < 35, `npm at ${size}: red at ${at}`)
+      }
+    }
+  }
+  t.assert.deepStrictEqual(logos(), { npm: NPM, github: GITHUB, osv: OSV }, '16 pixels, those above, where the cells\' size isn\'t known')
+})
 
 // The size of the logos logos() picks for `cell`, and how far they are lowered.
 const placed = (cell) => {
   const [width, height] = logos(cell).npm.match(/"1;1;(\d+);(\d+)/u).slice(1).map(Number)
   return [width, height - width]
 }
-
-test('sixel: the logos at each size, square, in 8 colours at most, most of each drawn, npm\'s red to its edges', (t) => {
-  for (const size of SIZES) {
-    // Two cells as wide as the logo, and twice as tall: that size, lowered by half of it.
-    const sized = logos({ height: 2 * size, width: size / 2 })
-    const top = Math.floor(size / 2)
-    for (const [name, image] of Object.entries(sized)) {
-      const { colours, pixels, height } = draw(t, image, size)
-      t.assert.equal(height, size + top, `${name} at ${size}: lowered by ${top}`)
-      t.assert.ok(colours.size <= 8, `${name} at ${size}: ${colours.size} colours`)
-      t.assert.ok(pixels.size > size * size * 0.4, `${name} at ${size}: draws most of its square`)
-      t.assert.ok([...pixels.keys()].every((at) => Number(at.split(',')[1]) >= top), `${name} at ${size}: nothing above it`)
-    }
-    const { pixels } = draw(t, sized.npm, size)
-    for (const at of [`0,${top + size / 2}`, `${size - 1},${top + size / 2}`]) {
-      const [r, g] = pixels.get(at).split(';').map(Number)
-      t.assert.ok(r > 70 && g < 35, `npm at ${size}: red at ${at}`)
-    }
-  }
-  t.assert.deepStrictEqual(logos(), { npm: NPM, github: GITHUB, osv: OSV }, '16 pixels, those above, where the cells\' size isn\'t known')
-})
 
 test('sixel: logos, the largest fitting two cells with an eighth of a row to spare, lowered by half of what is left', (t) => {
   t.assert.deepStrictEqual(placed(null), [16, 0], 'not known: as they are')
@@ -111,9 +107,10 @@ test('sixel: logos, the largest fitting two cells with an eighth of a row to spa
 })
 
 test('sixel: logos lowered keep their pixels, each the same many rows lower', (t) => {
-  for (const name of ['npm', 'github', 'osv']) {
-    const { pixels } = draw(t, logos()[name])
-    const lowered = draw(t, logos({ height: 19, width: 10 })[name]).pixels
+  const lower = logos({ height: 19, width: 10 })
+  for (const [name, image] of Object.entries(logos())) {
+    const { pixels } = draw(t, image)
+    const lowered = draw(t, lower[name]).pixels
     t.assert.deepStrictEqual(lowered, new Map([...pixels].map(([at, colour]) => {
       const [x, y] = at.split(',').map(Number)
       return [`${x},${y + 1}`, colour]
@@ -130,9 +127,9 @@ test('sixel: logos with the background, which iTerm2 draws what a logo leaves un
   }
   t.assert.equal(asITerm2(GITHUB)('0,0'), '57;57;57', 'a corner outside GitHub\'s mark, its highest register\'s colour')
   const fitted = logos(null, '12;12;12')
-  for (const name of ['npm', 'github', 'osv']) {
+  for (const [name, image] of Object.entries(logos())) {
     t.assert.ok(fitted[name].endsWith('$#9;2;12;12;12?\x1b\\'), `${name}: the background a register above its own, drawn with a blank character, last`)
-    t.assert.deepStrictEqual(draw(t, fitted[name]).pixels, draw(t, logos()[name]).pixels, `${name}: drawing nothing more`)
+    t.assert.deepStrictEqual(draw(t, fitted[name]).pixels, draw(t, image).pixels, `${name}: drawing nothing more`)
   }
   t.assert.equal(asITerm2(fitted.github)('0,0'), '12;12;12', 'the corner the background, in iTerm2')
   t.assert.equal(asITerm2(fitted.github)('7,7'), '100;100;100', 'the Octocat white still')
@@ -161,51 +158,36 @@ function terminal(...answer) {
 
 const env = { TERM: 'xterm-256color' }
 
+// What `asking` (supported, capabilities) tells of the terminal answering in `pieces`, which is asked `question`, once, and
+// left as it was: raw while asked, and no longer read.
+async function askedOf(t, asking, question, pieces, who) {
+  const { input, output, written } = terminal(...pieces)
+  const told = await asking({ input, output, env })
+  t.assert.deepStrictEqual(written, [question], `${who}: asked once, DA1 last`)
+  t.assert.deepStrictEqual(input.modes, [true, false], `${who}: raw while asked, then as it was`)
+  t.assert.equal(input.readableFlowing, false, `${who}: no longer read`)
+  t.assert.equal(input.listenerCount('data'), 0, `${who}: its listener gone`)
+  return told
+}
+
 test('sixel: supported, as the terminal answers DA1, with 4 among what it has', async (t) => {
   const answers = [
-    ['\x1b[?62;4;22c', true, 'foot'],
-    ['\x1b[?62;4;9;22c', true, 'xterm.js with its image addon (VS Code)'],
-    ['\x1b[?65;4;6;18;22c', true, 'WezTerm'],
-    ['\x1b[?1;2;4c', true, 'tmux built with sixel'],
-    ['\x1b[?62;22c', false, 'no sixel'],
-    ['\x1b[?1;2c', false, 'xterm as a VT100, or screen'],
-    ['\x1b[?4;6c', false, 'a VT132: its class 4, not sixel'],
+    [['\x1b[?62;4;22c'], true, 'foot'],
+    [['\x1b[?62;4;9;22c'], true, 'xterm.js with its image addon (VS Code)'],
+    [['\x1b[?65;4;6;18;22c'], true, 'WezTerm'],
+    [['\x1b[?1;2;4c'], true, 'tmux built with sixel'],
+    [['\x1b[?62;22c'], false, 'no sixel'],
+    [['\x1b[?1;2c'], false, 'xterm as a VT100, or screen'],
+    [['\x1b[?4;6c'], false, 'a VT132: its class 4, not sixel'],
+    [['\x1b', '[?6', '2;4', ';22c'], true, 'in pieces'],
+    [['x', '\x1b[?62;4c'], true, 'after a key'],
+    [['[?62;4c', '\x1b[?62c'], false, 'text like an answer, without its ESC, is not one'],
   ]
-  await Promise.all(answers.map(async ([answer, sixel, who]) => {
-    const { input, output, written } = terminal(answer)
-    t.assert.equal(await supported({ input, output, env }), sixel, who)
-    t.assert.deepStrictEqual(written, ['\x1b[c'], `${who}: asked DA1, once`)
-    t.assert.deepStrictEqual(input.modes, [true, false], `${who}: raw while asked, then as it was`)
-    t.assert.equal(input.readableFlowing, false, `${who}: no longer read`)
-    t.assert.equal(input.listenerCount('data'), 0, `${who}: its listener gone`)
-  }))
-})
-
-test('sixel: supported, the answer in pieces, after a key or text like it', async (t) => {
-  const pieces = terminal('\x1b', '[?6', '2;4', ';22c')
-  t.assert.equal(await supported({ ...pieces, env }), true, 'in pieces')
-  const key = terminal('x', '\x1b[?62;4c')
-  t.assert.equal(await supported({ ...key, env }), true, 'after a key')
-  const pasted = terminal('[?62;4c', '\x1b[?62c')
-  t.assert.equal(await supported({ ...pasted, env }), false, 'text like an answer, without its ESC, is not one')
-})
-
-test('sixel: not supported where nothing answers in time, or nothing can be asked', async (t) => {
-  const silent = terminal()
-  t.assert.equal(await supported({ ...silent, env, timeout: 20 }), false, 'no answer in time')
-  t.assert.deepStrictEqual(silent.input.modes, [true, false], 'raw mode restored')
-  t.assert.equal(silent.input.listenerCount('data'), 0, 'its listener gone')
-
-  const pipe = terminal('\x1b[?62;4c')
-  t.assert.equal(await supported({ input: pipe.input, output: new PassThrough(), env }), false, 'output a pipe')
-  t.assert.equal(await supported({ input: new PassThrough(), output: pipe.output, env }), false, 'input a pipe')
-  t.assert.equal(await supported({ ...pipe, env: { TERM: 'dumb' } }), false, 'a dumb terminal')
-  t.assert.deepStrictEqual(pipe.written, [], 'none asked')
-  t.assert.deepStrictEqual(pipe.input.modes, [], 'none raw')
+  await Promise.all(answers.map(async ([pieces, sixel, who]) => t.assert.equal(await askedOf(t, supported, '\x1b[c', pieces, who), sixel, who)))
 })
 
 test('sixel: capabilities, in one round trip: sixel as DA1 tells it; a cell\'s size in the pixels sixel images are drawn in', async (t) => {
-  const asked = '\x1b]1337;ReportCellSize\x1b\\\x1b[16t\x1b]11;?\x1b\\\x1b[c'
+  const question = '\x1b]1337;ReportCellSize\x1b\\\x1b[16t\x1b]11;?\x1b\\\x1b[c'
   const answers = [
     // iTerm2: its cell in points, and two pixels a point, which it draws a sixel image's pixels as; its
     // XTWINOPS 16 in points too; its background, as OSC 11 asks it.
@@ -217,18 +199,24 @@ test('sixel: capabilities, in one round trip: sixel as DA1 tells it; a cell\'s s
     [['\x1b[6;1', '9;10t\x1b[?6', '2;4c'], { sixel: true, cell: { height: 19, width: 10 }, background: null }, 'in pieces'],
     [['[6;19;10t]11;rgb:0/0/0\x1b[?62;4c'], { sixel: true, cell: null, background: null }, 'text like an answer, without its ESC, is not one'],
   ]
-  await Promise.all(answers.map(async ([pieces, told, who]) => {
-    const { input, output, written } = terminal(...pieces)
-    t.assert.deepStrictEqual(await capabilities({ input, output, env }), told, who)
-    t.assert.deepStrictEqual(written, [asked], `${who}: asked once, DA1 last`)
-    t.assert.deepStrictEqual(input.modes, [true, false], `${who}: raw while asked, then as it was`)
-  }))
-  const silent = terminal()
-  t.assert.deepStrictEqual(await capabilities({ ...silent, env, timeout: 20 }), { sixel: false, cell: null, background: null }, 'no answer in time')
-  const pipe = terminal('\x1b[?62;4c')
-  t.assert.deepStrictEqual(await capabilities({ input: pipe.input, output: new PassThrough(), env }), { sixel: false, cell: null, background: null }, 'output a pipe')
-  t.assert.deepStrictEqual(pipe.written, [], 'none asked')
+  await Promise.all(answers.map(async ([pieces, told, who]) => t.assert.deepStrictEqual(await askedOf(t, capabilities, question, pieces, who), told, who)))
 })
+
+for (const [asking, none] of [[supported, false], [capabilities, { sixel: false, cell: null, background: null }]]) {
+  test(`sixel: ${asking.name}, none where nothing answers in time, or nothing can be asked`, async (t) => {
+    const silent = terminal()
+    t.assert.deepStrictEqual(await asking({ ...silent, env, timeout: 20 }), none, 'no answer in time')
+    t.assert.deepStrictEqual(silent.input.modes, [true, false], 'raw mode restored')
+    t.assert.equal(silent.input.listenerCount('data'), 0, 'its listener gone')
+
+    const pipe = terminal('\x1b[?62;4c')
+    t.assert.deepStrictEqual(await asking({ input: pipe.input, output: new PassThrough(), env }), none, 'output a pipe')
+    t.assert.deepStrictEqual(await asking({ input: new PassThrough(), output: pipe.output, env }), none, 'input a pipe')
+    t.assert.deepStrictEqual(await asking({ ...pipe, env: { TERM: 'dumb' } }), none, 'a dumb terminal')
+    t.assert.deepStrictEqual(pipe.written, [], 'none asked')
+    t.assert.deepStrictEqual(pipe.input.modes, [], 'none raw')
+  })
+}
 
 test('sixel: supported leaves an input already raw and read as it was', async (t) => {
   const { input, output } = terminal('\x1b[?62;4c')

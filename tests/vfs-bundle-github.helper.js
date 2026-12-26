@@ -1,17 +1,9 @@
-import { posix } from 'node:path'
-
 import { compress, decompress } from '@preventive/archive/compression.js'
 import { ArchiveError, pack, unpack } from '@preventive/archive/tar.js'
 import { HttpError } from '../stasis/src/validate.js'
-import { Vfs } from '../stasis/src/vfs-bundle.js'
 
 // A fake @preventive/upstream/github.js client over a repo held in memory, for the buildGitHubBundle
 // tests (vfs-bundle-github.test.js, and the child it spawns to watch the disk): nothing is fetched.
-
-// A pnpm-lock.yaml of `importers` by id, each locking nothing.
-export const lockfile = (...importers) => ["lockfileVersion: '9.0'", '', 'settings:', '  autoInstallPeers: true', '  excludeLinksFromLockfile: false', '', 'importers:', '', ...importers.map((id) => `  ${id}: {}`), ''].join('\n')
-
-export const json = (value) => `${JSON.stringify(value)}\n`
 
 // The commit the fake client's default branch is at.
 export const HEAD = 'b'.repeat(40)
@@ -53,20 +45,6 @@ async function verified(method, tarball, symlinksAbove = 0) {
     throw error
   }
   return bytes
-}
-
-// `files` moved under the directory `dir`.
-export const under = (dir, files) => Object.fromEntries(Object.entries(files).map(([path, text]) => [`${dir}/${path}`, text]))
-
-// A Vfs holding `files` as fakeClient serves them.
-export const vfsOf = (files) => {
-  const vfs = new Vfs()
-  for (const [path, value] of Object.entries(files)) {
-    vfs.mkdir(posix.dirname(`/${path}`), { recursive: true })
-    if (typeof value === 'string') vfs.writeFile(`/${path}`, value)
-    else if (value !== undefined) vfs.symlink(value.symlink, `/${path}`)
-  }
-  return vfs
 }
 
 // `tags` maps each tag to the commit it names. `history` maps each branch to the commits in its history, the first

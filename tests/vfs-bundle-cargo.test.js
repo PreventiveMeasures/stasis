@@ -17,7 +17,8 @@ import { cargoRoot } from '../stasis/src/vfs-bundle/cargo.js'
 import { loadTree, vfsHost } from '../stasis/src/vfs-bundle/tree.js'
 import { rustFixture } from './rust-fixtures.helper.js'
 import { readProject } from './fixture-archive.helper.js'
-import { fakeClient, json, lockfile, under, vfsOf } from './vfs-bundle-github.helper.js'
+import { fakeClient } from './vfs-bundle-github.helper.js'
+import { json, lockfile, under, vfsOf } from './vfs.helper.js'
 import { withTmp } from './tmp.helper.js'
 
 // The fixture holds a real `cargo vendor` (1.97.0) of a two-crate workspace, and the .crate files it fetched, seeded

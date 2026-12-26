@@ -11,7 +11,8 @@ import { parseLockfilesOption } from '@exodus/stasis-core/util'
 import { buildCommandBundle } from '../stasis/src/cmd/bundle.js'
 import { buildGitHubBundle, buildVfsBundle, suggestedEntries } from '../stasis/src/vfs-bundle.js'
 import { pinFromTree } from '../stasis/src/vfs-bundle/tree.js'
-import { fakeClient, json, lockfile, under, vfsOf } from './vfs-bundle-github.helper.js'
+import { fakeClient } from './vfs-bundle-github.helper.js'
+import { json, lockfile, under, vfsOf } from './vfs.helper.js'
 import { withTmp } from './tmp.helper.js'
 
 // stasis.config.json's `lockfiles`: the lockfiles a project's dependencies are laid out from, a tree

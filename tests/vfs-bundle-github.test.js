@@ -20,7 +20,8 @@ import { Vfs, buildGitHubBundle, buildVfsBundle, bundleFileBytes, suggestedEntri
 import { readStasisTgz } from '../stasis/src/parse.js'
 import { stampPrivateRepos } from '../stasis/src/vfs-bundle/github.js'
 import { HttpError } from '../stasis/src/validate.js'
-import { HEAD, HIDE_MINIMATCH, fakeClient, json, lockfile, vfsOf } from './vfs-bundle-github.helper.js'
+import { HEAD, HIDE_MINIMATCH, fakeClient } from './vfs-bundle-github.helper.js'
+import { json, lockfile, vfsOf } from './vfs.helper.js'
 import { NOT_UTF8_NPMRC, NPM_TOKEN, npmTokenVars, tokenHome, withoutNpmTokenVars } from './tokens.helper.js'
 
 // @exodus/stasis/vfs-bundle's buildGitHubBundle over a fake @preventive/upstream/github.js client
@@ -1430,7 +1431,8 @@ test('buildGitHubBundle needs the optional minimatch for extra and a pattern in 
     import fs from 'node:fs'
     const { buildGitHubBundle } = await import(${JSON.stringify(pathToFileURL(join(here, '..', 'stasis', 'src', 'vfs-bundle.js')).href)})
     const { buildBundle } = await import(${JSON.stringify(pathToFileURL(join(here, '..', 'stasis', 'src', 'cmd', 'bundle.js')).href)})
-    const { fakeClient, json } = await import(${JSON.stringify(pathToFileURL(join(here, 'vfs-bundle-github.helper.js')).href)})
+    const { json } = await import(${JSON.stringify(pathToFileURL(join(here, 'vfs.helper.js')).href)})
+    const { fakeClient } = await import(${JSON.stringify(pathToFileURL(join(here, 'vfs-bundle-github.helper.js')).href)})
     const files = ${JSON.stringify(files)}
     const sources = async (extra) => {
       const client = fakeClient({ ...files, 'stasis.config.json': json({ extra }) })

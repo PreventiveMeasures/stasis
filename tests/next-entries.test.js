@@ -10,7 +10,8 @@ import { Bundle } from '@exodus/stasis-core/bundle'
 import { buildBundle } from '../stasis/src/cmd/bundle.js'
 import { nextAppFiles, nextConfigIn, withNextEntries } from '../stasis/src/next-entries.js'
 import { buildGitHubBundle, suggestedEntries } from '../stasis/src/vfs-bundle.js'
-import { fakeClient, json, lockfile, vfsOf } from './vfs-bundle-github.helper.js'
+import { fakeClient } from './vfs-bundle-github.helper.js'
+import { json, lockfile, vfsOf } from './vfs.helper.js'
 import { withTmp } from './tmp.helper.js'
 
 // A next.config.* entry stands for the files `next build` takes as the app's entries.

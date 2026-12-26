@@ -1,2027 +1,798 @@
-// End-to-end coverage for StasisMetro via the spawning helper.
+// StasisMetro end to end: each build is a child of its own (tests/metro-run.helper.js), which hands the plugin a mock of
+// the module graph Metro hands its serializer, as Metro is no dependency of this repo.
 //
-// Metro isn't a dependency of this repo (and the plugin never imports it -- it only
-// consumes the module graph Metro hands a serializer). So, like plugins.test.js and
-// the State suites, these tests drive the plugin directly: the helper builds a
-// faithful MOCK of Metro's ReadOnlyGraph (see metro-run.helper.js) and feeds it to
-// the serializer hook exactly as Metro would.
-//
-// IMPORTANT: by default the helper constructs a preload State first and mirrors the
-// test's options onto it, so the plugin resolves into the "reuse preload" path
-// (rules 3 / 5) -- the unified-state behavior the plugin produces under the stasis
-// loader. Tests at the bottom pass STASIS_TEST_PRELOAD=0 to exercise the standalone
-// / noop / hard-throw paths instead.
+// Unless STASIS_TEST_PRELOAD=0, that child has a preload State with the plugin's options, as `stasis run` gives one, and
+// the plugin reuses it.
 
 import assert from 'node:assert/strict'
-import { test, describe } from 'node:test'
-import { spawn } from 'node:child_process'
-import { once } from 'node:events'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { after, before, describe, test } from 'node:test'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { stripVTControlCharacters } from 'node:util'
-import { brotliCompressSync, brotliDecompressSync } from 'node:zlib'
+import { basename, join } from 'node:path'
+import { brotliCompressSync } from 'node:zlib'
 
-// In-process import for the withStasis transparency unit test below. Safe here: constructing an
-// inert plugin (no options, no loader, no preload) mints no State, so it can't disturb the
-// preload-singleton invariant the spawned tests rely on.
+import { sha512integrity } from '@exodus/stasis-core/state-util'
+
 import { withStasis } from '../stasis-plugins/src/metro.js'
 import { buildBundle } from '../stasis/src/cmd/bundle.js'
-import { withTmp } from './tmp.helper.js'
+import { fixturePath, readBundleJson, readJson, repoPath, writeBundleJson, writeJson, writeTree } from './files.helper.js'
+import { FULL_GRAPH, NM_GRAPH, fullFixture, nmFixture, runMetro } from './metro.helper.js'
+import { CONCURRENCY } from './spawn.helper.js'
+import { withCopy, withTmp } from './tmp.helper.js'
 
-const here = dirname(fileURLToPath(import.meta.url))
-const helper = join(here, 'metro-run.helper.js')
-const fullFixture = join(here, 'fixtures', 'metro-full')
-const nmFixture = join(here, 'fixtures', 'metro-nm')
-const assetsFixture = join(here, 'fixtures', 'metro-assets')
+const assetsFixture = fixturePath('metro-assets')
+const ASSETS_GRAPH = { deps: { 'src/entry.js': { './logo.png': 'src/logo.png', './icon.svg': 'src/icon.svg' } } }
+
 // What a capture records Metro's resolutions under: never `*`, which a Node lookup missing its own key falls back to.
 const METRO_KEY = 'react-native (mainFields: react-native, browser, main)'
 
-// Module-graph manifests consumed by the helper (project-relative paths + edges).
-const FULL_GRAPH = {
-  modules: [
-    { path: 'src/entry.js', deps: [['./hello.js', 'src/hello.js']] },
-    { path: 'src/hello.js', deps: [] },
-  ],
-}
-const NM_GRAPH = {
-  modules: [
-    { path: 'src/entry.js', deps: [['fake-esm-pkg', 'node_modules/fake-esm-pkg/index.js'], ['./helper.js', 'src/helper.js']] },
-    { path: 'src/helper.js', deps: [] },
-    { path: 'node_modules/fake-esm-pkg/index.js', deps: [] },
-  ],
-}
-const ASSETS_GRAPH = {
-  modules: [
-    { path: 'src/entry.js', deps: [['./logo.png', 'src/logo.png'], ['./icon.svg', 'src/icon.svg']] },
-    { path: 'src/logo.png', deps: [] },
-    { path: 'src/icon.svg', deps: [] },
-  ],
+// The projects' lockfile and bundle, where runMetro() has them.
+const lockOf = (dir) => readJson(join(dir, 'stasis.lock.json'))
+const lockText = (dir) => readFileSync(join(dir, 'stasis.lock.json'), 'utf8')
+const snapshot = (dir) => join(dir, 'snapshot.br')
+const bundleOf = (dir) => readBundleJson(snapshot(dir))
+
+// The lockfile `fixture` commits, an older capture's, as one records the same graph now: Metro's edges under its key,
+// and the code generic, as Metro builds it from source whatever its package's `type`.
+const asCaptured = (fixture) => {
+  const { imports, formats, ...lock } = lockOf(fixture)
+  return { ...lock, imports: { [METRO_KEY]: imports['*'] }, formats: Object.fromEntries(Object.keys(formats).map((file) => [file, 'generic-javascript'])) }
 }
 
-// drop inherited stasis env so child processes get a clean slate per test
-const {
-  EXODUS_STASIS_LOCK: _l,
-  EXODUS_STASIS_SCOPE: _s,
-  EXODUS_STASIS_BUNDLE: _b,
-  EXODUS_STASIS_BUNDLE_FILE: _bf,
-  EXODUS_STASIS_DEBUG: _d,
-  EXODUS_STASIS_CHILD_PROCESS: _cp,
-  EXODUS_STASIS_SHARD_SIGNAL_FLUSH: _ssf,
-  ...cleanEnv
-} = process.env
+const passes = async (t, dir, options) => {
+  const { status, stdout, stderr } = await runMetro(dir, options)
+  t.assert.equal(status, 0, `stderr: ${stderr}`)
+  return { stderr, ...JSON.parse(stdout) }
+}
+const fails = async (t, dir, options, error, message = undefined) => {
+  const { status, stderr } = await runMetro(dir, options)
+  t.assert.notEqual(status, 0, message)
+  t.assert.match(stderr, error, message)
+}
+// What a load fails with on Metro resolving `specifier` from `parent` as the bundle doesn't have it.
+const edgeError = (specifier, parent, failure) => new RegExp(`observed resolution '${specifier}' from ${parent} (${METRO_KEY}) ${failure}`.replaceAll(/[.()]/g, '\\$&'))
 
-// StasisMetro now asserts child-process capture is enabled (Metro transforms in workers), so
-// every run sets it by default; a test below overrides it to '' to prove the assert fires.
-// Async child-process runner. Blocking spawnSync would stall the node:test event
-// loop, collapsing the describe-level `concurrency` below to wall-clock-sequential.
-// spawn() + once('close') yields between tests, so the concurrent metro builds
-// actually overlap. Each test still gets its own subprocess -- and thus a fresh
-// preload singleton -- so the isolation the spawn model provides is unchanged.
-const run = async (entry, { cwd, env = {}, graph = FULL_GRAPH }) => {
-  const child = spawn(process.execPath, [helper, entry], {
-    cwd,
-    env: { ...cleanEnv, EXODUS_STASIS_CHILD_PROCESS: '1', STASIS_TEST_METRO_GRAPH: JSON.stringify(graph), ...env },
+// A test body `fn(t, dir)` in a copy of metro-full without its lockfile, alone in its parent directory, for a test to
+// write what lies outside the project there.
+const withFresh = (fn) => withTmp((t, tmp) => {
+  const dir = join(tmp, 'app')
+  cpSync(fullFixture, dir, { recursive: true })
+  rmSync(join(dir, 'stasis.lock.json'))
+  return fn(t, dir)
+})
+const withFull = (fn) => withCopy(fullFixture, fn)
+
+const png = (n) => Buffer.from([0x89, 0x50, 0x4e, 0x47, n])
+const po = (text) => `msgid "Hello"\nmsgstr "${text}"\n`
+
+// --- a React Native project -------------------------------------------------------------------
+
+// The `react-native config` of an app of `dependencies` (a name -> its platforms), as the plugin asks the CLI for it:
+// react-native itself is its reactNativePath alone, no dependency.
+const rnCli = (dependencies = {}) => `const { join } = require('node:path')
+const nm = (name) => join(process.cwd(), 'node_modules', name)
+if (process.argv[2] !== 'config') process.exit(1)
+const dependencies = Object.entries(${JSON.stringify(dependencies)}).map(([name, platforms]) => [name, { name, root: nm(name), platforms }])
+console.log(JSON.stringify({ root: process.cwd(), reactNativePath: nm('react-native'), dependencies: Object.fromEntries(dependencies) }))
+`
+
+// What is carried of a dependency with native code, by format.
+const NATIVE_LIB_CARRIED = {
+  podspec: ['react-native-native-lib.podspec'],
+  json: ['package.json', 'Extra.podspec.json', 'apple-app-site-association'],
+  'c-header': ['ios/RNThing.h'],
+  objc: ['ios/RNThing.m'],
+  objcpp: ['ios/RNThing.mm'],
+  swift: ['ios/RNThing.swift'],
+  c: ['ios/util.c'],
+  cpp: ['ios/util.cpp', 'ios/util.cc', 'ios/util.cxx', 'ios/legacy.c++'],
+  'cpp-header': ['ios/util.hpp', 'ios/util.hh', 'ios/util.hxx', 'ios/legacy.h++'],
+  python: ['ios/gen_headers.py'],
+  podfile: ['ios/Podfile'],
+  'podfile-lock': ['ios/Podfile.lock'],
+  gemfile: ['Gemfile'],
+  'gemfile-lock': ['Gemfile.lock'],
+  xml: [
+    'ios/RNThing-Info.plist', 'ios/PrivacyInfo.xcprivacy', 'ios/RNThing.xcscheme', 'ios/Main.storyboard', 'ios/RNThing.entitlements',
+    'android/src/main/AndroidManifest.xml',
+  ],
+  shell: ['gradlew'],
+  fastlane: ['fastlane/Appfile', 'fastlane/Fastfile'],
+  gradle: ['android/build.gradle'],
+  kotlin: ['android/settings.gradle.kts', 'android/src/main/kotlin/com/Thing.kt'],
+  cmake: ['android/CMakeLists.txt'],
+  java: ['android/src/main/java/com/Thing.java'],
+  template: ['android/BuildConfig.java.template'],
+  // Its codegen sources (package.json's `jsSrcsDir`), which React Native's codegen parses, in the format Metro's code has.
+  'generic-typescript': ['src/spec/NativeThing.ts'],
+  'generic-javascript': ['src/spec/nested/ThingNativeComponent.js'],
+}
+const NATIVE_LIB_SKIPPED = [
+  // JS and TS are Metro's, carried where its graph reaches them.
+  'src/index.js', 'src/index.ts', 'src/widget.tsx', 'src/types.d.ts',
+  // Beside the codegen sources, what codegen doesn't read: a dot directory, no spec by its name, a declaration, a test's.
+  'src/spec/.cache/NativeStale.ts', 'src/spec/types.ts', 'src/spec/NativeThing.d.ts', 'src/spec/__tests__/NativeTested.js',
+  // Its example app, and test scaffolding, whole directories, though a file in them is one that is carried elsewhere.
+  'example/ios/Example.m', '__tests__/Fixture.podspec', '__tests__/RNThingTest.m', '__mocks__/NativeThing.mm', 'jest/setup.podspec',
+  // Build output and prebuilt binaries, all that is in an *.xcframework or a per-arch slice directory of any Apple platform.
+  'android/build/generated.o', 'android/src/main/jniLibs/arm64-v8a/librnthing.so', 'libs/android/arm64-v8a/libskia.a',
+  'libs/apple/Skia.xcframework/Info.plist', 'libs/apple/Skia.xcframework/ios-arm64/Skia.a', 'ios/ios-arm64_x86_64-simulator/Slice.h',
+  'ios/tvos-arm64_x86_64-simulator/Slice.h', 'ios/appletvsimulator-x86_64/Slice.h', 'ios/RNThing.swiftdoc',
+  // No input of a native build: docs, the config of editors, linters and CI, logs, source maps, Flow declarations.
+  'README.md', 'LICENSE', 'documentation.yml', '.prettierrc', '.gitattributes', '.flowconfig', '.eslintignore', '.releaserc', '.clang-format',
+  '.buckconfig', '.watchmanconfig', 'debug.log', 'ios/RNThing.js.map', 'index.js.flow',
+  // Xcode's project bundle, and what only a Windows build reads.
+  'ios/RNThing.xcodeproj/project.pbxproj', 'ios/RNThing.xcodeproj/project.xcworkspace/contents.xcworkspacedata', 'install.bat', 'windows/RNThing.cpp',
+  // Secrets.
+  '.env',
+]
+
+// react-native itself is walked as any such dependency is, wherever in it a file lies.
+const RN_CORE_CARRIED = {
+  json: ['package.json'],
+  podspec: ['third-party-podspecs/DoubleConversion.podspec', 'Libraries/FBLazyVector/FBLazyVector.podspec', 'sdks/hermes-engine/hermes-engine.podspec'],
+  ruby: ['sdks/hermes-engine/hermes-utils.rb', 'scripts/react_native_pods.rb'],
+  cpp: ['ReactCommon/yoga/yoga/Yoga.cpp'],
+  cmake: ['ReactCommon/yoga/CMakeLists.txt', 'ReactCommon/yoga/cmake/yoga.cmake'],
+  shell: ['scripts/react-native-xcode.sh'],
+  objc: ['React/RCTBridge.m'],
+  'c-header': ['React/Base/RCTBridgeModule.h'],
+  resource: ['sdks/.hermesversion'],
+  // A script its podspecs run at pod-install, which the walk would leave to Metro.
+  commonjs: ['sdks/hermes-engine/utils/replace_hermes_version.js'],
+  'generic-javascript': ['src/private/specs/NativeCoreThing.js'],
+}
+const RN_CORE_SKIPPED = ['index.js', 'scripts/build.js', 'react-native.config.js']
+
+const formatsOf = (carried) => Object.fromEntries(Object.entries(carried).flatMap(([format, files]) => files.map((file) => [file, format])))
+const packageTree = (dir, files, extra) => Object.fromEntries([
+  ...files.map((file) => [`${dir}/${file}`, /\.[jt]sx?$/u.test(file) ? 'export default null\n' : `${file}\n`]),
+  ...Object.entries(extra).map(([file, content]) => [`${dir}/${file}`, content]),
+])
+
+const NATIVE_LIB = 'node_modules/react-native-native-lib'
+const RN_CORE = 'node_modules/react-native'
+const nativeLibTree = packageTree(NATIVE_LIB, [...Object.keys(formatsOf(NATIVE_LIB_CARRIED)), ...NATIVE_LIB_SKIPPED], {
+  'package.json': { name: 'react-native-native-lib', version: '1.2.3', codegenConfig: { name: 'RNThingSpec', type: 'modules', jsSrcsDir: 'src/spec' } },
+  // Not UTF-8, so carried only as a resource, which `resources` must name.
+  'ios/Binary.plist': Buffer.concat([Buffer.from('bplist00'), Buffer.from([0xd1, 0xff, 0xfe, 0x00])]),
+})
+const rnTree = (dependencies) => ({ [`${RN_CORE}/package.json`]: { name: 'react-native', version: '0.76.0' }, [`${RN_CORE}/cli.js`]: rnCli(dependencies) })
+
+// An app whose package.json has react-native and a native dependency, neither of which its code imports, with another
+// installed that is autolinked but JS alone.
+const writeNativeProject = (dir) => {
+  // react-native names its codegen sources in `libraries`. One under a symlink isn't carried, as the walk follows none,
+  // and one naming the package's root carries its specs alone, not its react-native.config.js.
+  const libraries = [
+    { name: 'FBReactNativeSpec', type: 'all', jsSrcsDir: 'src' },
+    { name: 'LinkedSpec', type: 'all', jsSrcsDir: 'linked/spec' },
+    { name: 'RootSpec', type: 'all', jsSrcsDir: '.' },
+  ]
+  writeTree(dir, {
+    'package.json': { ...readJson(join(dir, 'package.json')), dependencies: { 'react-native': '*', 'react-native-native-lib': '*' } },
+    ...nativeLibTree,
+    ...rnTree({ 'react-native-native-lib': { ios: {}, android: {} }, 'js-only-lib': { ios: null, android: null } }),
+    ...packageTree(RN_CORE, [...Object.keys(formatsOf(RN_CORE_CARRIED)), ...RN_CORE_SKIPPED], {
+      'package.json': { name: 'react-native', version: '0.76.0', codegenConfig: { libraries } },
+      // A prebuilt binary, told by its bytes, having no extension: skipped.
+      'sdks/hermesc/linux64-bin/hermesc': Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0xff, 0xfe]),
+    }),
+    'elsewhere/spec/NativeLinked.js': 'export default null\n',
+    'node_modules/js-only-lib/package.json': { name: 'js-only-lib', version: '1.0.0' },
+    'node_modules/js-only-lib/ios-not-really.m': 'never walked\n',
   })
-  const stdoutChunks = []
-  const stderrChunks = []
-  child.stdout.on('data', (d) => stdoutChunks.push(d))
-  child.stderr.on('data', (d) => stderrChunks.push(d))
-  const [status] = await once(child, 'close')
-  return {
-    status,
-    stdout: stripVTControlCharacters(Buffer.concat(stdoutChunks).toString('utf-8')),
-    stderr: stripVTControlCharacters(Buffer.concat(stderrChunks).toString('utf-8')),
-  }
+  symlinkSync(join('..', '..', 'elsewhere'), join(dir, RN_CORE, 'linked'))
 }
-
-// ----- Lockfile modes (full scope) ----------------------------------------------------
-
-// node --test already runs test files in parallel (~= CPU count), and each test
-// here spawns a build subprocess. Running every test at once would oversubscribe
-// CPU/RAM (files-in-parallel x tests-in-file); a small per-file cap keeps the
-// total concurrent-subprocess count bounded while capturing most of the speedup.
-const CONCURRENCY = 4 // matches CI runner cores; higher barely helps here (see commit msg)
+// The files `lock` holds of the package at `dir`, each with its format.
+const carriedOf = (t, lock, dir) => {
+  const { files } = lock.modules[dir]
+  for (const [file, hash] of Object.entries(files)) t.assert.ok(hash.startsWith('sha512-'), file)
+  return Object.fromEntries(Object.keys(files).map((file) => [file, lock.formats[`${dir}/${file}`]]))
+}
 
 describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () => {
-  test('lock=add records the entry and its imports', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
+  // Two projects captured once, with their lockfile and bundle, for the tests that go on from there: `full`, metro-full,
+  // and `native`, a React Native one.
+  let captured
+  before(async () => {
+    captured = mkdtempSync(join(tmpdir(), 'stasis-test-'))
+    await Promise.all(['full', 'native'].map((name) => {
+      const dir = join(captured, name)
+      cpSync(fullFixture, dir, { recursive: true })
+      rmSync(join(dir, 'stasis.lock.json'))
+      if (name === 'native') writeNativeProject(dir)
+      return passes({ assert }, dir, { lock: 'add', bundle: 'add' })
+    }))
+  })
+  after(() => rmSync(captured, { recursive: true, force: true }))
+  const withCaptured = (name, fn) => (t) => withCopy(join(captured, name), fn)(t)
 
-    const r = await run('src/entry.js', { cwd: tmp, env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full' } })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
+  // ----- Lockfile modes (full scope) ----------------------------------------------------
 
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.deepStrictEqual(lock.config, { scope: 'full' })
-    t.assert.deepStrictEqual(lock.entries, ['src/entry.js'])
-    t.assert.ok(lock.sources['.'].files['src/entry.js'].startsWith('sha512-'))
-    t.assert.ok(lock.sources['.'].files['src/hello.js'].startsWith('sha512-'))
-    t.assert.deepStrictEqual(lock.modules, {})
-    // The as-written specifier './hello.js' is recorded as the resolution edge.
-    t.assert.equal(lock.imports[METRO_KEY]['src/entry.js']['./hello.js'], 'src/hello.js')
+  for (const [how, set] of [['the env', (options) => options], ['the plugin\'s options', (options) => ({ options })]]) {
+    test(`lock=add and bundle=add, by ${how}, record the entry and its imports, and their bytes`, withFresh(async (t, tmp) => {
+      const { signalFlush } = await passes(t, tmp, set({ lock: 'add', bundle: 'add' }))
+      const lock = asCaptured(fullFixture)
+      t.assert.deepStrictEqual(lockOf(tmp), lock)
+      const files = Object.fromEntries(['src/entry.js', 'src/hello.js'].map((file) => [file, readFileSync(join(tmp, file), 'utf8')]))
+      t.assert.deepStrictEqual(bundleOf(tmp), { ...lock, version: 1, sources: { '.': { ...lock.sources['.'], files } } })
+      // Metro ends a worker that doesn't drain in time by a signal, which would lose what it recorded.
+      t.assert.equal(signalFlush, '1', 'the build\'s children flush their shard on SIGTERM')
+    }))
+  }
+
+  test('a JSON, .mjs or .cjs module is recorded in the format its name gives it, the rest of Metro\'s code generic', withFresh(async (t, tmp) => {
+    writeTree(tmp, { 'src/data.json': '{"a":1}\n', 'src/util.mjs': 'export default 3\n', 'src/lib.cjs': 'module.exports = 4\n' })
+    await passes(t, tmp, { lock: 'add', graph: { deps: { 'src/entry.js': { './hello.js': 'src/hello.js', './data.json': 'src/data.json', './util.mjs': 'src/util.mjs', './lib.cjs': 'src/lib.cjs' } } } })
+    t.assert.deepStrictEqual(lockOf(tmp).formats, {
+      'src/data.json': 'json',
+      'src/entry.js': 'generic-javascript',
+      'src/hello.js': 'generic-javascript',
+      'src/lib.cjs': 'commonjs',
+      'src/util.mjs': 'module',
+    })
   }))
 
-  test('a JSON, .mjs or .cjs module is recorded in the format its name gives it, the rest of Metro\'s code generic', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    writeFileSync(join(tmp, 'src', 'data.json'), '{"a":1}\n')
-    writeFileSync(join(tmp, 'src', 'util.mjs'), 'export default 3\n')
-    writeFileSync(join(tmp, 'src', 'lib.cjs'), 'module.exports = 4\n')
-    const graph = {
-      modules: [
-        { path: 'src/entry.js', deps: [['./hello.js', 'src/hello.js'], ['./data.json', 'src/data.json'], ['./util.mjs', 'src/util.mjs'], ['./lib.cjs', 'src/lib.cjs']] },
-        { path: 'src/hello.js', deps: [] },
-        { path: 'src/data.json', deps: [] },
-        { path: 'src/util.mjs', deps: [] },
-        { path: 'src/lib.cjs', deps: [] },
-      ],
-    }
-    const r = await run('src/entry.js', { cwd: tmp, env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full' }, graph })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.equal(lock.formats['src/data.json'], 'json')
-    t.assert.equal(lock.formats['src/util.mjs'], 'module')
-    t.assert.equal(lock.formats['src/lib.cjs'], 'commonjs')
-    t.assert.equal(lock.formats['src/entry.js'], 'generic-javascript')
-  }))
-
-  test('a dependency Babel or Metro added is no edge, its file still carried, and load runs without one', withTmp(async (t, tmp) => {
-    // A Babel helper (@babel/runtime/helpers/*), the JSX runtime, Metro's asyncRequire: the source
-    // writes none, so `stasis bundle --metro` records none, and neither does the capture.
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    writeFileSync(join(tmp, 'src', 'helper.js'), 'export default (x) => x\n')
-    const graph = {
-      modules: [
-        { path: 'src/entry.js', deps: [['./hello.js', 'src/hello.js'], ['@babel/runtime/helpers/interopRequireDefault', 'src/helper.js', { stasisInserted: true }]] },
-        { path: 'src/hello.js', deps: [] },
-        { path: 'src/helper.js', deps: [] },
-      ],
-    }
-    const bundlePath = join(tmp, 'snapshot.br')
-    const env = { EXODUS_STASIS_SCOPE: 'full', EXODUS_STASIS_BUNDLE_FILE: bundlePath }
-    const r = await run('src/entry.js', { cwd: tmp, env: { ...env, EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_BUNDLE: 'add' }, graph })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
+  test('a dependency Babel or Metro added is no edge, its file still carried, and load runs without one', withFresh(async (t, tmp) => {
+    // A Babel helper (@babel/runtime/helpers/*), the JSX runtime, Metro's asyncRequire: the source writes none, so
+    // `stasis bundle --metro` records none either.
+    writeTree(tmp, { 'src/helper.js': 'export default (x) => x\n' })
+    const graph = { deps: { 'src/entry.js': { './hello.js': 'src/hello.js', '@babel/runtime/helpers/interopRequireDefault': { to: 'src/helper.js', stasisInserted: true } } } }
+    await passes(t, tmp, { lock: 'add', bundle: 'add', graph })
+    const lock = lockOf(tmp)
     t.assert.deepStrictEqual(lock.imports[METRO_KEY]['src/entry.js'], { './hello.js': 'src/hello.js' })
     t.assert.ok(lock.sources['.'].files['src/helper.js'].startsWith('sha512-'), 'the helper is carried')
-
-    // Under load, Metro resolving it finds no edge in the bundle, and that is no miss.
-    const load = await run('src/entry.js', { cwd: tmp, env: { ...env, EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_BUNDLE: 'load' }, graph })
-    t.assert.equal(load.status, 0, `stderr: ${load.stderr}`)
+    await passes(t, tmp, { lock: 'frozen', bundle: 'load', graph })
   }))
 
-  test('a resource a Babel plugin consumed is carried as Metro\'s, with no edge', withTmp(async (t, tmp) => {
-    // `require('./locales/de/messages.po')`, which @exodus/i18n's plugin-inline-po reads and inlines:
-    // no dependency of Metro's, but the stasis worker transformer carries it as consumed, so it's
-    // recorded under `metro`, as `stasis bundle --metro` records it. One linked to another in the
-    // project is carried by its real path; one naming code (an import a plugin split), no file, no
-    // path, or a file linked in from outside the project is passed over.
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    mkdirSync(join(tmp, 'src', 'locales', 'de'), { recursive: true })
-    writeFileSync(join(tmp, 'src', 'locales', 'de', 'messages.po'), 'msgid "Hello"\nmsgstr "Hallo"\n')
-    writeFileSync(join(tmp, 'src', 'all.js'), 'export const a = 1\n')
-    mkdirSync(join(tmp, 'shared'))
-    writeFileSync(join(tmp, 'shared', 'en.po'), 'msgid "Hello"\nmsgstr "Hello"\n')
+  test('a resource a Babel plugin consumed is carried as Metro\'s, with no edge', withFresh(async (t, tmp) => {
+    // `require('./locales/de/messages.po')`, which @exodus/i18n's plugin-inline-po reads and inlines: no dependency of
+    // Metro's, but the stasis worker transformer carries it as consumed, and `stasis bundle --metro` records it too. One
+    // linked to another in the project is carried by its real path; one naming code (an import a plugin split), no file,
+    // no path, or a file linked in from outside the project is passed over.
+    writeTree(tmp, { 'src/locales/de/messages.po': po('Hallo'), 'src/all.js': 'export const a = 1\n', 'shared/en.po': po('Hello'), '../fr.po': po('Bonjour') })
     symlinkSync(join('..', 'shared', 'en.po'), join(tmp, 'src', 'en.po'))
-    const outside = mkdtempSync(join(tmpdir(), 'stasis-metro-outside-'))
-    t.after(() => rmSync(outside, { recursive: true, force: true }))
-    writeFileSync(join(outside, 'fr.po'), 'msgid "Hello"\nmsgstr "Bonjour"\n')
-    symlinkSync(join(outside, 'fr.po'), join(tmp, 'src', 'fr.po'))
-    const consumed = ['./locales/de/messages.po', './en.po', './fr.po', './all.js', './missing.po', '@env']
-    const graph = {
-      modules: [
-        { path: 'src/entry.js', deps: [['./hello.js', 'src/hello.js']], consumed },
-        { path: 'src/hello.js', deps: [] },
-      ],
-    }
-    const bundlePath = join(tmp, 'snapshot.br')
-    const env = withOpts({ lock: 'add', bundle: 'add', bundleFile: bundlePath, scope: 'full', resources: ['po'] })
-    const r = await run('src/entry.js', { cwd: tmp, env, graph })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    const bundle = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
+    symlinkSync(join(tmp, '..', 'fr.po'), join(tmp, 'src', 'fr.po'))
+    const graph = { ...FULL_GRAPH, consumed: { 'src/entry.js': ['./locales/de/messages.po', './en.po', './fr.po', './all.js', './missing.po', '@env'] } }
+    await passes(t, tmp, { options: { lock: 'add', bundle: 'add', resources: ['po'] }, graph })
+    const bundle = bundleOf(tmp)
     t.assert.deepStrictEqual(Object.keys(bundle.sources['.'].files).toSorted(), ['shared/en.po', 'src/entry.js', 'src/hello.js', 'src/locales/de/messages.po'])
     t.assert.equal(bundle.formats['src/locales/de/messages.po'], 'resource')
     t.assert.deepStrictEqual(bundle.imports[METRO_KEY]['src/entry.js'], { './hello.js': 'src/hello.js' })
 
     // One the resources don't carry is refused, as a module of the graph is.
-    const refused = await run('src/entry.js', { cwd: tmp, env: withOpts({ lock: 'add', bundle: 'add', bundleFile: bundlePath, scope: 'full' }), graph })
-    t.assert.notEqual(refused.status, 0)
-    t.assert.match(refused.stderr, /unsupported extension for '.*messages\.po', which a Babel plugin inlines into '.*entry\.js'/)
+    await fails(t, tmp, { options: { lock: 'add', bundle: 'add' }, graph }, /unsupported extension for '.*messages\.po', which a Babel plugin inlines into '.*entry\.js'/)
   }))
 
-  test('bundle=load refuses a resource a Babel plugin consumed that drifted on disk', withTmp(async (t, tmp) => {
-    // The Babel plugin reads it from disk past the stasis transformer, which serves only the module
-    // it transforms: under load the serializer holds it to the bundle's bytes, unless --fs serves it.
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    mkdirSync(join(tmp, 'src', 'locales', 'de'), { recursive: true })
-    const po = join(tmp, 'src', 'locales', 'de', 'messages.po')
-    writeFileSync(po, 'msgid "Hello"\nmsgstr "Hallo"\n')
-    const graph = {
-      modules: [
-        { path: 'src/entry.js', deps: [['./hello.js', 'src/hello.js']], consumed: ['./locales/de/messages.po'] },
-        { path: 'src/hello.js', deps: [] },
-      ],
-    }
-    const bundlePath = join(tmp, 'snapshot.br')
-    const opts = (lock, bundle) => ({ lock, bundle, bundleFile: bundlePath, scope: 'full', resources: ['po'] })
-    const cap = await run('src/entry.js', { cwd: tmp, env: withOpts(opts('add', 'add')), graph })
-    t.assert.equal(cap.status, 0, `capture stderr: ${cap.stderr}`)
-    const same = await run('src/entry.js', { cwd: tmp, env: withOpts(opts('frozen', 'load')), graph })
-    t.assert.equal(same.status, 0, `stderr: ${same.stderr}`)
-
-    writeFileSync(po, 'msgid "Hello"\nmsgstr "Servus"\n')
-    const drifted = await run('src/entry.js', { cwd: tmp, env: withOpts(opts('frozen', 'load')), graph })
-    t.assert.notEqual(drifted.status, 0)
-    t.assert.match(drifted.stderr, /'.*messages\.po', which a Babel plugin inlines into '.*entry\.js', differs on disk from the bundle/)
-    const served = await run('src/entry.js', { cwd: tmp, env: withOpts(opts('frozen', 'load'), { EXODUS_STASIS_FS: 'sync' }), graph })
-    t.assert.equal(served.status, 0, `stderr: ${served.stderr}`)
-
-    // --fs serves a read by its path, so not one through a symlink to the file the bundle carries.
-    writeFileSync(po, 'msgid "Hello"\nmsgstr "Hallo"\n')
+  test('bundle=load refuses a resource a Babel plugin consumed that drifted on disk', withFresh(async (t, tmp) => {
+    // The Babel plugin reads it from disk past the stasis transformer, which serves only the module it transforms: under
+    // load the serializer holds it to the bundle's bytes, unless --fs serves it.
+    const messages = './locales/de/messages.po'
+    const write = (text) => writeTree(tmp, { 'src/locales/de/messages.po': po(text) })
+    write('Hallo')
     symlinkSync(join('locales', 'de', 'messages.po'), join(tmp, 'src', 'alias.po'))
-    const aliased = { modules: [{ ...graph.modules[0], consumed: ['./alias.po'] }, graph.modules[1]] }
-    const aliasCap = await run('src/entry.js', { cwd: tmp, env: withOpts(opts('add', 'replace')), graph: aliased })
-    t.assert.equal(aliasCap.status, 0, `capture stderr: ${aliasCap.stderr}`)
-    writeFileSync(po, 'msgid "Hello"\nmsgstr "Servus"\n')
-    const viaAlias = await run('src/entry.js', { cwd: tmp, env: withOpts(opts('frozen', 'load'), { EXODUS_STASIS_FS: 'sync' }), graph: aliased })
-    t.assert.notEqual(viaAlias.status, 0)
-    t.assert.match(viaAlias.stderr, /differs on disk from the bundle/)
+    const consuming = (consumed, { lock = 'frozen', bundle = 'load', fs } = {}) => ({
+      options: { lock, bundle, resources: ['po'] },
+      graph: { ...FULL_GRAPH, consumed: { 'src/entry.js': consumed } },
+      env: { EXODUS_STASIS_FS: fs },
+    })
+    await passes(t, tmp, consuming([messages, './alias.po'], { lock: 'add', bundle: 'add' }))
+    await passes(t, tmp, consuming([messages]))
+
+    write('Servus')
+    await fails(t, tmp, consuming([messages]), /'.*messages\.po', which a Babel plugin inlines into '.*entry\.js', differs on disk from the bundle/)
+    await passes(t, tmp, consuming([messages], { fs: 'sync' }))
+    // --fs serves a read by its path, so not one through a symlink to the file the bundle carries.
+    await fails(t, tmp, consuming(['./alias.po'], { fs: 'sync' }), /differs on disk from the bundle/)
 
     // One the bundle doesn't carry fails closed.
-    const unattested = { modules: [{ ...graph.modules[0], consumed: ['./locales/de/messages.po', './locales/de/extra.po'] }, graph.modules[1]] }
-    writeFileSync(po, 'msgid "Hello"\nmsgstr "Hallo"\n')
-    writeFileSync(join(tmp, 'src', 'locales', 'de', 'extra.po'), 'msgid "Bye"\nmsgstr "Tschüss"\n')
-    const missing = await run('src/entry.js', { cwd: tmp, env: withOpts(opts('frozen', 'load')), graph: unattested })
-    t.assert.notEqual(missing.status, 0)
-    t.assert.match(missing.stderr, /not attested in bundle: .*extra\.po/)
+    write('Hallo')
+    writeTree(tmp, { 'src/locales/de/extra.po': po('Tschüss') })
+    await fails(t, tmp, consuming([messages, './locales/de/extra.po']), /not attested in bundle: .*extra\.po/)
   }))
 
-  test('an asset module\'s other scales are carried as Metro\'s, with no edge, and held to the bundle under load', withTmp(async (t, tmp) => {
-    // Metro builds `./img/logo.png` from every scale of it in its directory, for the platform (ios,
-    // the mock graph's) where it has any, else the generic ones (its `scales` and `hash`), reading them
-    // from disk (fs.promises) under load too: so `stasis bundle --metro` carries them, and so does
-    // the capture; under load each, the module itself too, must be the bundle's on disk, unless
-    // --fs=async serves it. Another type, name or platform's is no file of it.
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    mkdirSync(join(tmp, 'src', 'img'))
-    const png = (n) => Buffer.from([0x89, 0x50, 0x4e, 0x47, n])
-    for (const [i, name] of ['logo.png', 'logo@2x.png', 'logo@3x.png', 'logo.svg', 'other.png', 'logo@2x.android.png'].entries()) {
-      writeFileSync(join(tmp, 'src', 'img', name), png(i))
-    }
-    const graph = {
-      modules: [
-        { path: 'src/entry.js', deps: [['./hello.js', 'src/hello.js'], ['./img/logo.png', 'src/img/logo.png']] },
-        { path: 'src/hello.js', deps: [] },
-        { path: 'src/img/logo.png', deps: [], asset: true },
-      ],
-    }
-    const bundlePath = join(tmp, 'snapshot.br')
-    const opts = (lock, bundle) => ({ lock, bundle, bundleFile: bundlePath, scope: 'full', resources: ['png', 'svg'] })
-    const cap = await run('src/entry.js', { cwd: tmp, env: withOpts(opts('add', 'add')), graph })
-    t.assert.equal(cap.status, 0, `capture stderr: ${cap.stderr}`)
-    const bundle = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
-    t.assert.deepStrictEqual(Object.keys(bundle.sources['.'].files).filter((f) => f.startsWith('src/img/')).toSorted(), ['src/img/logo.png', 'src/img/logo@2x.png', 'src/img/logo@3x.png'])
-    t.assert.equal(bundle.formats['src/img/logo@3x.png'], 'resource:base64')
-    t.assert.deepStrictEqual(bundle.imports[METRO_KEY]['src/entry.js'], { './hello.js': 'src/hello.js', './img/logo.png': 'src/img/logo.png' })
+  const LOGO_GRAPH = { deps: { 'src/entry.js': { './hello.js': 'src/hello.js', './img/logo.png': 'src/img/logo.png' } }, assets: ['src/img/logo.png'] }
 
-    const load = (extra) => run('src/entry.js', { cwd: tmp, env: withOpts(opts('frozen', 'load'), extra), graph })
-    const same = await load()
-    t.assert.equal(same.status, 0, `stderr: ${same.stderr}`)
-    const drift = async (name) => {
-      const file = join(tmp, 'src', 'img', name)
-      const before = readFileSync(file)
-      writeFileSync(file, png(9))
-      const drifted = await load()
-      t.assert.notEqual(drifted.status, 0, name)
-      t.assert.match(drifted.stderr, new RegExp(`'.*${name.replace('.', '\\.')}', a file of the asset '.*logo\\.png' Metro builds, differs on disk from the bundle`))
-      // Metro reads it through fs.promises, which --fs=async serves and --fs=sync doesn't.
-      t.assert.equal((await load({ EXODUS_STASIS_FS: 'async' })).status, 0, name)
-      t.assert.notEqual((await load({ EXODUS_STASIS_FS: 'sync' })).status, 0, name)
-      writeFileSync(file, before)
+  test('an asset module\'s other scales are carried as Metro\'s, with no edge, and held to the bundle under load', withFresh(async (t, tmp) => {
+    // Metro builds `./img/logo.png` from every scale of it in its directory, for the platform (ios, the mock graph's)
+    // where it has any, else the generic ones, reading them from disk (fs.promises) under load too: each, the module
+    // itself too, must then be the bundle's on disk, unless --fs=async serves it. Another type, name or platform's is no
+    // file of it.
+    const names = ['logo.png', 'logo@2x.png', 'logo@3x.png', 'logo.svg', 'other.png', 'logo@2x.android.png']
+    const img = (name) => join(tmp, 'src', 'img', name)
+    writeTree(tmp, Object.fromEntries(names.map((name, i) => [`src/img/${name}`, png(i)])))
+    const building = (lock, bundle, fs) => ({ options: { lock, bundle, resources: ['png', 'svg'] }, graph: LOGO_GRAPH, env: { EXODUS_STASIS_FS: fs } })
+    await passes(t, tmp, building('add', 'add'))
+    const bundle = bundleOf(tmp)
+    t.assert.deepStrictEqual(Object.keys(bundle.sources['.'].files).filter((file) => file.startsWith('src/img/')).toSorted(), ['src/img/logo.png', 'src/img/logo@2x.png', 'src/img/logo@3x.png'])
+    t.assert.equal(bundle.formats['src/img/logo@3x.png'], 'resource:base64')
+    t.assert.deepStrictEqual(bundle.imports[METRO_KEY]['src/entry.js'], LOGO_GRAPH.deps['src/entry.js'])
+
+    await passes(t, tmp, building('frozen', 'load'))
+    const differs = (name) => new RegExp(`'.*${name.replace('.', '\\.')}', a file of the asset '.*logo\\.png' Metro builds, differs on disk from the bundle`)
+    for (const name of ['logo@3x.png', 'logo.png']) {
+      const bytes = readFileSync(img(name))
+      writeFileSync(img(name), png(9))
+      /* eslint-disable no-await-in-loop -- one project, a file of it drifting at a time */
+      await fails(t, tmp, building('frozen', 'load'), differs(name), name)
+      await passes(t, tmp, building('frozen', 'load', 'async'))
+      await fails(t, tmp, building('frozen', 'load', 'sync'), differs(name), name)
+      /* eslint-enable no-await-in-loop */
+      writeFileSync(img(name), bytes)
     }
-    await drift('logo@3x.png')
-    await drift('logo.png')
 
     // A scale the bundle carries gone from disk builds another asset (its `scales`, its `hash`).
-    const scale2x = join(tmp, 'src', 'img', 'logo@2x.png')
-    rmSync(scale2x)
-    const gone = await load()
-    t.assert.notEqual(gone.status, 0)
-    t.assert.match(gone.stderr, /'.*logo@2x\.png', a file of the asset '.*logo\.png' Metro builds as the bundle carries it, is gone/)
+    rmSync(img('logo@2x.png'))
+    await fails(t, tmp, building('frozen', 'load'), /'.*logo@2x\.png', a file of the asset '.*logo\.png' Metro builds as the bundle carries it, is gone/)
 
     // One redirected through a symlink, out of the project or to another of its files, reads other bytes.
-    const outside = mkdtempSync(join(tmpdir(), 'stasis-metro-outside-'))
-    t.after(() => rmSync(outside, { recursive: true, force: true }))
-    writeFileSync(join(outside, 'logo@2x.png'), png(7))
-    const redirect = async (target) => {
-      symlinkSync(target, scale2x)
-      const redirected = await load()
-      t.assert.notEqual(redirected.status, 0, target)
-      t.assert.match(redirected.stderr, /'.*logo@2x\.png', a file of the asset '.*logo\.png' Metro builds, differs on disk from the bundle/)
-      rmSync(scale2x)
+    writeTree(tmp, { '../logo@2x.png': png(7) })
+    for (const target of [join(tmp, '..', 'logo@2x.png'), 'logo@3x.png']) {
+      symlinkSync(target, img('logo@2x.png'))
+      // eslint-disable-next-line no-await-in-loop -- one project, relinked for each target
+      await fails(t, tmp, building('frozen', 'load'), differs('logo@2x.png'), target)
+      rmSync(img('logo@2x.png'))
     }
-    await redirect(join(outside, 'logo@2x.png'))
-    await redirect('logo@3x.png')
-    writeFileSync(scale2x, png(1))
 
-    // Under --fs=async Metro lists the directory as the bundle captured it, so a scale added on disk
-    // since is no file of the asset; without --fs it reads the disk's, the new scale unattested.
-    const captured = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
-    captured.sources['.'].files['src/img'] = JSON.stringify(['logo.png', 'logo.svg', 'logo@2x.android.png', 'logo@2x.png', 'logo@3x.png', 'other.png'])
-    captured.formats['src/img'] = 'directory'
-    writeFileSync(bundlePath, brotliCompressSync(JSON.stringify(captured)))
-    rmSync(join(tmp, 'stasis.lock.json')) // the bundle alone is the trust root for the added listing
-    writeFileSync(join(tmp, 'src', 'img', 'logo@4x.png'), png(8))
-    const added = (extra) => run('src/entry.js', { cwd: tmp, env: withOpts(opts('none', 'load'), extra), graph })
-    // A scale gone from disk that --fs=async serves, listing and bytes, is the asset's as captured.
-    rmSync(scale2x)
-    const listed = await added({ EXODUS_STASIS_FS: 'async' })
-    t.assert.equal(listed.status, 0, `stderr: ${listed.stderr}`)
-    writeFileSync(scale2x, png(1))
-    const unlisted = await added()
-    t.assert.notEqual(unlisted.status, 0)
-    t.assert.match(unlisted.stderr, /not attested in bundle: .*logo@4x\.png/)
+    // Under --fs=async Metro lists the directory as the bundle captured it, so a scale added on disk since is no file of
+    // the asset, and one gone from disk still is; without --fs it reads the disk's, the new scale unattested.
+    bundle.sources['.'].files['src/img'] = JSON.stringify(names.toSorted())
+    bundle.formats['src/img'] = 'directory'
+    writeBundleJson(snapshot(tmp), bundle)
+    rmSync(join(tmp, 'stasis.lock.json')) // which has no such listing
+    writeFileSync(img('logo@4x.png'), png(8))
+    await passes(t, tmp, building('none', 'load', 'async'))
+    writeFileSync(img('logo@2x.png'), png(1))
+    await fails(t, tmp, building('none', 'load'), /not attested in bundle: .*logo@4x\.png/)
   }))
 
-  test('an asset scale linked in is carried by the name Metro reads it by, and held to its bytes under load', withTmp(async (t, tmp) => {
-    // `logo@2x.png -> ../../shared/hires.png`: Metro reads the scale by its name, its target's bytes,
-    // and so the capture records it; a load retargeting the link reads other bytes, refused.
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    mkdirSync(join(tmp, 'src', 'img'))
-    mkdirSync(join(tmp, 'shared'))
-    writeFileSync(join(tmp, 'src', 'img', 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0]))
-    writeFileSync(join(tmp, 'shared', 'hires.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 2]))
+  test('an asset scale linked in is carried by the name Metro reads it by, and held to its bytes under load', withFresh(async (t, tmp) => {
+    writeTree(tmp, { 'src/img/logo.png': png(0), 'shared/hires.png': png(2) })
     const scale2x = join(tmp, 'src', 'img', 'logo@2x.png')
     symlinkSync(join('..', '..', 'shared', 'hires.png'), scale2x)
-    const graph = {
-      modules: [
-        { path: 'src/entry.js', deps: [['./hello.js', 'src/hello.js'], ['./img/logo.png', 'src/img/logo.png']] },
-        { path: 'src/hello.js', deps: [] },
-        { path: 'src/img/logo.png', deps: [], asset: true },
-      ],
-    }
-    const bundlePath = join(tmp, 'snapshot.br')
-    const opts = (lock, bundle) => ({ lock, bundle, bundleFile: bundlePath, scope: 'full', resources: ['png'] })
-    const cap = await run('src/entry.js', { cwd: tmp, env: withOpts(opts('add', 'add')), graph })
-    t.assert.equal(cap.status, 0, `capture stderr: ${cap.stderr}`)
-    const bundle = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
-    t.assert.ok(Object.hasOwn(bundle.sources['.'].files, 'src/img/logo@2x.png'))
-    t.assert.ok(!Object.hasOwn(bundle.sources['.'].files, 'shared/hires.png'))
+    const building = (lock, bundle) => ({ options: { lock, bundle, resources: ['png'] }, graph: LOGO_GRAPH })
+    await passes(t, tmp, building('add', 'add'))
+    t.assert.deepStrictEqual(Object.keys(bundleOf(tmp).sources['.'].files).toSorted(), ['src/entry.js', 'src/hello.js', 'src/img/logo.png', 'src/img/logo@2x.png'])
 
-    const load = () => run('src/entry.js', { cwd: tmp, env: withOpts(opts('frozen', 'load')), graph })
-    const same = await load()
-    t.assert.equal(same.status, 0, `stderr: ${same.stderr}`)
+    await passes(t, tmp, building('frozen', 'load'))
     rmSync(scale2x)
     symlinkSync('logo.png', scale2x)
-    const retargeted = await load()
-    t.assert.notEqual(retargeted.status, 0)
-    t.assert.match(retargeted.stderr, /'.*logo@2x\.png', a file of the asset '.*logo\.png' Metro builds, differs on disk from the bundle/)
+    await fails(t, tmp, building('frozen', 'load'), /'.*logo@2x\.png', a file of the asset '.*logo\.png' Metro builds, differs on disk from the bundle/)
   }))
 
-  test('a dependency Babel rewrote is recorded under the specifiers written in the source', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    // Metro names it by the rewrite ('./hello.js'), written in the source both through an alias and
-    // as that path; the stasis worker transformer carries both.
-    const graph = {
-      modules: [
-        { path: 'src/entry.js', deps: [['./hello.js', 'src/hello.js', ['#local/hello', './hello.js']]] },
-        { path: 'src/hello.js', deps: [] },
-      ],
-    }
-    const env = { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full' }
-    const r = await run('src/entry.js', { cwd: tmp, env, graph })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.deepStrictEqual(lock.imports[METRO_KEY]['src/entry.js'], { '#local/hello': 'src/hello.js', './hello.js': 'src/hello.js' })
-
-    // And a frozen run over the same graph verifies against them.
-    const frozen = await run('src/entry.js', { cwd: tmp, env: { ...env, EXODUS_STASIS_LOCK: 'frozen' }, graph })
-    t.assert.equal(frozen.status, 0, `stderr: ${frozen.stderr}`)
+  test('a dependency Babel rewrote is recorded under the specifiers written in the source', withFresh(async (t, tmp) => {
+    // Metro names it by the rewrite ('./hello.js'), written in the source both through an alias and as that path; the
+    // stasis worker transformer carries both.
+    const graph = { deps: { 'src/entry.js': { './hello.js': { to: 'src/hello.js', stasisAsWritten: ['#local/hello', './hello.js'] } } } }
+    await passes(t, tmp, { lock: 'add', graph })
+    t.assert.deepStrictEqual(lockOf(tmp).imports[METRO_KEY]['src/entry.js'], { '#local/hello': 'src/hello.js', './hello.js': 'src/hello.js' })
+    await passes(t, tmp, { lock: 'frozen', graph })
   }))
 
-  test('lock=add is idempotent against the committed lockfile, once it records Metro\'s key', withTmp(async (t, tmp) => {
+  test('lock=add is idempotent against the committed lockfile, once it records Metro\'s key', withFull(async (t, tmp) => {
     // The committed one, an older capture's, records Metro's edges under `*`: lock=add keeps them, as nothing says
     // which build's they are, and adds Metro's key.
-    cpSync(fullFixture, tmp, { recursive: true })
-    const committed = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    const env = { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full' }
-
-    const r = await run('src/entry.js', { cwd: tmp, env })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    const before = readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8')
-    t.assert.deepStrictEqual(JSON.parse(before), { ...committed, imports: { '*': committed.imports['*'], [METRO_KEY]: committed.imports['*'] } })
-    const again = await run('src/entry.js', { cwd: tmp, env })
-    t.assert.equal(again.status, 0, `stderr: ${again.stderr}`)
-    t.assert.equal(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'), before)
+    const committed = lockOf(tmp)
+    await passes(t, tmp, { lock: 'add' })
+    const added = lockText(tmp)
+    t.assert.deepStrictEqual(JSON.parse(added), { ...committed, imports: { '*': committed.imports['*'], [METRO_KEY]: committed.imports['*'] } })
+    await passes(t, tmp, { lock: 'add' })
+    t.assert.equal(lockText(tmp), added)
   }))
 
-  test('lock=frozen succeeds with the committed lockfile', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    const before = readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8')
-
-    const r = await run('src/entry.js', { cwd: tmp, env: { EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_SCOPE: 'full' } })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    t.assert.equal(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'), before, 'frozen must not rewrite lockfile')
-  }))
-
-  test('lock=frozen rejects a changed source file', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    writeFileSync(join(tmp, 'src', 'hello.js'), 'export const greet = (n) => `bonjour, ${n}`\n')
-
-    const r = await run('src/entry.js', { cwd: tmp, env: { EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_SCOPE: 'full' } })
-    t.assert.notEqual(r.status, 0)
-    t.assert.match(r.stderr, /ERR_ASSERTION|sha512-/)
-  }))
-
-  test('lock=frozen rejects a brand-new entry not listed in the lockfile', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    writeFileSync(join(tmp, 'src', 'fresh.js'), "console.log('fresh')\n")
-
-    const r = await run('src/fresh.js', {
-      cwd: tmp,
-      env: { EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_SCOPE: 'full' },
-      graph: { modules: [{ path: 'src/fresh.js', deps: [] }] },
-    })
-    t.assert.notEqual(r.status, 0)
-    t.assert.match(r.stderr, /ERR_ASSERTION/)
-  }))
-
-  test('lock=replace rewrites the lockfile after a source change', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    const lockPath = join(tmp, 'stasis.lock.json')
-    const before = readFileSync(lockPath, 'utf-8')
-    writeFileSync(join(tmp, 'src', 'hello.js'), 'export const greet = (n) => `bonjour, ${n}`\n')
-
-    const r = await run('src/entry.js', { cwd: tmp, env: { EXODUS_STASIS_LOCK: 'replace', EXODUS_STASIS_SCOPE: 'full' } })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-
-    const after = JSON.parse(readFileSync(lockPath, 'utf-8'))
-    const oldHash = JSON.parse(before).sources['.'].files['src/hello.js']
-    const newHash = after.sources['.'].files['src/hello.js']
-    t.assert.notEqual(newHash, oldHash)
-    t.assert.ok(newHash.startsWith('sha512-'))
-    t.assert.deepStrictEqual(after.entries, ['src/entry.js'])
-  }))
-
-  test('lock=ignore tolerates the committed lockfile and does not touch it', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    const lockPath = join(tmp, 'stasis.lock.json')
-    const before = readFileSync(lockPath, 'utf-8')
-
-    const r = await run('src/entry.js', { cwd: tmp, env: { EXODUS_STASIS_LOCK: 'ignore', EXODUS_STASIS_SCOPE: 'full' } })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    t.assert.equal(readFileSync(lockPath, 'utf-8'), before, 'lock=ignore must not touch the lockfile')
-  }))
-
-  // ----- Bundle modes -------------------------------------------------------------------
-
-  test('bundle=add writes a bundle whose sources match disk', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    const bundlePath = join(tmp, 'snapshot.br')
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: {
-        EXODUS_STASIS_LOCK: 'add',
-        EXODUS_STASIS_SCOPE: 'full',
-        EXODUS_STASIS_BUNDLE: 'add',
-        EXODUS_STASIS_BUNDLE_FILE: bundlePath,
-      },
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    t.assert.ok(existsSync(bundlePath))
-
-    const decoded = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
-    t.assert.equal(decoded.version, 1)
-    t.assert.deepStrictEqual(decoded.config, { scope: 'full' })
-    t.assert.deepStrictEqual(decoded.entries, ['src/entry.js'])
-    t.assert.equal(decoded.sources['.'].files['src/entry.js'], readFileSync(join(tmp, 'src/entry.js'), 'utf-8'))
-    t.assert.equal(decoded.sources['.'].files['src/hello.js'], readFileSync(join(tmp, 'src/hello.js'), 'utf-8'))
-    // Metro builds it from source: generic, though its package is `type: module`.
-    t.assert.equal(decoded.formats['src/entry.js'], 'generic-javascript')
-  }))
-
-  test('bundle=load: the serializer records nothing, and the edges it asserts hold (load lives in the worker transformer)', withTmp(async (t, tmp) => {
-    // Load is served by the companion worker transformer, so the serializer must not capture or
-    // throw -- metro.config.js is itself attested at capture, so a load run executes the same
-    // config, plugin included -- only assert each edge Metro resolved, which here are the same.
-    cpSync(fullFixture, tmp, { recursive: true })
-    const bundlePath = join(tmp, 'snapshot.br')
-
-    // Capture real artifacts for the load run to absorb.
-    const cap = await run('src/entry.js', {
-      cwd: tmp,
-      env: {
-        EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full',
-        EXODUS_STASIS_BUNDLE: 'add', EXODUS_STASIS_BUNDLE_FILE: bundlePath,
-      },
-    })
-    t.assert.equal(cap.status, 0, `capture stderr: ${cap.stderr}`)
-    const lockBefore = readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8')
-    const bundleBefore = readFileSync(bundlePath)
-
-    // Tamper a source AFTER capture: a serializer that still captured would trip frozen's hash assert.
-    writeFileSync(join(tmp, 'src', 'hello.js'), 'export const greet = () => `tampered`\n')
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: {
-        EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_SCOPE: 'full',
-        EXODUS_STASIS_BUNDLE: 'load', EXODUS_STASIS_BUNDLE_FILE: bundlePath,
-        STASIS_TEST_METRO_MODE: 'customSerializer', STASIS_TEST_METRO_SERIALIZE_TWICE: '1',
-      },
-    })
-    t.assert.equal(r.status, 0, `load-mode serialization must not capture; stderr: ${r.stderr}`)
-    // Both invocations delegated to the base serializer (dev-server rebuild shape).
-    t.assert.equal(r.stdout.match(/stasis base: 2 modules/gu)?.length, 2, `stdout: ${r.stdout}`)
-    // Nothing captured, nothing written.
-    t.assert.equal(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'), lockBefore, 'load must not touch the lockfile')
-    t.assert.deepStrictEqual(readFileSync(bundlePath), bundleBefore, 'load must not touch the bundle')
-  }))
-
-  // bundle=load asserts every edge Metro resolved against the bundle's: captures `captureGraph`,
-  // then serializes `loadGraph` under load.
-  const captureThenLoad = async (tmp, { fixture = fullFixture, scope = 'full', entry = 'src/entry.js', captureGraph, loadGraph }) => {
-    cpSync(fixture, tmp, { recursive: true })
-    const bundlePath = join(tmp, 'snapshot.br')
-    const env = { EXODUS_STASIS_SCOPE: scope, EXODUS_STASIS_BUNDLE_FILE: bundlePath }
-    const cap = await run(entry, { cwd: tmp, graph: captureGraph, env: { ...env, EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_BUNDLE: 'add' } })
-    assert.equal(cap.status, 0, `capture stderr: ${cap.stderr}`)
-    return run(entry, { cwd: tmp, graph: loadGraph, env: { ...env, EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_BUNDLE: 'load' } })
+  for (const [name, options] of [
+    ['lock=frozen succeeds with the committed lockfile', { lock: 'frozen' }],
+    // Only a capture asserts child-process capture, which a verify doesn't depend on.
+    ['lock=frozen needs no child-process capture', { lock: 'frozen', env: { EXODUS_STASIS_CHILD_PROCESS: undefined } }],
+    ['lock=ignore tolerates the committed lockfile', { lock: 'ignore' }],
+    ['rule 0: a plugin with no options, no preload, not under stasis run does nothing', { options: {}, env: { STASIS_TEST_PRELOAD: '0' } }],
+    ['rule 7: a plugin with lock=none + bundle=none and no preload is a no-op', { options: { lock: 'none', bundle: 'none' }, env: { STASIS_TEST_PRELOAD: '0' } }],
+  ]) {
+    test(`${name}, and writes nothing`, withFull(async (t, tmp) => {
+      const committed = lockText(tmp)
+      const { signalFlush } = await passes(t, tmp, options)
+      t.assert.equal(lockText(tmp), committed)
+      t.assert.equal(signalFlush, undefined, 'the build\'s children have no shard to flush on SIGTERM')
+    }))
   }
 
-  test('bundle=load fails when Metro resolves an import to another attested file than the bundle\'s', withTmp(async (t, tmp) => {
+  test('lock=frozen rejects a changed source file', withFull(async (t, tmp) => {
+    writeTree(tmp, { 'src/hello.js': 'export const greet = (n) => `bonjour, ${n}`\n' })
+    await fails(t, tmp, { lock: 'frozen' }, /Conflict for "src\/hello\.js"/)
+  }))
+
+  test('lock=frozen rejects a brand-new entry not listed in the lockfile', withFull(async (t, tmp) => {
+    writeTree(tmp, { 'src/fresh.js': "console.log('fresh')\n" })
+    await fails(t, tmp, { lock: 'frozen', entry: 'src/fresh.js', graph: { deps: { 'src/fresh.js': {} } } }, /File not attested by the frozen lockfile: src\/fresh\.js/)
+  }))
+
+  test('lock=replace rewrites the lockfile after a source change', withFull(async (t, tmp) => {
+    const hello = 'export const greet = (n) => `bonjour, ${n}`\n'
+    writeTree(tmp, { 'src/hello.js': hello })
+    await passes(t, tmp, { lock: 'replace' })
+    const lock = asCaptured(fullFixture)
+    lock.sources['.'].files['src/hello.js'] = sha512integrity(Buffer.from(hello))
+    t.assert.deepStrictEqual(lockOf(tmp), lock)
+  }))
+
+  // ----- bundle=load --------------------------------------------------------------------
+
+  test('bundle=load: the serializer records nothing, and the edges it asserts hold (load lives in the worker transformer)', withCaptured('full', async (t, tmp) => {
+    // A load run executes the attested metro.config.js, plugin included: the serializer must not capture, nor refuse the
+    // second build of a dev server.
+    const lock = lockText(tmp)
+    const bundle = readFileSync(snapshot(tmp))
+    // Changed after the capture: a serializer that still captured would trip frozen's hash assert.
+    writeTree(tmp, { 'src/hello.js': 'export const greet = () => `tampered`\n' })
+    const { served } = await passes(t, tmp, { lock: 'frozen', bundle: 'load', env: { STASIS_TEST_METRO_MODE: 'customSerializer', STASIS_TEST_METRO_BUILDS: '2' } })
+    t.assert.deepStrictEqual(served, ['2 modules, 0 preModules', '2 modules, 0 preModules'], 'the base serializer builds each')
+    t.assert.equal(lockText(tmp), lock, 'load must not touch the lockfile')
+    t.assert.deepStrictEqual(readFileSync(snapshot(tmp)), bundle, 'load must not touch the bundle')
+  }))
+
+  test('bundle=load fails when Metro resolves an import to another attested file than the bundle\'s, or one the bundle doesn\'t carry', withCaptured('full', async (t, tmp) => {
     // Both files are in the bundle, so serving bytes alone can't tell: only the edge can.
-    const r = await captureThenLoad(tmp, {
-      captureGraph: FULL_GRAPH,
-      loadGraph: { modules: [{ path: 'src/entry.js', deps: [['./hello.js', 'src/entry.js']] }, { path: 'src/hello.js', deps: [] }] },
-    })
-    t.assert.notEqual(r.status, 0)
-    t.assert.match(r.stderr, /observed resolution '\.\/hello\.js' from src\/entry\.js \(react-native \(mainFields: react-native, browser, main\)\) mismatches the bundle/)
+    const elsewhere = { deps: { 'src/entry.js': { './hello.js': 'src/entry.js' }, 'src/hello.js': {} } }
+    await fails(t, tmp, { lock: 'frozen', bundle: 'load', graph: elsewhere }, edgeError('./hello.js', 'src/entry.js', 'mismatches the bundle'))
+    const added = { deps: { 'src/entry.js': { './hello.js': 'src/hello.js', './greet': 'src/hello.js' } } }
+    await fails(t, tmp, { lock: 'frozen', bundle: 'load', graph: added }, edgeError('./greet', 'src/entry.js', 'is not attested by the bundle'))
   }))
 
-  test('bundle=load fails on an edge the bundle doesn\'t carry', withTmp(async (t, tmp) => {
-    const r = await captureThenLoad(tmp, {
-      captureGraph: FULL_GRAPH,
-      loadGraph: { modules: [{ path: 'src/entry.js', deps: [['./hello.js', 'src/hello.js'], ['./greet', 'src/hello.js']] }, { path: 'src/hello.js', deps: [] }] },
-    })
-    t.assert.notEqual(r.status, 0)
-    t.assert.match(r.stderr, /observed resolution '\.\/greet' from src\/entry\.js \(react-native \(mainFields: react-native, browser, main\)\) is not attested by the bundle/)
-  }))
-
-  test('bundle=load asserts an edge Babel rewrote under the specifier written in the source', withTmp(async (t, tmp) => {
+  test('bundle=load asserts an edge Babel rewrote under the specifier written in the source', withFresh(async (t, tmp) => {
     // The stasis worker transformer carries it at load as at capture; Metro's name alone misses.
-    const graph = (deps) => ({ modules: [{ path: 'src/entry.js', deps }, { path: 'src/hello.js', deps: [] }] })
-    const captureGraph = graph([['./hello.js', 'src/hello.js', ['#local/hello']]])
-    const same = await captureThenLoad(tmp, { captureGraph, loadGraph: captureGraph })
-    t.assert.equal(same.status, 0, `stderr: ${same.stderr}`)
-    rmSync(tmp, { recursive: true, force: true })
-    mkdirSync(tmp)
-    const rewritten = await captureThenLoad(tmp, { captureGraph, loadGraph: graph([['./hello.js', 'src/hello.js']]) })
-    t.assert.notEqual(rewritten.status, 0)
-    t.assert.match(rewritten.stderr, /observed resolution '\.\/hello\.js' from src\/entry\.js \(react-native \(mainFields: react-native, browser, main\)\) is not attested by the bundle/)
+    const graph = { deps: { 'src/entry.js': { './hello.js': { to: 'src/hello.js', stasisAsWritten: ['#local/hello'] } } } }
+    await passes(t, tmp, { lock: 'add', bundle: 'add', graph })
+    await passes(t, tmp, { lock: 'frozen', bundle: 'load', graph })
+    await fails(t, tmp, { lock: 'frozen', bundle: 'load' }, edgeError('./hello.js', 'src/entry.js', 'is not attested by the bundle'))
   }))
 
-  test('bundle=load fails when Metro resolves an asset import to another attested asset', withTmp(async (t, tmp) => {
-    const assets = (logoTarget) => ({
-      modules: [
-        { path: 'src/entry.js', deps: [['./logo.png', logoTarget], ['./icon.svg', 'src/icon.svg']] },
-        { path: 'src/logo.png', deps: [] },
-        { path: 'src/icon.svg', deps: [] },
-      ],
-    })
-    cpSync(assetsFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    const bundlePath = join(tmp, 'snapshot.br')
-    const opts = (lock, bundle) => withOpts({ lock, bundle, bundleFile: bundlePath, resources: ['png', 'svg'] })
-    const cap = await run('src/entry.js', { cwd: tmp, graph: assets('src/logo.png'), env: opts('add', 'add') })
-    t.assert.equal(cap.status, 0, `capture stderr: ${cap.stderr}`)
-    const same = await run('src/entry.js', { cwd: tmp, graph: assets('src/logo.png'), env: opts('frozen', 'load') })
-    t.assert.equal(same.status, 0, `stderr: ${same.stderr}`)
-    const redirected = await run('src/entry.js', { cwd: tmp, graph: assets('src/icon.svg'), env: opts('frozen', 'load') })
-    t.assert.notEqual(redirected.status, 0)
-    t.assert.match(redirected.stderr, /observed resolution '\.\/logo\.png' from src\/entry\.js \(react-native \(mainFields: react-native, browser, main\)\) mismatches the bundle/)
-  }))
-
-  test('bundle=load checks a per-platform edge for the platform Metro builds', withTmp(async (t, tmp) => {
-    // A bundle `stasis bundle --metro --platforms=...` added to carries { platform: file } edges;
-    // the mock graph builds for ios.
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    const bundlePath = join(tmp, 'snapshot.br')
-    const env = { EXODUS_STASIS_SCOPE: 'full', EXODUS_STASIS_BUNDLE_FILE: bundlePath }
-    const cap = await run('src/entry.js', { cwd: tmp, env: { ...env, EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_BUNDLE: 'add' } })
-    t.assert.equal(cap.status, 0, `capture stderr: ${cap.stderr}`)
-    rmSync(join(tmp, 'stasis.lock.json')) // the bundle alone is the trust root for the edited edge
-    const captured = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
-    const loadWith = (target) => {
-      captured.imports[METRO_KEY]['src/entry.js']['./hello.js'] = target
-      writeFileSync(bundlePath, brotliCompressSync(JSON.stringify(captured)))
-      return run('src/entry.js', { cwd: tmp, env: { ...env, EXODUS_STASIS_LOCK: 'none', EXODUS_STASIS_BUNDLE: 'load' } })
+  test('bundle=load checks a per-platform edge for the platform Metro builds', withCaptured('full', async (t, tmp) => {
+    // A bundle `stasis bundle --metro --platforms=...` added to carries { platform: file } edges; the mock graph builds
+    // for ios.
+    rmSync(join(tmp, 'stasis.lock.json')) // which has the edge as captured
+    const bundle = bundleOf(tmp)
+    const edgeOf = (target) => {
+      bundle.imports[METRO_KEY]['src/entry.js']['./hello.js'] = target
+      writeBundleJson(snapshot(tmp), bundle)
+      return { lock: 'none', bundle: 'load' }
     }
-    const ios = await loadWith({ android: 'src/entry.js', ios: 'src/hello.js' })
-    t.assert.equal(ios.status, 0, `stderr: ${ios.stderr}`)
-    const android = await loadWith({ android: 'src/hello.js', ios: 'src/entry.js' })
-    t.assert.notEqual(android.status, 0)
-    t.assert.match(android.stderr, /observed resolution '\.\/hello\.js' from src\/entry\.js \(react-native \(mainFields: react-native, browser, main\)\) mismatches the bundle/)
-    const web = await loadWith({ web: 'src/hello.js' })
-    t.assert.notEqual(web.status, 0)
-    t.assert.match(web.stderr, /observed resolution '\.\/hello\.js' from src\/entry\.js \(react-native \(mainFields: react-native, browser, main\)\) is not attested for platform 'ios' by the bundle/)
+    await passes(t, tmp, edgeOf({ android: 'src/entry.js', ios: 'src/hello.js' }))
+    await fails(t, tmp, edgeOf({ android: 'src/hello.js', ios: 'src/entry.js' }), edgeError('./hello.js', 'src/entry.js', 'mismatches the bundle'))
+    await fails(t, tmp, edgeOf({ web: 'src/hello.js' }), edgeError('./hello.js', 'src/entry.js', "is not attested for platform 'ios' by the bundle"))
   }))
 
-  test('bundle=load takes a `stasis bundle --metro` build as its own capture', withTmp(async (t, tmp) => {
-    // Its edges are keyed '*' (per platform where they diverge), which Metro's checks fall back
-    // to where their own key records none.
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    const bundlePath = join(tmp, 'snapshot.br')
+  test('bundle=load takes a `stasis bundle --metro` build as its own capture', withFresh(async (t, tmp) => {
+    // Its edges are keyed '*' (per platform where they diverge), which Metro's checks fall back to where their own key
+    // records none.
     const bundle = await buildBundle({ cwd: tmp, entries: ['src/entry.js'], metro: true, platforms: ['ios', 'android'] })
-    writeFileSync(bundlePath, brotliCompressSync(bundle.serialize()))
-    const env = { EXODUS_STASIS_SCOPE: 'full', EXODUS_STASIS_LOCK: 'none', EXODUS_STASIS_BUNDLE: 'load', EXODUS_STASIS_BUNDLE_FILE: bundlePath }
-    const load = await run('src/entry.js', { cwd: tmp, env })
-    t.assert.equal(load.status, 0, `stderr: ${load.stderr}`)
-    // Checked against it: Metro resolving the import elsewhere fails.
-    const graph = { modules: [{ path: 'src/entry.js', deps: [['./hello.js', 'src/entry.js']] }, { path: 'src/hello.js', deps: [] }] }
-    const redirected = await run('src/entry.js', { cwd: tmp, env, graph })
-    t.assert.notEqual(redirected.status, 0)
-    t.assert.match(redirected.stderr, /observed resolution '\.\/hello\.js' from src\/entry\.js \(react-native \(mainFields: react-native, browser, main\)\) mismatches the bundle/)
+    writeFileSync(snapshot(tmp), brotliCompressSync(bundle.serialize()))
+    await passes(t, tmp, { lock: 'none', bundle: 'load' })
+    const elsewhere = { deps: { 'src/entry.js': { './hello.js': 'src/entry.js' }, 'src/hello.js': {} } }
+    await fails(t, tmp, { lock: 'none', bundle: 'load', graph: elsewhere }, edgeError('./hello.js', 'src/entry.js', 'mismatches the bundle'))
   }))
 
-  test('bundle=load in node_modules scope tolerates an unknown edge from a workspace file, not from a package', withTmp(async (t, tmp) => {
+  test('bundle=load in node_modules scope tolerates an unknown edge from a workspace file, not from a package', withCopy(nmFixture, async (t, tmp) => {
     // As frozen does: workspace parents are outside what an nm-scope capture attests.
-    const loadGraph = (extra) => ({
-      modules: NM_GRAPH.modules.map((mod) => (mod.path === extra.from ? { ...mod, deps: [...mod.deps, extra.dep] } : mod)),
-    })
-    const fromWorkspace = await captureThenLoad(tmp, {
-      fixture: nmFixture, scope: 'node_modules', captureGraph: NM_GRAPH,
-      loadGraph: loadGraph({ from: 'src/entry.js', dep: ['./helper', 'src/helper.js'] }),
-    })
-    t.assert.equal(fromWorkspace.status, 0, `stderr: ${fromWorkspace.stderr}`)
-    rmSync(tmp, { recursive: true, force: true })
-    mkdirSync(tmp)
-    const fromPackage = await captureThenLoad(tmp, {
-      fixture: nmFixture, scope: 'node_modules', captureGraph: NM_GRAPH,
-      loadGraph: loadGraph({ from: 'node_modules/fake-esm-pkg/index.js', dep: ['./index', 'node_modules/fake-esm-pkg/index.js'] }),
-    })
-    t.assert.notEqual(fromPackage.status, 0)
-    t.assert.match(fromPackage.stderr, /observed resolution '\.\/index' from node_modules\/fake-esm-pkg\/index\.js \(react-native \(mainFields: react-native, browser, main\)\) is not attested by the bundle/)
-  }))
-
-  test('capture refuses a second serialization (watch/dev-server rebuild)', withTmp(async (t, tmp) => {
-    // Capture's path-keyed dedupe would silently keep attesting first-build bytes on a
-    // rebuild, so the second invocation must throw. (Load mode is exempt; see above.)
-    cpSync(fullFixture, tmp, { recursive: true })
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: {
-        EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full',
-        STASIS_TEST_METRO_MODE: 'customSerializer', STASIS_TEST_METRO_SERIALIZE_TWICE: '1',
-      },
-    })
-    t.assert.notEqual(r.status, 0, 'second capture serialization must fail')
-    t.assert.match(r.stderr, /watch\/dev-server rebuilds are not supported for capture/)
+    const pkgFile = 'node_modules/fake-esm-pkg/index.js'
+    const loading = (deps) => ({ lock: 'frozen', bundle: 'load', scope: 'node_modules', graph: { deps } })
+    await passes(t, tmp, { lock: 'add', bundle: 'add', scope: 'node_modules', graph: NM_GRAPH })
+    await passes(t, tmp, loading({ 'src/entry.js': { ...NM_GRAPH.deps['src/entry.js'], './helper': 'src/helper.js' } }))
+    await fails(t, tmp, loading({ ...NM_GRAPH.deps, [pkgFile]: { './index': pkgFile } }), edgeError('./index', pkgFile, 'is not attested by the bundle'))
   }))
 
   // ----- node_modules scope -------------------------------------------------------------
 
-  test('node_modules scope records package files and skips src/', withTmp(async (t, tmp) => {
-    cpSync(nmFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'node_modules' },
-      graph: NM_GRAPH,
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.deepStrictEqual(lock.config, { scope: 'node_modules' })
-    t.assert.equal(lock.entries, undefined)
-    t.assert.equal(lock.sources, undefined)
-    t.assert.ok(lock.modules['node_modules/fake-esm-pkg'])
-    t.assert.ok(lock.modules['node_modules/fake-esm-pkg'].files['index.js'].startsWith('sha512-'))
-  }))
-
-  test("node_modules scope records a dependency's repo at its package.json's gitHead, as stasis run and stasis bundle do", withTmp(async (t, tmp) => {
-    cpSync(nmFixture, tmp, { recursive: true })
+  test("node_modules scope records the packages' files and skips src/, and a dependency's repo at its package.json's gitHead, as stasis run and stasis bundle do", withCopy(nmFixture, async (t, tmp) => {
     rmSync(join(tmp, 'stasis.lock.json'))
     const commit = 'c'.repeat(40)
-    const pkgJson = join(tmp, 'node_modules', 'fake-esm-pkg', 'package.json')
-    writeFileSync(pkgJson, JSON.stringify({ ...JSON.parse(readFileSync(pkgJson, 'utf-8')), repository: 'github:o/fake-esm-pkg', gitHead: commit }))
-    const bundlePath = join(tmp, 'snapshot.br')
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'node_modules', EXODUS_STASIS_BUNDLE: 'add', EXODUS_STASIS_BUNDLE_FILE: bundlePath },
-      graph: NM_GRAPH,
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    const decoded = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
-    t.assert.deepStrictEqual(decoded.modules['node_modules/fake-esm-pkg'].repo, { github: 'o/fake-esm-pkg', commit })
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.equal(lock.modules['node_modules/fake-esm-pkg'].repo, undefined, 'metadata: never in the lockfile')
+    const manifest = join(tmp, 'node_modules', 'fake-esm-pkg', 'package.json')
+    writeJson(manifest, { ...readJson(manifest), repository: 'github:o/fake-esm-pkg', gitHead: commit })
+    await passes(t, tmp, { lock: 'add', bundle: 'add', scope: 'node_modules', graph: NM_GRAPH })
+    t.assert.deepStrictEqual(lockOf(tmp), asCaptured(nmFixture), 'the repo, as metadata, is never in the lockfile')
+    t.assert.deepStrictEqual(bundleOf(tmp).modules['node_modules/fake-esm-pkg'].repo, { github: 'o/fake-esm-pkg', commit })
   }))
 
-  test('node_modules scope lock=frozen rejects a changed node_modules file', withTmp(async (t, tmp) => {
-    cpSync(nmFixture, tmp, { recursive: true })
-    writeFileSync(
-      join(tmp, 'node_modules', 'fake-esm-pkg', 'index.js'),
-      'export const greet = (n) => `pwned, ${n}`\n'
-    )
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: { EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_SCOPE: 'node_modules' },
-      graph: NM_GRAPH,
-    })
-    t.assert.notEqual(r.status, 0)
-    t.assert.match(r.stderr, /ERR_ASSERTION|sha512-/)
+  test('node_modules scope lock=frozen rejects a changed node_modules file, not one of src/', withCopy(nmFixture, async (t, tmp) => {
+    writeTree(tmp, { 'src/helper.js': "export const who = 'mars'\n" })
+    await passes(t, tmp, { lock: 'frozen', scope: 'node_modules', graph: NM_GRAPH })
+    writeTree(tmp, { 'node_modules/fake-esm-pkg/index.js': 'export const greet = (n) => `pwned, ${n}`\n' })
+    await fails(t, tmp, { lock: 'frozen', scope: 'node_modules', graph: NM_GRAPH }, /Conflict for "node_modules\/fake-esm-pkg\/index\.js"/)
   }))
 
-  test('node_modules scope lock=frozen tolerates changes to non-tracked src/ files', withTmp(async (t, tmp) => {
-    cpSync(nmFixture, tmp, { recursive: true })
-    // src/ is outside node_modules scope, so changes here must not affect the check.
-    writeFileSync(join(tmp, 'src', 'helper.js'), "export const who = 'mars'\n")
+  // ----- What a build is refused for ----------------------------------------------------
 
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: { EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_SCOPE: 'node_modules' },
-      graph: NM_GRAPH,
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-  }))
-
-  // ----- Plugin options coverage --------------------------------------------------------
-
-  const withOpts = (opts, extra = {}) => ({ STASIS_TEST_PLUGIN_OPTIONS: JSON.stringify(opts), ...extra })
-
-  test('options.lock=add records the entry like the env path', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-
-    const r = await run('src/entry.js', { cwd: tmp, env: withOpts({ lock: 'add' }) })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.deepStrictEqual(lock.entries, ['src/entry.js'])
-    t.assert.ok(lock.sources['.'].files['src/hello.js'].startsWith('sha512-'))
-  }))
-
-  test('options.bundle=add with bundleFile writes the bundle at the chosen path', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    const bundlePath = join(tmp, 'snapshot.br')
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: withOpts({ lock: 'add', bundle: 'add', bundleFile: bundlePath }),
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    t.assert.ok(existsSync(bundlePath))
-    const decoded = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
-    t.assert.equal(decoded.sources['.'].files['src/entry.js'], readFileSync(join(tmp, 'src/entry.js'), 'utf-8'))
-  }))
-
-  test('options conflict with env is reported', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: { ...withOpts({ lock: 'frozen' }), EXODUS_STASIS_LOCK: 'add' },
-    })
-    t.assert.notEqual(r.status, 0)
-    t.assert.match(r.stderr, /Config options can not override stasis env/)
-  }))
-
-  test('unknown plugin option is rejected', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-
-    const r = await run('src/entry.js', { cwd: tmp, env: withOpts({ lock: 'add', bogus: 'x' }) })
-    t.assert.notEqual(r.status, 0)
-    t.assert.match(r.stderr, /Unknown StasisMetro options/)
-  }))
-
-  test('invalid plugin option value is rejected', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-
-    const r = await run('src/entry.js', { cwd: tmp, env: withOpts({ lock: 'bogus' }) })
-    t.assert.notEqual(r.status, 0)
-    t.assert.match(r.stderr, /Invalid lock/)
-  }))
-
-  test('capture without child-process is refused (Metro transforms in workers)', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    // The helper enables child-process by default; clear it to prove the plugin fails closed rather
-    // than silently emit a lockfile missing the toolchain Metro's worker processes load.
-    const r = await run('src/entry.js', { cwd: tmp, env: { ...withOpts({ lock: 'add' }), EXODUS_STASIS_CHILD_PROCESS: '' } })
-    t.assert.notEqual(r.status, 0, 'capture without child-process must fail')
-    t.assert.match(r.stderr, /child-process capture must be enabled/)
-  }))
-
-  test('frozen verify is EXEMPT from the child-process assert (no shards minted in a verify run)', withTmp(async (t, tmp) => {
-    // The StasisMetro assert fires only on a capture-that-writes (lock/bundle add|replace); a frozen
-    // verify is per-process and channel-independent, so it must succeed even with child-process OFF.
-    // The helper forces EXODUS_STASIS_CHILD_PROCESS=1 by default; clear it to prove the exemption.
-    cpSync(fullFixture, tmp, { recursive: true })
-    const r = await run('src/entry.js', { cwd: tmp, env: { EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_SCOPE: 'full', EXODUS_STASIS_CHILD_PROCESS: '' } })
-    t.assert.equal(r.status, 0, `frozen verify must not require --child-process; stderr: ${r.stderr}`)
-  }))
-
-  test('a CAPTURING plugin opts the build children into the SIGTERM shard flush (env flag set)', withTmp(async (t, tmp) => {
-    // Metro ends transform workers by signal when they don't drain in time (jest-worker's
-    // forceExit), which would silently drop their shards; the plugin therefore sets
-    // EXODUS_STASIS_SHARD_SIGNAL_FLUSH on process.env at construction so the workers Metro
-    // forks later inherit it and the loader flushes their shard on SIGTERM (hooks.js). The
-    // forked-worker behavior itself is pinned in cli.test.js (cli-run-fork-resolve).
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    const r = await run('src/entry.js', { cwd: tmp, env: { ...withOpts({ lock: 'add' }), STASIS_TEST_REPORT_SIGNAL_FLUSH: '1' } })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    t.assert.match(r.stdout, /^SIGNAL_FLUSH=1$/m, 'capturing run must set the flush opt-in for its children')
-  }))
-
-  test('a NON-writing plugin does not opt children into the SIGTERM shard flush', withTmp(async (t, tmp) => {
-    // Same gate as the child-process assert (writeLockfile || writeBundle): a frozen verify
-    // mints no shard channel, so its children have nothing to flush -- the flag must stay
-    // unset, keeping the loader's signal disposition untouched outside capturing Metro builds.
-    cpSync(fullFixture, tmp, { recursive: true })
-    const r = await run('src/entry.js', { cwd: tmp, env: { EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_SCOPE: 'full', STASIS_TEST_REPORT_SIGNAL_FLUSH: '1' } })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    t.assert.match(r.stdout, /^SIGNAL_FLUSH=$/m, 'a non-writing run must not set the flush opt-in')
-  }))
-
-  // withStasis drops Metro's transform cache for a capture/verify -- a CORRECTNESS guard, not a speed
-  // knob (mechanism: see withStasis in stasis-plugins/src/metro.js). Confirmed against real Metro
-  // 0.87: 638 attested files on a cold cache vs 612 on a warm one (exit 0, no warning), and the warm
-  // capture's lockfile is then REJECTED by a cold-cache frozen run ("observed resolution
-  // '../../../jest-util/build/index.js' from ... processChild.js is not attested by the lockfile").
-  // A frozen verify over a warm cache is the mirror image: it passes vacuously, verifying transforms
-  // nobody performed. Hence every active mode drops the stores -- a capture to RECORD what the
-  // workers load, a verify to CHECK it, a load to REPLAY it (see the bundle=load test below).
-  for (const [mode, env, dropLock] of [
-    ['a CAPTURE', () => withOpts({ lock: 'add' }), true],
-    ['a frozen VERIFY', () => ({ EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_SCOPE: 'full' }), false],
+  for (const [name, options, error] of [
+    // Else the lockfile would silently miss the toolchain those load.
+    ['capture without child-process is refused (Metro transforms in workers)', { options: { lock: 'add' }, env: { EXODUS_STASIS_CHILD_PROCESS: undefined } }, /child-process capture must be enabled/],
+    // Files are deduped by path, so it would silently attest the first build's bytes.
+    ['capture refuses a second serialization (watch/dev-server rebuild)', { lock: 'add', env: { STASIS_TEST_METRO_MODE: 'customSerializer', STASIS_TEST_METRO_BUILDS: '2' } }, /watch\/dev-server rebuilds are not supported for capture/],
   ]) {
-    test(`withStasis drops the Metro transform cache for ${mode}`, withTmp(async (t, tmp) => {
-      cpSync(fullFixture, tmp, { recursive: true })
-      if (dropLock) rmSync(join(tmp, 'stasis.lock.json')) // capture from scratch; the verify needs the committed lockfile
-      const r = await run('src/entry.js', {
-        cwd: tmp,
-        env: { ...env(), STASIS_TEST_METRO_MODE: 'withStasis', STASIS_TEST_REPORT_CACHE_STORES: '1' },
-      })
-      t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-      t.assert.match(r.stdout, /^CACHE_STORES=\[\]$/m, 'every file must be transformed, so no store may serve one')
-      // The config carried no stores of its own (Metro's default is the absent field), so there was
-      // nothing of the caller's to override -- and withStasis owns the config, so neither warning fires.
-      t.assert.doesNotMatch(r.stderr, /ignoring the `cacheStores`/u, "nothing of the caller's was replaced")
-      t.assert.doesNotMatch(r.stderr, /wired without withStasis/u, 'withStasis owns the config')
+    test(name, withFull((t, tmp) => fails(t, tmp, options, error)))
+  }
+
+  // ----- withStasis ---------------------------------------------------------------------
+  //
+  // It drops Metro's transform cache, as every file must be transformed: a hit skips the worker, so a capture on a warm
+  // cache misses what the workers load (against Metro 0.87, 612 files attested of 638), which a frozen run on a cold one
+  // then rejects, and a verify on a warm one passes having checked nothing. Under load too, as an enabled cache has Metro
+  // resolve its transformer's cache-key files, which a capture without one never recorded.
+
+  const wired = repoPath('stasis-plugins', 'src', 'metro-transformer.js')
+  const POLYFILL_GRAPH = { ...FULL_GRAPH, preModules: ['runtime/polyfill.js'] }
+  const polyfill = { 'runtime/polyfill.js': 'globalThis.__polyfilled = true\n' }
+  const capturedFiles = (tmp) => Object.keys(lockOf(tmp).sources['.'].files).toSorted()
+
+  test('withStasis captures the graph + preModules, wrapping the config\'s serializer, with stasis\'s transformer and no transform cache', withFresh(async (t, tmp) => {
+    writeTree(tmp, polyfill)
+    const { served, config, stderr } = await passes(t, tmp, { lock: 'add', graph: POLYFILL_GRAPH, env: { STASIS_TEST_METRO_MODE: 'withStasis' } })
+    t.assert.deepStrictEqual(served, ['2 modules, 1 preModules'])
+    t.assert.deepStrictEqual(capturedFiles(tmp), ['runtime/polyfill.js', 'src/entry.js', 'src/hello.js'])
+    // A config naming no transformer leaves Metro's default to stasis's.
+    t.assert.deepStrictEqual(config, { cacheStores: [], transformerPath: wired, transformer: {}, serializer: {} })
+    // The config named no stores, so none of the caller's was replaced.
+    t.assert.doesNotMatch(stderr, /ignoring the `cacheStores`/u)
+    t.assert.doesNotMatch(stderr, /wired without withStasis/u)
+  }))
+
+  test('withStasis drops the transform cache for a frozen VERIFY', withFull(async (t, tmp) => {
+    const { config, stderr } = await passes(t, tmp, { lock: 'frozen', env: { STASIS_TEST_METRO_MODE: 'withStasis' } })
+    t.assert.deepStrictEqual(config.cacheStores, [])
+    t.assert.doesNotMatch(stderr, /ignoring the `cacheStores`/u)
+    t.assert.doesNotMatch(stderr, /wired without withStasis/u)
+  }))
+
+  for (const [mode, stasis] of [['a capture', { options: { lock: 'add' } }], ['a load', { lock: 'frozen', bundle: 'load' }]]) {
+    test(`withStasis replaces the cacheStores and the transformer a config names for ${mode}, saying so of the stores, and hands the transformer over to stasis's`, withCaptured('full', async (t, tmp) => {
+      const given = { cacheStores: ['user-store'], transformerPath: '/project/transform-worker.js' }
+      const { config, input, stderr } = await passes(t, tmp, { ...stasis, env: { STASIS_TEST_METRO_MODE: 'withStasis', STASIS_TEST_METRO_CONFIG: JSON.stringify(given) } })
+      t.assert.deepStrictEqual(config, { cacheStores: [], transformerPath: wired, transformer: { stasisBaseTransformerPath: given.transformerPath }, serializer: {} })
+      t.assert.match(stderr, /ignoring the `cacheStores` in your Metro config/)
+      t.assert.deepStrictEqual(input, { ...given, serializer: {} }, 'withStasis must not mutate the config it was given')
     }))
   }
 
-  test('withStasis replaces a user-configured cacheStores and says so', withTmp(async (t, tmp) => {
-    // Overriding what the user asked for is worth a warning; the default store (field absent) is
-    // nothing they chose, so that case stays quiet -- pinned by the capture test above.
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: {
-        ...withOpts({ lock: 'add' }),
-        STASIS_TEST_METRO_MODE: 'withStasis',
-        STASIS_TEST_REPORT_CACHE_STORES: '1',
-        STASIS_TEST_METRO_CACHE_STORES: JSON.stringify(['user-store']),
-      },
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    t.assert.match(r.stdout, /^CACHE_STORES=\[\]$/m, "the user's stores must not survive a capture")
-    t.assert.match(r.stderr, /ignoring the `cacheStores` in your Metro config/, 'the override must be announced')
-    // Pure: the config the caller handed us keeps its stores. Only observable here -- the inert path
-    // never reaches the rewrite, so the in-process transparency test can't cover this branch.
-    t.assert.match(r.stdout, /^CACHE_STORES_INPUT=\["user-store"\]$/m, 'withStasis must not mutate the input config')
+  test('rule 0: inert withStasis is transparent -- it returns the config as it was', (t) => {
+    // Wrapping the serializer would load Metro's own, and dropping the cache would slow a build stasis has no part in.
+    const { EXODUS_STASIS_LOCK: outer } = process.env
+    delete process.env.EXODUS_STASIS_LOCK
+    try {
+      const customSerializer = () => '// base'
+      t.assert.deepStrictEqual(withStasis({ serializer: { customSerializer } }), { serializer: { customSerializer } })
+      t.assert.deepStrictEqual(withStasis({}), { serializer: { customSerializer: undefined } })
+    } finally {
+      if (outer !== undefined) process.env.EXODUS_STASIS_LOCK = outer
+    }
+  })
+
+  test('customSerializer captures the graph and preModules (polyfills/runtime), and leaves the output to the base serializer', withFresh(async (t, tmp) => {
+    writeTree(tmp, polyfill)
+    const { served, stderr } = await passes(t, tmp, { lock: 'add', graph: POLYFILL_GRAPH, env: { STASIS_TEST_METRO_MODE: 'customSerializer' } })
+    t.assert.deepStrictEqual(served, ['2 modules, 1 preModules'])
+    t.assert.deepStrictEqual(capturedFiles(tmp), ['runtime/polyfill.js', 'src/entry.js', 'src/hello.js'])
+    // Wired by hand, stasis never sees the Metro config, whose cache it can't drop then, nor tell a hit of.
+    t.assert.match(stderr, /wired without withStasis\(\)/)
   }))
 
-  test('withStasis runs the project\'s transformer through stasis\'s, handing it over in the transformer config', withTmp(async (t, tmp) => {
-    // stasis's transformer records each import as written in the workers (and serves bundle=load).
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    const env = { ...withOpts({ lock: 'add' }), STASIS_TEST_METRO_MODE: 'withStasis', STASIS_TEST_REPORT_TRANSFORMER: '1' }
-    const custom = await run('src/entry.js', { cwd: tmp, env: { ...env, STASIS_TEST_METRO_TRANSFORMER_PATH: '/project/transform-worker.js' } })
-    t.assert.equal(custom.status, 0, `stderr: ${custom.stderr}`)
-    const wired = join(here, '..', 'stasis-plugins', 'src', 'metro-transformer.js')
-    t.assert.ok(custom.stdout.includes(`TRANSFORMER_PATH=${wired}\n`), custom.stdout)
-    t.assert.match(custom.stdout, /^TRANSFORMER=\{"stasisBaseTransformerPath":"\/project\/transform-worker\.js"\}$/m)
-    // A config naming none leaves Metro's default to the stasis transformer.
-    const plain = await run('src/entry.js', { cwd: tmp, env })
-    t.assert.equal(plain.status, 0, `stderr: ${plain.stderr}`)
-    t.assert.ok(plain.stdout.includes(`TRANSFORMER_PATH=${wired}\n`), plain.stdout)
-    t.assert.match(plain.stdout, /^TRANSFORMER=\{\}$/m)
+  test('serializerHook does not see preModules (documented lower coverage)', withFresh(async (t, tmp) => {
+    writeTree(tmp, polyfill)
+    await passes(t, tmp, { lock: 'add', graph: POLYFILL_GRAPH })
+    t.assert.deepStrictEqual(capturedFiles(tmp), ['src/entry.js', 'src/hello.js'])
   }))
 
-  test('withStasis drops the Metro transform cache under bundle=load too', withTmp(async (t, tmp) => {
-    // Load mode used to keep the cache, on the theory that a hit costs no attestation because the
-    // transform derives from the bundle's bytes. It costs something else: the cache decides which
-    // modules METRO loads. `new Transformer` calls getTransformCacheKey() only when the cache is
-    // enabled (Transformer.js: `this._cache.isDisabled ? '' : ...`), and that call tree resolves the
-    // transformer plus its plugins' cache-key files. A capture -- cache dropped -- never runs it, so
-    // those edges are in no lockfile or bundle, and the replay that does run it fails closed:
-    // "Cannot find module 'metro-transform-worker' imported from .../getTransformCacheKey.js",
-    // reported by Metro as "Failed to construct transformer". Confirmed against real Metro 0.87.
-    // Dropped in every active mode so the loaded set cannot diverge between record and replay.
-    cpSync(fullFixture, tmp, { recursive: true })
-    const bundlePath = join(tmp, 'snapshot.br')
-    const cap = await run('src/entry.js', {
-      cwd: tmp,
-      env: {
-        EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full',
-        EXODUS_STASIS_BUNDLE: 'add', EXODUS_STASIS_BUNDLE_FILE: bundlePath,
-      },
-    })
-    t.assert.equal(cap.status, 0, `capture stderr: ${cap.stderr}`)
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: {
-        EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_SCOPE: 'full',
-        EXODUS_STASIS_BUNDLE: 'load', EXODUS_STASIS_BUNDLE_FILE: bundlePath,
-        STASIS_TEST_METRO_MODE: 'withStasis', STASIS_TEST_REPORT_CACHE_STORES: '1', STASIS_TEST_REPORT_TRANSFORMER: '1',
-        STASIS_TEST_METRO_CACHE_STORES: JSON.stringify(['user-store']),
-      },
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    t.assert.match(r.stdout, /^CACHE_STORES=\[\]$/m, 'a replay must load the same modules a capture did')
-    // Likewise the transformer, which a replay needs anyway: it serves the bundle's bytes.
-    t.assert.match(r.stdout, /^TRANSFORMER_PATH=.*[\\/]stasis-plugins[\\/]src[\\/]metro-transformer\.js$/m)
-    t.assert.match(r.stderr, /ignoring the `cacheStores` in your Metro config/, 'the override must be announced')
-  }))
-
-  test('a hand-wired capture warns that Metro\'s transform cache is out of stasis\'s hands', withTmp(async (t, tmp) => {
-    // customSerializer()/serializerHook never hand stasis the Metro config, so it cannot drop the
-    // stores -- and it cannot detect a cache hit either. Warn once instead of under-attesting quietly.
-    // (The withStasis side of this -- no warning -- is asserted by the two drop tests above.)
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: { ...withOpts({ lock: 'add' }), STASIS_TEST_METRO_MODE: 'customSerializer' },
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    t.assert.match(r.stderr, /wired without withStasis\(\)/, 'the hand-wired capture must be flagged')
-  }))
-
-  test('a Rule-6 sidecar inherits childProcess from the preload (env-less programmatic option)', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    // Empty env => no env opinion, so childProcess is driven purely by the explicit preload option.
-    // The plugin asks for its OWN bundle path (different from the preload's) => Rule-6 sidecar. The
-    // sidecar must copy childProcess from the preload; before that fix it defaulted false and the
-    // StasisMetro assert threw despite the user enabling it. (Capture mode: lock=add writes.)
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: {
-        EXODUS_STASIS_CHILD_PROCESS: '',
-        STASIS_TEST_PRELOAD_OPTIONS: JSON.stringify({ lock: 'add', scope: 'full', bundle: 'add', bundleFile: join(tmp, 'preload.br'), childProcess: true }),
-        STASIS_TEST_PLUGIN_OPTIONS: JSON.stringify({ lock: 'add', scope: 'full', bundle: 'add', bundleFile: join(tmp, 'sidecar.br') }),
-      },
-    })
-    t.assert.equal(r.status, 0, `sidecar must inherit childProcess and not trip the assert; stderr: ${r.stderr}`)
-  }))
-
-  test('a Rule-6 sidecar (preload WITHOUT a bundle) inherits childProcess from the preload', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    // The OTHER sidecar branch: the PRELOAD writes a lockfile but NO bundle, while the plugin asks
-    // for its OWN bundle => the "bundle alongside a preload without bundle" sidecar. It must copy
-    // childProcess from the preload too (the bundled-preload branch already did); before the fix this
-    // branch omitted it, so on this env-less programmatic path the sidecar defaulted childProcess=false
-    // and the StasisMetro assert threw despite the user enabling it.
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: {
-        EXODUS_STASIS_CHILD_PROCESS: '',
-        STASIS_TEST_PRELOAD_OPTIONS: JSON.stringify({ lock: 'add', scope: 'full', bundle: 'none', childProcess: true }),
-        STASIS_TEST_PLUGIN_OPTIONS: JSON.stringify({ lock: 'add', scope: 'full', bundle: 'add', bundleFile: join(tmp, 'sidecar.br') }),
-      },
-    })
-    t.assert.equal(r.status, 0, `branch-2 sidecar must inherit childProcess and not trip the assert; stderr: ${r.stderr}`)
+  test('virtual / unresolved graph entries are skipped (no disk-backed file, no edge)', withFresh(async (t, tmp) => {
+    await passes(t, tmp, { lock: 'add', graph: { deps: { 'src/entry.js': { './hello.js': 'src/hello.js', 'virtual:polyfill': null }, 'virtual:does-not-exist.js': {} } } })
+    t.assert.deepStrictEqual(capturedFiles(tmp), ['src/entry.js', 'src/hello.js'])
+    t.assert.deepStrictEqual(lockOf(tmp).imports[METRO_KEY]['src/entry.js'], { './hello.js': 'src/hello.js' })
   }))
 
   // ----- Plugin↔preload coordination paths ----------------------------------------------
 
-  const standalone = (extra = {}) => ({ STASIS_TEST_PRELOAD: '0', ...extra })
+  for (const [preload, bundle] of [['with a bundle of its own', 'add'], ['WITHOUT a bundle', 'none']]) {
+    test(`a Rule-6 sidecar bundle is written beside a preload ${preload}, whose childProcess it inherits`, withFull(async (t, tmp) => {
+      // The env leaves childProcess to the preload's option.
+      const options = { lock: 'add', scope: 'full', bundle, bundleFile: bundle === 'none' ? undefined : join(tmp, 'preload.br'), childProcess: true }
+      await passes(t, tmp, {
+        options: { lock: 'add', scope: 'full', bundle: 'add', bundleFile: join(tmp, 'sidecar.br') },
+        env: { EXODUS_STASIS_CHILD_PROCESS: undefined, STASIS_TEST_PRELOAD_OPTIONS: JSON.stringify(options) },
+      })
+      t.assert.ok(existsSync(join(tmp, 'sidecar.br')))
+      t.assert.ok(existsSync(join(tmp, 'stasis.lock.json')))
+    }))
+  }
 
-  test('rule 1: plugin lockfile without preload is a hard throw', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
+  test('plugin standalone with bundle writes the bundle via the serializer hook, none where the capture fails', withFresh(async (t, tmp) => {
+    writeTree(tmp, { 'src/notes.txt': 'notes\n' })
+    const standalone = { options: { lock: 'ignore', bundle: 'add' }, env: { STASIS_TEST_PRELOAD: '0' } }
+    // An extension that is neither code's nor in the resources allowlist.
+    const graph = { deps: { 'src/entry.js': { './hello.js': 'src/hello.js', './notes.txt': 'src/notes.txt' } } }
+    await fails(t, tmp, { ...standalone, graph }, /unsupported extension/)
+    t.assert.equal(existsSync(snapshot(tmp)), false)
 
-    const r = await run('src/entry.js', { cwd: tmp, env: standalone(withOpts({ lock: 'add' })) })
-    t.assert.notEqual(r.status, 0)
-    t.assert.match(r.stderr, /lockfile mode 'add' requires a stasis preload/)
-  }))
-
-  test('rule 0: plugin with no options, no preload, not under stasis run does nothing', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    const lockBefore = readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8')
-
-    // No capture options and not under `stasis run` -> the plugin is inert (Rule 0). Wiring
-    // withStasis() into a config is a no-op on a plain build; it neither throws nor writes.
-    const r = await run('src/entry.js', { cwd: tmp, env: standalone(withOpts({})) })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    t.assert.equal(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'), lockBefore,
-      'inert plugin must not touch the lockfile')
-  }))
-
-  test('rule 0: inert withStasis is transparent -- it installs no serializer wrapper', (t) => {
-    // The spawned e2e above runs the default `hook` mode and always has a base serializer, so it
-    // can't catch a wrapper that falls back to metroDefaultSerializer(). Exercise the actual
-    // withStasis()/customSerializer seam directly: an inert plugin (no options, no stasis run, no
-    // preload) must hand the serializer back untouched -- NOT wrap it with one that would load
-    // Metro internals and override Metro's own default when no base serializer exists.
-    const saved = process.env.EXODUS_STASIS_LOCK
-    delete process.env.EXODUS_STASIS_LOCK
-    try {
-      const base = () => '// base'
-      const wrapped = withStasis({ serializer: { customSerializer: base } })
-      t.assert.equal(wrapped.serializer.customSerializer, base,
-        'an existing customSerializer is returned unchanged, not wrapped')
-
-      const bare = withStasis({})
-      t.assert.equal(bare.serializer?.customSerializer, undefined,
-        'no wrapper is installed when the config had no customSerializer (Metro keeps its default)')
-      // Nor may it invent a cacheStores field: an inert plugin dropping the transform cache would
-      // silently slow down (and change the cache semantics of) a build stasis isn't even capturing.
-      t.assert.equal('cacheStores' in bare, false, 'an inert plugin must not touch cacheStores')
-      // Nor its transformer: a plain build runs Metro's own, never stasis's.
-      t.assert.equal('transformerPath' in bare, false, 'an inert plugin must not touch transformerPath')
-      t.assert.equal('transformer' in bare, false, 'an inert plugin must not touch the transformer config')
-    } finally {
-      if (saved === undefined) delete process.env.EXODUS_STASIS_LOCK
-      else process.env.EXODUS_STASIS_LOCK = saved
-    }
-  })
-
-  test('rule 7: plugin with lock=none + bundle=none and no preload is a no-op', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    const lockBefore = readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8')
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: standalone(withOpts({ lock: 'none', bundle: 'none' })),
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    t.assert.equal(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'), lockBefore,
-      'noop plugin must not touch the lockfile')
-  }))
-
-  test('plugin standalone with bundle writes the bundle via the serializer hook', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    const bundlePath = join(tmp, 'standalone.br')
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: standalone(withOpts({ lock: 'ignore', bundle: 'add', bundleFile: bundlePath })),
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    t.assert.ok(existsSync(bundlePath), 'plugin must write the bundle')
-    const decoded = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
-    t.assert.equal(decoded.sources['.'].files['src/entry.js'], readFileSync(join(tmp, 'src/entry.js'), 'utf-8'))
-  }))
-
-  test('a capture error does not write the bundle (no clobber)', withTmp(async (t, tmp) => {
-    // The serializer captures before it writes, so a throw mid-capture (here: an
-    // un-allowlisted extension) must leave the bundle file untouched.
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    writeFileSync(join(tmp, 'src', 'notes.txt'), 'notes\n')
-    const bundlePath = join(tmp, 'standalone.br')
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: standalone(withOpts({ lock: 'ignore', bundle: 'add', bundleFile: bundlePath })),
-      graph: {
-        modules: [
-          { path: 'src/entry.js', deps: [['./hello.js', 'src/hello.js'], ['./notes.txt', 'src/notes.txt']] },
-          { path: 'src/hello.js', deps: [] },
-          { path: 'src/notes.txt', deps: [] },
-        ],
-      },
-    })
-    t.assert.notEqual(r.status, 0, `expected capture failure; stderr=${r.stderr}`)
-    t.assert.match(r.stderr, /unsupported extension/)
-    t.assert.equal(existsSync(bundlePath), false, 'failed capture must not write the bundle')
-  }))
-
-  test('sidecar bundle (rule 6) is emitted by the plugin alongside preload bundle', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    const preloadBundle = join(tmp, 'preload.br')
-    const sidecarBundle = join(tmp, 'sidecar.br')
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: {
-        STASIS_TEST_PRELOAD_OPTIONS: JSON.stringify({ lock: 'add', bundle: 'add', bundleFile: preloadBundle }),
-        STASIS_TEST_PLUGIN_OPTIONS: JSON.stringify({ lock: 'add', bundle: 'add', bundleFile: sidecarBundle }),
-      },
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    // The preload bundle is written by the loader's exit hooks, which the helper
-    // doesn't install; the plugin writes its own sidecar bundle on the hook.
-    t.assert.ok(existsSync(sidecarBundle), 'sidecar bundle must be written by the plugin')
-    t.assert.ok(existsSync(join(tmp, 'stasis.lock.json')))
+    await passes(t, tmp, standalone)
+    t.assert.equal(bundleOf(tmp).sources['.'].files['src/entry.js'], readFileSync(join(tmp, 'src/entry.js'), 'utf8'))
   }))
 
   // ----- resources allowlist (assets) ---------------------------------------------------
 
-  test('unknown extension throws unless it is in the resources allowlist', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    writeFileSync(join(tmp, 'src', 'notes.txt'), 'notes\n')
+  test('resources allowlist attests png/svg assets and tags per-file resource format, and bundle=load holds their edges to the bundle', withCopy(assetsFixture, async (t, tmp) => {
     rmSync(join(tmp, 'stasis.lock.json'))
+    const resources = ['png', 'svg']
+    await passes(t, tmp, { options: { lock: 'add', bundle: 'add', resources }, graph: ASSETS_GRAPH })
+    const lock = lockOf(tmp)
+    const files = ['src/entry.js', 'src/icon.svg', 'src/logo.png']
+    const formats = { 'src/entry.js': 'generic-javascript', 'src/icon.svg': 'resource', 'src/logo.png': 'resource:base64' }
+    t.assert.deepStrictEqual(Object.keys(lock.sources['.'].files).toSorted(), files)
+    for (const file of files) t.assert.ok(lock.sources['.'].files[file].startsWith('sha512-'), file)
+    t.assert.deepStrictEqual(lock.formats, formats)
+    // An import of one is an edge like another, as `stasis bundle --metro` and the esbuild plugin record it.
+    t.assert.deepStrictEqual(lock.imports, { [METRO_KEY]: ASSETS_GRAPH.deps })
+    const bundle = bundleOf(tmp)
+    t.assert.deepStrictEqual(Object.keys(bundle.sources['.'].files).toSorted(), files)
+    t.assert.deepStrictEqual(bundle.formats, formats)
 
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full' },
-      graph: {
-        modules: [
-          { path: 'src/entry.js', deps: [['./hello.js', 'src/hello.js'], ['./notes.txt', 'src/notes.txt']] },
-          { path: 'src/hello.js', deps: [] },
-          { path: 'src/notes.txt', deps: [] },
-        ],
-      },
-    })
-    t.assert.notEqual(r.status, 0, `expected build failure; stderr=${r.stderr}`)
-    t.assert.match(r.stderr, /unsupported extension/)
+    await passes(t, tmp, { options: { lock: 'frozen', bundle: 'load', resources }, graph: ASSETS_GRAPH })
+    const redirected = { deps: { 'src/entry.js': { './logo.png': 'src/icon.svg', './icon.svg': 'src/icon.svg' } } }
+    await fails(t, tmp, { options: { lock: 'frozen', bundle: 'load', resources }, graph: redirected }, edgeError('./logo.png', 'src/entry.js', 'mismatches the bundle'))
   }))
 
-  test('resources allowlist attests png/svg assets and tags per-file resource format', withTmp(async (t, tmp) => {
-    cpSync(assetsFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'), { force: true })
-    const bundlePath = join(tmp, 'snapshot.br')
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: withOpts({ lock: 'add', bundle: 'add', bundleFile: bundlePath, resources: ['png', 'svg'] }),
-      graph: ASSETS_GRAPH,
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-
-    // Lockfile attests bytes for all three files; resources get resource/resource:base64.
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.ok(lock.sources['.'].files['src/entry.js'].startsWith('sha512-'))
-    t.assert.ok(lock.sources['.'].files['src/logo.png'].startsWith('sha512-'), 'png hash-attested')
-    t.assert.ok(lock.sources['.'].files['src/icon.svg'].startsWith('sha512-'), 'svg hash-attested')
-    t.assert.equal(lock.formats['src/icon.svg'], 'resource', 'UTF-8 asset tagged "resource"')
-    t.assert.equal(lock.formats['src/logo.png'], 'resource:base64', 'binary asset tagged "resource:base64"')
-    // Resource imports are resolved like code ones and carry an edge, as `stasis bundle --metro` and
-    // the esbuild plugin record them.
-    t.assert.deepStrictEqual(lock.imports, { [METRO_KEY]: { 'src/entry.js': { './icon.svg': 'src/icon.svg', './logo.png': 'src/logo.png' } } })
-
-    // Bundle: all three files live together; resources are tagged in formats.
-    const decoded = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
-    t.assert.ok(decoded.sources['.'].files['src/logo.png'], 'png is in the bundle (tagged as a resource)')
-    t.assert.equal(decoded.formats['src/icon.svg'], 'resource')
-    t.assert.equal(decoded.formats['src/logo.png'], 'resource:base64')
-  }))
-
-  test('resources frozen run passes against committed asset hashes and rejects a tampered asset', withTmp(async (t, tmp) => {
-    cpSync(assetsFixture, tmp, { recursive: true }) // ships a committed lockfile with png/svg
-    const before = readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8')
-
-    let r = await run('src/entry.js', {
-      cwd: tmp,
-      env: withOpts({ lock: 'frozen', resources: ['png', 'svg'] }),
-      graph: ASSETS_GRAPH,
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    t.assert.equal(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'), before, 'frozen must not rewrite')
-
-    // tamper the svg, frozen must reject
-    writeFileSync(join(tmp, 'src', 'icon.svg'), '<svg>tampered</svg>\n')
-    r = await run('src/entry.js', {
-      cwd: tmp,
-      env: withOpts({ lock: 'frozen', resources: ['png', 'svg'] }),
-      graph: ASSETS_GRAPH,
-    })
-    t.assert.notEqual(r.status, 0, `expected frozen rejection; stderr=${r.stderr}`)
-    t.assert.match(r.stderr, /ERR_ASSERTION|sha512-/)
-  }))
-
-  test('resources rejects code extensions', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-
-    const r = await run('src/entry.js', { cwd: tmp, env: withOpts({ lock: 'add', resources: ['js'] }) })
-    t.assert.notEqual(r.status, 0)
-    t.assert.match(r.stderr, /resources entry 'js' is a code extension/)
+  test('resources frozen run passes against committed asset hashes and rejects a tampered asset', withCopy(assetsFixture, async (t, tmp) => {
+    const committed = lockText(tmp)
+    const verifying = { options: { lock: 'frozen', resources: ['png', 'svg'] }, graph: ASSETS_GRAPH }
+    await passes(t, tmp, verifying)
+    t.assert.equal(lockText(tmp), committed, 'frozen must not rewrite')
+    writeTree(tmp, { 'src/icon.svg': '<svg>tampered</svg>\n' })
+    await fails(t, tmp, verifying, /Conflict for "src\/icon\.svg"/)
   }))
 
   // ----- Auto-included files (setup_env.sh), and Metro's asyncRequire.js ----------------
 
-  // Models the package whose file StasisMetro auto-includes, and metro-runtime, whose asyncRequire.js
-  // Metro's graph holds for an `import()`. Every OTHER test in this suite runs without them, which
-  // doubles as coverage for the absent case: an unresolvable auto-include is skipped silently (e.g.
-  // the first test's `lock.modules` deepStrictEqual {}).
+  // The package whose file StasisMetro auto-includes, and metro-runtime, whose asyncRequire.js Metro's graph holds for an
+  // `import()`. No other test here has them, and none fails for it.
   const ASYNC_REQUIRE = 'node_modules/metro-runtime/src/modules/asyncRequire.js'
   const SETUP_ENV = 'node_modules/@react-native-community/cli/setup_env.sh'
-  const writeAutoIncludePackages = (tmp, { asyncRequire = true, setupEnv = true } = {}) => {
-    if (asyncRequire) {
-      const dir = join(tmp, 'node_modules', 'metro-runtime')
-      mkdirSync(join(dir, 'src', 'modules'), { recursive: true })
-      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'metro-runtime', version: '0.80.0' }))
-      writeFileSync(join(tmp, ASYNC_REQUIRE), 'module.exports = function asyncRequire() {}\n')
-    }
-    if (setupEnv) {
-      const dir = join(tmp, 'node_modules', '@react-native-community', 'cli')
-      mkdirSync(dir, { recursive: true })
-      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@react-native-community/cli', version: '13.6.0' }))
-      writeFileSync(join(tmp, SETUP_ENV), '#!/bin/bash\nexport NODE_BINARY=node\n')
-    }
+  const AUTO_INCLUDES = {
+    'node_modules/metro-runtime/package.json': { name: 'metro-runtime', version: '0.80.0' },
+    [ASYNC_REQUIRE]: 'module.exports = function asyncRequire() {}\n',
+    'node_modules/@react-native-community/cli/package.json': { name: '@react-native-community/cli', version: '13.6.0' },
+    [SETUP_ENV]: '#!/bin/bash\nexport NODE_BINARY=node\n',
   }
 
-  test('auto-includes: setup_env.sh is attested under run when present; asyncRequire.js only as the graph holds it', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    writeAutoIncludePackages(tmp)
-    const bundlePath = join(tmp, 'snapshot.br')
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: {
-        EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full',
-        EXODUS_STASIS_BUNDLE: 'add', EXODUS_STASIS_BUNDLE_FILE: bundlePath,
-      },
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
+  test('auto-includes: setup_env.sh is attested under run when present, and verified under frozen; asyncRequire.js only as the graph holds it', withFresh(async (t, tmp) => {
+    writeTree(tmp, AUTO_INCLUDES)
+    await passes(t, tmp, { lock: 'add', bundle: 'add' })
+    const lock = lockOf(tmp)
     t.assert.ok(lock.modules['node_modules/@react-native-community/cli'].files['setup_env.sh'].startsWith('sha512-'))
-    // setup_env.sh is a `.sh` script tagged 'shell' by the shared classifier (no 'sh' in the resources
-    // allowlist needed).
     t.assert.equal(lock.formats[SETUP_ENV], 'shell')
     // An app with no `import()`: Metro bundles no asyncRequire, so none is carried, installed or not.
     t.assert.equal(lock.modules['node_modules/metro-runtime'], undefined)
-    // The app graph is still captured alongside.
     t.assert.ok(lock.sources['.'].files['src/entry.js'].startsWith('sha512-'))
 
-    // The bundle carries it, tagged the same way, as the run's, which the React Native CLI runs as each
-    // command of it starts.
-    const decoded = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
-    t.assert.equal(decoded.modules['node_modules/@react-native-community/cli'].files['setup_env.sh'],
-      readFileSync(join(tmp, SETUP_ENV), 'utf-8'))
-    t.assert.equal(decoded.formats[SETUP_ENV], 'shell')
-    t.assert.ok(decoded.reason.run.includes(SETUP_ENV) && !decoded.reason.metro.includes(SETUP_ENV))
+    // It is the run's, not Metro's: the React Native CLI runs it as each command of it starts.
+    const bundle = bundleOf(tmp)
+    t.assert.equal(bundle.modules['node_modules/@react-native-community/cli'].files['setup_env.sh'], AUTO_INCLUDES[SETUP_ENV])
+    t.assert.equal(bundle.formats[SETUP_ENV], 'shell')
+    t.assert.ok(bundle.reason.run.includes(SETUP_ENV) && !bundle.reason.metro.includes(SETUP_ENV))
+
+    await passes(t, tmp, { lock: 'frozen' })
+    writeTree(tmp, { [SETUP_ENV]: '#!/bin/bash\nexport NODE_BINARY=tampered\n' })
+    await fails(t, tmp, { lock: 'frozen' }, /Conflict for "node_modules\/@react-native-community\/cli\/setup_env\.sh"/)
   }))
 
-  // Metro's transform plugins, as metro-transform-plugins lays them out in the node_modules `dir`: its
-  // index names each for the transform cache key, and a build loads one only as its options call for it.
-  // import-export-plugin.js marks, beside the package, that it was loaded.
-  const writeTransformPlugins = (dir) => {
-    const pkg = join(dir, 'metro-transform-plugins')
-    mkdirSync(join(pkg, 'src'), { recursive: true })
-    writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'metro-transform-plugins', version: '0.83.8', main: 'src/index.js' }))
-    writeFileSync(join(pkg, 'src', 'index.js'), "module.exports = {\n  getTransformPluginCacheKeyFiles: () => [require.resolve(__filename), require.resolve('./import-export-plugin'), require.resolve('./inline-plugin')],\n}\n")
-    writeFileSync(join(pkg, 'src', 'import-export-plugin.js'), "require('node:fs').writeFileSync(require('node:path').join(__dirname, '..', '..', 'loaded'), '')\nmodule.exports = () => ({})\n")
-    writeFileSync(join(pkg, 'src', 'inline-plugin.js'), 'module.exports = () => ({})\n')
-  }
+  test('asyncRequire.js: Metro\'s graph holds it for an import(), and it is captured as the graph\'s', withFresh(async (t, tmp) => {
+    writeTree(tmp, AUTO_INCLUDES)
+    await passes(t, tmp, { lock: 'add', graph: { deps: { ...FULL_GRAPH.deps, [ASYNC_REQUIRE]: {} } } })
+    t.assert.ok(lockOf(tmp).modules['node_modules/metro-runtime'].files['src/modules/asyncRequire.js'].startsWith('sha512-'))
+  }))
 
-  test('transform plugins: every one Metro names for its cache key is loaded and carried, under run, whether a build uses it or not', withTmp(async (t, tmp) => {
-    // Installed in the project, and only beside metro's transform worker, as a pnpm install links it.
-    const layouts = [
-      ['node_modules', 'node_modules/metro-transform-plugins'],
-      ['node_modules/metro/node_modules/metro-transform-worker/node_modules', 'node_modules/metro/node_modules/metro-transform-worker/node_modules/metro-transform-plugins'],
-    ]
-    await Promise.all(layouts.map(async ([nodeModules, pkgDir], i) => {
-      const dir = join(tmp, `case${i}`)
-      cpSync(fullFixture, dir, { recursive: true })
-      rmSync(join(dir, 'stasis.lock.json'))
-      writeTransformPlugins(join(dir, nodeModules))
-      for (const name of ['metro', 'metro/node_modules/metro-transform-worker']) {
-        mkdirSync(join(dir, 'node_modules', name), { recursive: true })
-        writeFileSync(join(dir, 'node_modules', name, 'package.json'), JSON.stringify({ name: basename(name), version: '0.83.8', main: 'index.js' }))
-        writeFileSync(join(dir, 'node_modules', name, 'index.js'), 'module.exports = {}\n')
-      }
-      const bundlePath = join(dir, 'snapshot.br')
-      const r = await run('src/entry.js', {
-        cwd: dir,
-        env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full', EXODUS_STASIS_BUNDLE: 'add', EXODUS_STASIS_BUNDLE_FILE: bundlePath },
+  // Metro's transform plugins, as metro-transform-plugins lays them out: its index names each for the transform cache
+  // key, and a build loads one only as its options call for it. import-export-plugin.js marks, beside the package, that it
+  // was loaded.
+  for (const [where, nodeModules] of [
+    ['in the project', 'node_modules'],
+    ['only beside metro\'s transform worker, as a pnpm install links them', 'node_modules/metro/node_modules/metro-transform-worker/node_modules'],
+  ]) {
+    test(`transform plugins ${where}: every one Metro names for its cache key is loaded and carried, under run, whether a build uses it or not`, withFresh(async (t, tmp) => {
+      const pkg = `${nodeModules}/metro-transform-plugins`
+      writeTree(tmp, {
+        [`${pkg}/package.json`]: { name: 'metro-transform-plugins', version: '0.83.8', main: 'src/index.js' },
+        [`${pkg}/src/index.js`]: "module.exports = {\n  getTransformPluginCacheKeyFiles: () => [require.resolve(__filename), require.resolve('./import-export-plugin'), require.resolve('./inline-plugin')],\n}\n",
+        [`${pkg}/src/import-export-plugin.js`]: "require('node:fs').writeFileSync(require('node:path').join(__dirname, '..', '..', 'loaded'), '')\nmodule.exports = () => ({})\n",
+        [`${pkg}/src/inline-plugin.js`]: 'module.exports = () => ({})\n',
+        ...Object.fromEntries(['node_modules/metro', 'node_modules/metro/node_modules/metro-transform-worker'].flatMap((dir) => [
+          [`${dir}/package.json`, { name: basename(dir), version: '0.83.8', main: 'index.js' }],
+          [`${dir}/index.js`, 'module.exports = {}\n'],
+        ])),
       })
-      t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
+      await passes(t, tmp, { lock: 'add', bundle: 'add' })
       // Loaded, as Metro loads one, so that under `stasis run` the loader records what it imports.
-      t.assert.ok(existsSync(join(dir, nodeModules, 'loaded')), 'the capture loads each plugin')
-      const lock = JSON.parse(readFileSync(join(dir, 'stasis.lock.json'), 'utf-8'))
-      const plugins = ['src/import-export-plugin.js', 'src/index.js', 'src/inline-plugin.js']
-      t.assert.deepStrictEqual(Object.keys(lock.modules[pkgDir].files).filter((f) => f !== 'package.json').toSorted(), plugins, pkgDir)
+      t.assert.ok(existsSync(join(tmp, nodeModules, 'loaded')), 'the capture loads each plugin')
       // Node modules, in the format Node loads them in, and the build's toolchain: run's, not metro's.
-      for (const f of plugins) t.assert.equal(lock.formats[`${pkgDir}/${f}`], 'commonjs')
-      const { reason } = JSON.parse(brotliDecompressSync(readFileSync(bundlePath)))
-      for (const f of plugins) {
-        t.assert.ok(reason.run.includes(`${pkgDir}/${f}`), `${f} is run's`)
-        t.assert.ok(!reason.metro.includes(`${pkgDir}/${f}`), `${f} is not metro's`)
+      const lock = lockOf(tmp)
+      const plugins = ['src/import-export-plugin.js', 'src/index.js', 'src/inline-plugin.js']
+      t.assert.deepStrictEqual(Object.keys(lock.modules[pkg].files).filter((file) => file !== 'package.json').toSorted(), plugins)
+      const { reason } = bundleOf(tmp)
+      for (const file of plugins.map((rel) => `${pkg}/${rel}`)) {
+        t.assert.equal(lock.formats[file], 'commonjs', file)
+        t.assert.ok(reason.run.includes(file), `${file} is run's`)
+        t.assert.ok(!reason.metro.includes(file), `${file} is not metro's`)
       }
     }))
-  }))
-
-  test('auto-includes: frozen verifies them and rejects a tampered setup_env.sh', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    writeAutoIncludePackages(tmp)
-
-    let r = await run('src/entry.js', { cwd: tmp, env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full' } })
-    t.assert.equal(r.status, 0, `capture stderr: ${r.stderr}`)
-
-    r = await run('src/entry.js', { cwd: tmp, env: { EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_SCOPE: 'full' } })
-    t.assert.equal(r.status, 0, `frozen must pass on captured auto-includes; stderr: ${r.stderr}`)
-
-    // Auto-includes go through the same addFile path as graph modules, so tampering one
-    // after capture must fail a frozen run closed -- the very reason to attest them.
-    writeFileSync(join(tmp, SETUP_ENV), '#!/bin/bash\nexport NODE_BINARY=tampered\n')
-    r = await run('src/entry.js', { cwd: tmp, env: { EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_SCOPE: 'full' } })
-    t.assert.notEqual(r.status, 0, 'tampered setup_env.sh must be rejected')
-    t.assert.match(r.stderr, /ERR_ASSERTION|sha512-/)
-  }))
-
-  test('asyncRequire.js: Metro\'s graph holds it for an import(), and it is captured as the graph\'s', withTmp(async (t, tmp) => {
-    // With dynamic import() in the app, Metro puts asyncRequire in the graph itself.
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    writeAutoIncludePackages(tmp)
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full' },
-      graph: {
-        modules: [
-          { path: 'src/entry.js', deps: [['./hello.js', 'src/hello.js']] },
-          { path: 'src/hello.js', deps: [] },
-          { path: ASYNC_REQUIRE, deps: [] },
-        ],
-      },
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.ok(lock.modules['node_modules/metro-runtime'].files['src/modules/asyncRequire.js'].startsWith('sha512-'))
-  }))
+  }
 
   // ----- Native modules (react-native config autolinking) -------------------------------
 
-  // A faithful stand-in for the `react-native` CLI: the plugin resolves `react-native/cli.js`
-  // from the project and spawns `node cli.js config`, so this mock is invoked EXACTLY as the
-  // real one is. It emits the real `react-native config` JSON shape (absolute root/podspecPath/
-  // sourceDir paths), parameterized by env so a test picks the native/JS deps -- and can force a
-  // failure/garbage output to exercise the fail-closed path. Real RN isn't a dependency of this
-  // repo, mirroring how the suite mocks Metro's graph rather than running Metro.
-  const RN_CLI_JS = `
-const path = require('node:path')
-const proj = process.cwd()
-const nm = (n) => path.join(proj, 'node_modules', n)
-if (process.env.__FAKE_RN_FAIL === 'exit') { process.stderr.write('boom from react-native config\\n'); process.exit(3) }
-if (process.env.__FAKE_RN_FAIL === 'garbage') { process.stdout.write('not json at all'); process.exit(0) }
-const dependencies = {}
-for (const n of JSON.parse(process.env.__FAKE_NATIVE_DEPS || '[]')) {
-  dependencies[n] = { root: nm(n), name: n, platforms: {
-    ios: { podspecPath: path.join(nm(n), n + '.podspec') },
-    android: { sourceDir: path.join(nm(n), 'android') },
-  } }
-}
-for (const n of JSON.parse(process.env.__FAKE_JS_DEPS || '[]')) {
-  dependencies[n] = { root: nm(n), name: n, platforms: { ios: null, android: null } }
-}
-// Real config reports react-native core only as reactNativePath -- NOT as a dependency.
-if (process.argv[2] === 'config') { process.stdout.write(JSON.stringify({ root: proj, reactNativePath: nm('react-native'), dependencies })); process.exit(0) }
-process.exit(1)
-`
-  const writeReactNativeCli = (tmp) => {
-    const dir = join(tmp, 'node_modules', 'react-native')
-    mkdirSync(join(dir, 'third-party-podspecs'), { recursive: true })
-    mkdirSync(join(dir, 'Libraries', 'FBLazyVector'), { recursive: true })
-    mkdirSync(join(dir, 'sdks', 'hermes-engine'), { recursive: true })
-    mkdirSync(join(dir, 'sdks', 'hermesc', 'linux64-bin'), { recursive: true })
-    mkdirSync(join(dir, 'ReactCommon', 'yoga', 'yoga'), { recursive: true })
-    mkdirSync(join(dir, 'ReactCommon', 'yoga', 'cmake'), { recursive: true })
-    mkdirSync(join(dir, 'sdks', 'hermes-engine', 'utils'), { recursive: true })
-    mkdirSync(join(dir, 'scripts'), { recursive: true })
-    mkdirSync(join(dir, 'React', 'Base'), { recursive: true })
-    // Its codegen sources named as React Native names its own, in `libraries`: carried, as the codegen
-    // of an app's build reads them.
-    // One under a symlink isn't, as the walk follows none. One naming the package's root (as
-    // react-native-change-icon's does) carries its specs alone, not its react-native.config.js.
-    const libraries = [
-      { name: 'FBReactNativeSpec', type: 'all', jsSrcsDir: 'src' },
-      { name: 'LinkedSpec', type: 'all', jsSrcsDir: 'linked/spec' },
-      { name: 'RootSpec', type: 'all', jsSrcsDir: '.' },
-    ]
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'react-native', version: '0.76.0', codegenConfig: { libraries } }))
-    mkdirSync(join(dir, 'src', 'private', 'specs'), { recursive: true })
-    writeFileSync(join(dir, 'src', 'private', 'specs', 'NativeCoreThing.js'), "export default TurboModuleRegistry.get('CoreThing')\n")
-    writeFileSync(join(dir, 'react-native.config.js'), 'module.exports = {}\n')
-    mkdirSync(join(tmp, 'elsewhere', 'spec'), { recursive: true })
-    writeFileSync(join(tmp, 'elsewhere', 'spec', 'NativeLinked.js'), 'export default null\n')
-    symlinkSync(join('..', '..', 'elsewhere'), join(dir, 'linked'))
-    writeFileSync(join(dir, 'cli.js'), RN_CLI_JS)
-    // react-native core's own podspecs, in the scattered subdirs config never enumerates:
-    writeFileSync(join(dir, 'third-party-podspecs', 'DoubleConversion.podspec'), "Pod::Spec.new { |s| s.name = 'DoubleConversion' }\n")
-    writeFileSync(join(dir, 'Libraries', 'FBLazyVector', 'FBLazyVector.podspec'), "Pod::Spec.new { |s| s.name = 'FBLazyVector' }\n")
-    // A podspec that `require_relative`s a sibling Ruby helper -- both must be captured:
-    writeFileSync(join(dir, 'sdks', 'hermes-engine', 'hermes-engine.podspec'), 'require_relative "./hermes-utils.rb"\nPod::Spec.new { |s| s.name = "hermes-engine" }\n')
-    writeFileSync(join(dir, 'sdks', 'hermes-engine', 'hermes-utils.rb'), 'def hermes_tag; "x"; end\n')
-    // react-native core is walked in FULL, like any other native dep: its native SOURCE anywhere in
-    // the tree is captured (Yoga C++/cmake, and the Objective-C headers/impl under React/ every
-    // native module imports), plus the CocoaPods scripts and the Hermes version marker under sdks/.
-    writeFileSync(join(dir, 'ReactCommon', 'yoga', 'CMakeLists.txt'), 'cmake_minimum_required(VERSION 3.13)\n')
-    writeFileSync(join(dir, 'ReactCommon', 'yoga', 'yoga', 'Yoga.cpp'), '// yoga\n')
-    writeFileSync(join(dir, 'ReactCommon', 'yoga', 'cmake', 'yoga.cmake'), '# yoga cmake\n')
-    writeFileSync(join(dir, 'scripts', 'react_native_pods.rb'), 'def use_react_native!; end\n')
-    writeFileSync(join(dir, 'scripts', 'react-native-xcode.sh'), '#!/bin/bash\nnode cli.js bundle\n')
-    writeFileSync(join(dir, 'sdks', '.hermesversion'), 'hermes-2024-01-01-RNv0.76\n')
-    writeFileSync(join(dir, 'React', 'RCTBridge.m'), '@implementation RCTBridge @end\n')
-    writeFileSync(join(dir, 'React', 'Base', 'RCTBridgeModule.h'), '#import <Foundation/Foundation.h>\n@protocol RCTBridgeModule\n@end\n')
-    // A `.js` build script RN's Ruby/podspecs invoke at pod-install: the tree walk skips .js, so it's
-    // force-included via RN_CORE_INCLUDE_FILES (resolved rnPath-relative, tagged as code).
-    writeFileSync(join(dir, 'sdks', 'hermes-engine', 'utils', 'replace_hermes_version.js'), 'module.exports = () => {}\n')
-    // Files that must STILL NOT be captured: app-graph JS (index.js), an ordinary `.js` under scripts/
-    // NOT in the force-include list, and the prebuilt EXTENSIONLESS `hermesc` binary under sdks/.
-    writeFileSync(join(dir, 'index.js'), 'module.exports = {}\n')
-    writeFileSync(join(dir, 'scripts', 'build.js'), 'module.exports = 0\n')
-    writeFileSync(join(dir, 'sdks', 'hermesc', 'linux64-bin', 'hermesc'), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0xff, 0xfe])) // prebuilt ELF, no ext -> binary, skipped
-  }
+  test('native modules: config discovers native deps; native sources attested, unused JS + example/build excluded', (t) => {
+    const native = join(captured, 'native')
+    const lock = lockOf(native)
+    t.assert.deepStrictEqual(Object.keys(lock.modules).toSorted(), [RN_CORE, NATIVE_LIB], 'none of a dependency that is JS alone')
+    t.assert.deepStrictEqual(carriedOf(t, lock, NATIVE_LIB), formatsOf(NATIVE_LIB_CARRIED))
+    t.assert.deepStrictEqual(carriedOf(t, lock, RN_CORE), formatsOf(RN_CORE_CARRIED))
+    // The native build reads codegenConfig.
+    const { files } = bundleOf(native).modules[NATIVE_LIB]
+    t.assert.deepStrictEqual(JSON.parse(files['package.json']), nativeLibTree[`${NATIVE_LIB}/package.json`])
+  })
 
-  // A native dependency package: native sources across ios/ + android/ (build-input source --
-  // podspec/gradle/Java/Kotlin/ObjC++/template/xml -- attested as CODE under a source tag; other
-  // assets like ObjC .m/.h as resources), a package.json carrying codegenConfig (attested + kept
-  // in full by prune), some UNused JS (should be skipped -- not a native input, not reachable),
-  // and two subtrees that must be pruned from the walk: the library's own example app and Gradle
-  // build output.
-  const writeNativeDep = (tmp, name) => {
-    const root = join(tmp, 'node_modules', name)
-    mkdirSync(join(root, 'ios'), { recursive: true })
-    mkdirSync(join(root, 'android', 'src', 'main', 'java', 'com'), { recursive: true })
-    mkdirSync(join(root, 'android', 'src', 'main', 'kotlin', 'com'), { recursive: true })
-    mkdirSync(join(root, 'android', 'build'), { recursive: true })
-    mkdirSync(join(root, 'android', 'src', 'main', 'jniLibs', 'arm64-v8a'), { recursive: true })
-    mkdirSync(join(root, 'src'), { recursive: true })
-    mkdirSync(join(root, 'fastlane'), { recursive: true })
-    mkdirSync(join(root, 'example', 'ios'), { recursive: true })
-    // A skia-style prebuilt/installed `libs/`: an Apple binary bundle (dir) + a static lib.
-    mkdirSync(join(root, 'libs', 'apple', 'Skia.xcframework', 'ios-arm64'), { recursive: true })
-    mkdirSync(join(root, 'libs', 'android', 'arm64-v8a'), { recursive: true })
-    writeFileSync(join(root, 'package.json'), JSON.stringify({
-      name, version: '1.2.3', codegenConfig: { name: 'RNThingSpec', type: 'modules', jsSrcsDir: 'src/spec' },
+  test('native modules: frozen verifies the native surface and rejects a tampered native source', withCaptured('native', async (t, tmp) => {
+    await passes(t, tmp, { lock: 'frozen' })
+    writeTree(tmp, { [`${NATIVE_LIB}/ios/RNThing.m`]: '// tampered\n' })
+    await fails(t, tmp, { lock: 'frozen' }, /Conflict for "node_modules\/react-native-native-lib\/ios\/RNThing\.m"/)
+  }))
+
+  for (const [name, cli, error] of [
+    ['a failing', "process.stderr.write('boom\\n')\nprocess.exit(3)\n", /'react-native config' exited 3: boom/],
+    ['an unparseable', "console.log('not json at all')\n", /parse 'react-native config'/],
+  ]) {
+    test(`native modules: ${name} react-native config aborts capture (fail-closed, no silent under-attest)`, withFresh(async (t, tmp) => {
+      writeTree(tmp, { ...rnTree(), [`${RN_CORE}/cli.js`]: cli })
+      await fails(t, tmp, { lock: 'add' }, error)
     }))
-    // Its codegen sources (`jsSrcsDir`), which React Native's codegen parses and `react-native config`
-    // reads: carried, any JS or TS in it, but in a dot directory, as both skip one.
-    mkdirSync(join(root, 'src', 'spec', 'nested'), { recursive: true })
-    mkdirSync(join(root, 'src', 'spec', '.cache'), { recursive: true })
-    writeFileSync(join(root, 'src', 'spec', 'NativeThing.ts'), "export default TurboModuleRegistry.getEnforcing<Spec>('Thing')\n")
-    writeFileSync(join(root, 'src', 'spec', 'nested', 'ThingNativeComponent.js'), "export default codegenNativeComponent('Thing')\n")
-    writeFileSync(join(root, 'src', 'spec', '.cache', 'NativeStale.ts'), 'export default null\n')
-    // The rest there codegen never reads: no spec by its name, a type declaration, a test's.
-    mkdirSync(join(root, 'src', 'spec', '__tests__'), { recursive: true })
-    writeFileSync(join(root, 'src', 'spec', 'types.ts'), 'export type Thing = string\n')
-    writeFileSync(join(root, 'src', 'spec', 'NativeThing.d.ts'), 'export declare const Thing: unknown\n')
-    writeFileSync(join(root, 'src', 'spec', '__tests__', 'NativeTested.js'), 'export default null\n')
-    writeFileSync(join(root, `${name}.podspec`), `Pod::Spec.new do |s|\n  s.name = "${name}"\nend\n`)
-    writeFileSync(join(root, 'Extra.podspec.json'), JSON.stringify({ name: 'Extra', version: '1.0.0' })) // JSON podspec -> json
-    writeFileSync(join(root, 'ios', 'RNThing.h'), '#import <React/RCTBridgeModule.h>\n')
-    writeFileSync(join(root, 'ios', 'RNThing.m'), '#import "RNThing.h"\n@implementation RNThing\n@end\n')
-    writeFileSync(join(root, 'ios', 'RNThing.mm'), '#import "RNThing.h"\n@implementation RNThing\n@end\n')
-    writeFileSync(join(root, 'ios', 'RNThing.swift'), 'import Foundation\nclass RNThing {}\n')
-    writeFileSync(join(root, 'ios', 'util.c'), 'int rn_util(void) { return 0; }\n')
-    writeFileSync(join(root, 'ios', 'util.cpp'), 'int rn_util() { return 0; }\n')
-    writeFileSync(join(root, 'ios', 'util.cc'), 'int rn_util_cc() { return 0; }\n')
-    writeFileSync(join(root, 'ios', 'util.cxx'), 'int rn_util_cxx() { return 0; }\n')
-    writeFileSync(join(root, 'ios', 'legacy.c++'), 'int rn_legacy() { return 0; }\n')
-    writeFileSync(join(root, 'ios', 'util.hpp'), 'int rn_util();\n')
-    writeFileSync(join(root, 'ios', 'util.hh'), 'int rn_util_hh();\n')
-    writeFileSync(join(root, 'ios', 'util.hxx'), 'int rn_util_hxx();\n')
-    writeFileSync(join(root, 'ios', 'legacy.h++'), 'int rn_legacy();\n')
-    writeFileSync(join(root, 'ios', 'gen_headers.py'), 'print(1)\n')
-    writeFileSync(join(root, 'ios', 'Podfile'), "pod 'RNThing', :path => '.'\n")
-    writeFileSync(join(root, 'ios', 'Podfile.lock'), 'PODS:\n  - RNThing (3.1.0)\n')
-    writeFileSync(join(root, 'Gemfile'), "source 'https://rubygems.org'\ngem 'cocoapods', '~> 1.15'\n")
-    writeFileSync(join(root, 'Gemfile.lock'), 'GEM\n  specs:\n    cocoapods (1.15.2)\n')
-    writeFileSync(join(root, 'ios', 'RNThing-Info.plist'), '<?xml version="1.0"?>\n<plist><dict/></plist>\n')
-    writeFileSync(join(root, 'ios', 'PrivacyInfo.xcprivacy'), '<?xml version="1.0"?>\n<plist><dict/></plist>\n')
-    writeFileSync(join(root, 'ios', 'RNThing.xcscheme'), '<?xml version="1.0"?>\n<Scheme/>\n')
-    writeFileSync(join(root, 'ios', 'Main.storyboard'), '<?xml version="1.0"?>\n<document/>\n')
-    writeFileSync(join(root, 'ios', 'RNThing.entitlements'), '<?xml version="1.0"?>\n<plist><dict/></plist>\n')
-    writeFileSync(join(root, 'gradlew'), '#!/usr/bin/env sh\nexec gradle "$@"\n') // the Gradle wrapper (shell)
-    writeFileSync(join(root, 'apple-app-site-association'), '{ "applinks": {} }\n') // AASA -> json
-    writeFileSync(join(root, '.env'), 'API_URL=https://example.com\n') // secrets file -> excluded from capture
-    writeFileSync(join(root, 'fastlane', 'Appfile'), "app_identifier('com.example.rnthing')\n")
-    writeFileSync(join(root, 'fastlane', 'Fastfile'), 'lane :test do\nend\n')
-    writeFileSync(join(root, 'android', 'build.gradle'), 'apply plugin: "com.android.library"\n')
-    writeFileSync(join(root, 'android', 'settings.gradle.kts'), 'rootProject.name = "rnthing"\n')
-    writeFileSync(join(root, 'android', 'CMakeLists.txt'), 'cmake_minimum_required(VERSION 3.13)\n')
-    writeFileSync(join(root, 'android', 'src', 'main', 'AndroidManifest.xml'), '<manifest/>\n')
-    writeFileSync(join(root, 'android', 'src', 'main', 'java', 'com', 'Thing.java'), 'package com;\nclass Thing {}\n')
-    writeFileSync(join(root, 'android', 'src', 'main', 'kotlin', 'com', 'Thing.kt'), 'package com\nclass Thing\n')
-    writeFileSync(join(root, 'android', 'BuildConfig.java.template'), 'package {{applicationId}};\n')
-    writeFileSync(join(root, 'src', 'index.js'), 'export default {}\n')                 // unused JS -> skipped
-    writeFileSync(join(root, 'android', 'build', 'generated.o'), 'BUILDOUTPUT')         // build output -> excluded
-    writeFileSync(join(root, 'example', 'ios', 'Example.m'), '// example app source\n') // example app -> excluded
-    // JS test/mock scaffolding: never a native build input. Whole subtrees pruned from the walk, even
-    // though each holds a file (fixture podspec / ObjC) that WOULD otherwise be captured.
-    mkdirSync(join(root, '__tests__'), { recursive: true })
-    mkdirSync(join(root, '__mocks__'), { recursive: true })
-    mkdirSync(join(root, 'jest'), { recursive: true })
-    writeFileSync(join(root, '__tests__', 'Fixture.podspec'), 'Pod::Spec.new do |s|\n  s.name = "Fixture"\nend\n')
-    writeFileSync(join(root, '__tests__', 'RNThingTest.m'), '// test source\n')
-    writeFileSync(join(root, '__mocks__', 'NativeThing.mm'), '// mock native source\n')
-    writeFileSync(join(root, 'jest', 'setup.podspec'), 'Pod::Spec.new do |s|\n  s.name = "Setup"\nend\n')
-    // TypeScript source is the dep's JS-side implementation (Metro's graph carries it when reached),
-    // never a native build input -- the native capture must not emit it (incl. the type-only .d.ts).
-    writeFileSync(join(root, 'src', 'index.ts'), 'export default {}\n')
-    writeFileSync(join(root, 'src', 'widget.tsx'), 'export const W = (): unknown => null\n')
-    writeFileSync(join(root, 'src', 'types.d.ts'), 'export type T = string\n')
-    // Prebuilt/installed binary artifacts -- generated output, never captured:
-    writeFileSync(join(root, 'android', 'src', 'main', 'jniLibs', 'arm64-v8a', 'librnthing.so'), 'ELF\0\xff')
-    writeFileSync(join(root, 'libs', 'android', 'arm64-v8a', 'libskia.a'), '!<arch>\0\xff')
-    writeFileSync(join(root, 'libs', 'apple', 'Skia.xcframework', 'Info.plist'), '<plist/>\n') // text, but inside a skipped bundle dir
-    writeFileSync(join(root, 'libs', 'apple', 'Skia.xcframework', 'ios-arm64', 'Skia.a'), '!<arch>\0\xff')
-    // Non-build-input NOISE -- docs / editor-lint-CI config / logs / source maps / Xcode-project
-    // metadata / off-platform -- excluded from the native globbing (no native build requires them):
-    writeFileSync(join(root, 'README.md'), '# doc\n')
-    writeFileSync(join(root, 'LICENSE'), 'MIT\n')
-    writeFileSync(join(root, '.prettierrc'), '{}\n')
-    writeFileSync(join(root, '.gitattributes'), '* text=auto\n')
-    writeFileSync(join(root, '.flowconfig'), '[ignore]\n')
-    writeFileSync(join(root, '.eslintignore'), 'lib/\n')
-    writeFileSync(join(root, '.releaserc'), '{}\n')
-    writeFileSync(join(root, '.clang-format'), 'BasedOnStyle: Google\n')
-    writeFileSync(join(root, '.buckconfig'), '[buildfile]\n')
-    writeFileSync(join(root, '.watchmanconfig'), '{}\n')
-    writeFileSync(join(root, 'debug.log'), 'log line\n')
-    writeFileSync(join(root, 'ios', 'RNThing.js.map'), '{"version":3}\n')
-    writeFileSync(join(root, 'install.bat'), '@echo off\n')       // Windows batch -> excluded off Windows
-    writeFileSync(join(root, 'documentation.yml'), 'toc:\n  - name: Thing\n') // documentation.js config
-    writeFileSync(join(root, 'index.js.flow'), 'declare module.exports: any\n') // Flow declaration sidecar
-    // A LOOSE Apple per-arch slice dir (not inside a `*.xcframework`): prebuilt output, pruned whole.
-    mkdirSync(join(root, 'ios', 'ios-arm64_x86_64-simulator'), { recursive: true })
-    writeFileSync(join(root, 'ios', 'ios-arm64_x86_64-simulator', 'Slice.h'), '// prebuilt slice header\n')
-    // ...for EVERY Apple platform, not just ios (the older SDK-style names included).
-    mkdirSync(join(root, 'ios', 'tvos-arm64_x86_64-simulator'), { recursive: true })
-    writeFileSync(join(root, 'ios', 'tvos-arm64_x86_64-simulator', 'Slice.h'), '// tvos prebuilt slice\n')
-    mkdirSync(join(root, 'ios', 'appletvsimulator-x86_64'), { recursive: true })
-    writeFileSync(join(root, 'ios', 'appletvsimulator-x86_64', 'Slice.h'), '// legacy-named slice\n')
-    // A compiler-emitted `.swiftdoc` sidecar (Xcode Quick Help only, never a build input).
-    writeFileSync(join(root, 'ios', 'RNThing.swiftdoc'), 'SWIFTDOC\0\xff')
-    // A BINARY plist (bplist00): non-UTF-8, so it can't ride the `.plist`->xml code path. Opt-in only
-    // (via the resources allowlist), which this capture does NOT set -> excluded here.
-    writeFileSync(join(root, 'ios', 'Binary.plist'), Buffer.concat([Buffer.from('bplist00'), Buffer.from([0xd1, 0xff, 0xfe, 0x00])]))
-    mkdirSync(join(root, 'ios', 'RNThing.xcodeproj', 'project.xcworkspace'), { recursive: true }) // Xcode project bundle
-    writeFileSync(join(root, 'ios', 'RNThing.xcodeproj', 'project.pbxproj'), '// pbxproj\n')
-    writeFileSync(join(root, 'ios', 'RNThing.xcodeproj', 'project.xcworkspace', 'contents.xcworkspacedata'), '<Workspace/>\n')
-    mkdirSync(join(root, 'windows'), { recursive: true })         // react-native-windows project -> off Windows
-    writeFileSync(join(root, 'windows', 'RNThing.cpp'), '// windows-only\n')
-    // (Info.plist / PrivacyInfo.xcprivacy are written above as real build inputs -- kept, tagged xml.)
-    return root
   }
 
-  const NATIVE_INPUTS = [
-    'react-native-native-lib.podspec', 'Extra.podspec.json',
-    'ios/RNThing.h', 'ios/RNThing.m', 'ios/RNThing.mm', 'ios/RNThing.swift',
-    'ios/util.c', 'ios/util.cpp', 'ios/util.cc', 'ios/util.cxx', 'ios/legacy.c++',
-    'ios/util.hpp', 'ios/util.hh', 'ios/util.hxx', 'ios/legacy.h++', 'ios/gen_headers.py',
-    'ios/Podfile', 'ios/Podfile.lock', 'Gemfile', 'Gemfile.lock',
-    'ios/RNThing-Info.plist', 'ios/PrivacyInfo.xcprivacy', 'ios/RNThing.xcscheme', 'gradlew',
-    'ios/Main.storyboard', 'ios/RNThing.entitlements',
-    'apple-app-site-association', 'fastlane/Appfile', 'fastlane/Fastfile',
-    'android/build.gradle', 'android/settings.gradle.kts', 'android/CMakeLists.txt',
-    'android/src/main/AndroidManifest.xml',
-    'android/src/main/java/com/Thing.java',
-    'android/src/main/kotlin/com/Thing.kt',
-    'android/BuildConfig.java.template',
-    'package.json',
-  ]
-
-  test('native modules: config discovers native deps; native sources attested, unused JS + example/build excluded', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    writeReactNativeCli(tmp)
-    writeNativeDep(tmp, 'react-native-native-lib')
-    // A JS-only autolinked dependency: `react-native config` reports it with null platforms, so
-    // it has no native surface to attest (its used JS, if any, rides Metro's graph).
-    mkdirSync(join(tmp, 'node_modules', 'js-only-lib'), { recursive: true })
-    writeFileSync(join(tmp, 'node_modules', 'js-only-lib', 'package.json'), JSON.stringify({ name: 'js-only-lib', version: '1.0.0' }))
-    writeFileSync(join(tmp, 'node_modules', 'js-only-lib', 'ios-not-really.m'), '// never walked -- dep is JS-only\n')
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: {
-        EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full',
-        __FAKE_NATIVE_DEPS: JSON.stringify(['react-native-native-lib']),
-        __FAKE_JS_DEPS: JSON.stringify(['js-only-lib']),
-      },
+  test('native modules: a reached but NON-autolinked native module (podspec under lib/ios) is captured', withFresh(async (t, tmp) => {
+    // Integrated by hand, as @exodus/react-native-payments is: `react-native config` doesn't list it, but the app imports it.
+    const pkg = 'node_modules/@exodus/react-native-payments'
+    writeTree(tmp, {
+      ...rnTree(),
+      [`${pkg}/package.json`]: { name: '@exodus/react-native-payments', version: '1.0.0' },
+      [`${pkg}/lib/index.js`]: 'module.exports = 1\n',
+      [`${pkg}/lib/ios/ReactNativePayments.podspec`]: "Pod::Spec.new { |s| s.name = 'ReactNativePayments' }\n",
+      [`${pkg}/lib/ios/ReactNativePayments.m`]: '@implementation ReactNativePayments @end\n',
     })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    const mod = lock.modules['node_modules/react-native-native-lib']
-    t.assert.ok(mod, 'native dependency module bucket recorded')
-    for (const f of NATIVE_INPUTS) {
-      t.assert.ok(mod.files[f]?.startsWith('sha512-'), `expected native input ${f} to be attested`)
-    }
-    t.assert.equal(mod.files['src/index.js'], undefined, 'unused JS in a native dep is not attested')
-    t.assert.equal(mod.files['example/ios/Example.m'], undefined, 'the example app subtree is excluded')
-    t.assert.equal(mod.files['android/build/generated.o'], undefined, 'build output is excluded')
-    // JS test/mock scaffolding subtrees (__tests__/__mocks__/jest) are pruned wholesale -- the fixture
-    // podspec/ObjC inside them would otherwise be captured, which is what proves the dir-level skip:
-    for (const f of ['__tests__/Fixture.podspec', '__tests__/RNThingTest.m', '__mocks__/NativeThing.mm', 'jest/setup.podspec']) {
-      t.assert.equal(mod.files[f], undefined, `expected test-scaffolding ${f} to be excluded`)
-    }
-    // Its codegen sources are, in the generic format Metro's code has.
-    for (const [f, format] of [['src/spec/NativeThing.ts', 'generic-typescript'], ['src/spec/nested/ThingNativeComponent.js', 'generic-javascript']]) {
-      t.assert.ok(mod.files[f]?.startsWith('sha512-'), `codegen source ${f} is attested`)
-      t.assert.equal(lock.formats[`node_modules/react-native-native-lib/${f}`], format, f)
-    }
-    t.assert.equal(mod.files['src/spec/.cache/NativeStale.ts'], undefined, 'nor one in a dot directory')
-    for (const f of ['src/spec/types.ts', 'src/spec/NativeThing.d.ts', 'src/spec/__tests__/NativeTested.js']) {
-      t.assert.equal(mod.files[f], undefined, `${f} is no spec codegen parses`)
-    }
-    // Other TypeScript source (.ts/.tsx/.d.ts) is never emitted by the native capture (Metro owns the JS graph):
-    for (const f of ['src/index.ts', 'src/widget.tsx', 'src/types.d.ts']) {
-      t.assert.equal(mod.files[f], undefined, `expected TS source ${f} to be excluded from native capture`)
-    }
-    // Prebuilt/installed binary artifacts are never captured (react-native-skia's `libs/` case):
-    // static libs, jniLibs .so, and everything inside an Apple *.xcframework bundle (incl. its
-    // text Info.plist) -- generated output, not source.
-    t.assert.equal(mod.files['libs/android/arm64-v8a/libskia.a'], undefined, 'a prebuilt .a is excluded')
-    t.assert.equal(mod.files['android/src/main/jniLibs/arm64-v8a/librnthing.so'], undefined, 'a jniLibs .so is excluded')
-    t.assert.equal(mod.files['libs/apple/Skia.xcframework/ios-arm64/Skia.a'], undefined, 'a lib inside an xcframework is excluded')
-    t.assert.equal(mod.files['libs/apple/Skia.xcframework/Info.plist'], undefined, 'the whole *.xcframework bundle dir is skipped, not descended into')
-    // Non-build-input noise is excluded from the native globbing: docs, editor/lint/CI config, logs,
-    // source maps, Xcode project bundles, off-platform (windows/, .bat off Windows), and `.env` secrets.
-    for (const f of ['README.md', 'LICENSE', '.prettierrc', '.gitattributes', '.flowconfig', '.eslintignore',
-      '.releaserc', '.clang-format', '.buckconfig', '.watchmanconfig', 'debug.log', 'ios/RNThing.js.map',
-      'install.bat', 'ios/RNThing.xcodeproj/project.pbxproj',
-      'ios/RNThing.xcodeproj/project.xcworkspace/contents.xcworkspacedata', 'windows/RNThing.cpp', '.env',
-      'documentation.yml', // documentation.js config (NOT all YAML -- only this name)
-      'index.js.flow', // Flow declaration sidecar (the `.d.ts` analog)
-      'ios/ios-arm64_x86_64-simulator/Slice.h', // a LOOSE Apple per-arch slice dir is pruned whole
-      'ios/tvos-arm64_x86_64-simulator/Slice.h', // ...on non-ios platforms too
-      'ios/appletvsimulator-x86_64/Slice.h', // ...including older SDK-style platform names
-      'ios/RNThing.swiftdoc', // compiler-emitted doc sidecar
-      'ios/Binary.plist', // a BINARY plist is opt-in via resources; this capture doesn't opt in
-    ]) {
-      t.assert.equal(mod.files[f], undefined, `expected ${f} to be excluded from native capture`)
-    }
-    // (Info.plist + Apple's privacy manifest are kept, tagged 'xml' -- asserted below with the
-    // other Apple-XML build inputs.)
-    // Native build-input source is attested as CODE under a per-language source tag; package.json
-    // rides the code path as json.
-    const nlfmt = (rel) => lock.formats[`node_modules/react-native-native-lib/${rel}`]
-    t.assert.equal(nlfmt('react-native-native-lib.podspec'), 'podspec')
-    t.assert.equal(nlfmt('Extra.podspec.json'), 'json') // JSON podspec rides the code path as json
-    t.assert.equal(nlfmt('android/build.gradle'), 'gradle')
-    t.assert.equal(nlfmt('android/settings.gradle.kts'), 'kotlin') // Kotlin build script
-    t.assert.equal(nlfmt('android/CMakeLists.txt'), 'cmake') // matched by basename
-    t.assert.equal(nlfmt('android/src/main/java/com/Thing.java'), 'java')
-    t.assert.equal(nlfmt('android/src/main/kotlin/com/Thing.kt'), 'kotlin')
-    t.assert.equal(nlfmt('ios/RNThing.mm'), 'objcpp')
-    t.assert.equal(nlfmt('ios/RNThing.m'), 'objc')
-    t.assert.equal(nlfmt('ios/RNThing.swift'), 'swift')
-    t.assert.equal(nlfmt('ios/RNThing.h'), 'c-header')
-    t.assert.equal(nlfmt('ios/util.c'), 'c')
-    t.assert.equal(nlfmt('ios/util.cpp'), 'cpp')
-    t.assert.equal(nlfmt('ios/util.cc'), 'cpp')
-    t.assert.equal(nlfmt('ios/util.cxx'), 'cpp')
-    t.assert.equal(nlfmt('ios/legacy.c++'), 'cpp') // .c++ alt spelling
-    t.assert.equal(nlfmt('ios/util.hpp'), 'cpp-header')
-    t.assert.equal(nlfmt('ios/util.hh'), 'cpp-header')
-    t.assert.equal(nlfmt('ios/util.hxx'), 'cpp-header')
-    t.assert.equal(nlfmt('ios/legacy.h++'), 'cpp-header') // .h++ alt spelling
-    t.assert.equal(nlfmt('ios/gen_headers.py'), 'python')
-    t.assert.equal(nlfmt('ios/Podfile'), 'podfile') // matched by basename (no extension)
-    t.assert.equal(nlfmt('ios/Podfile.lock'), 'podfile-lock') // basename, not the generic .lock ext
-    t.assert.equal(nlfmt('Gemfile'), 'gemfile') // matched by basename (no extension)
-    t.assert.equal(nlfmt('Gemfile.lock'), 'gemfile-lock') // basename, not the generic .lock ext
-    t.assert.equal(nlfmt('gradlew'), 'shell') // the Gradle wrapper, matched by basename
-    t.assert.equal(nlfmt('ios/RNThing-Info.plist'), 'xml')
-    t.assert.equal(nlfmt('ios/PrivacyInfo.xcprivacy'), 'xml')
-    t.assert.equal(nlfmt('ios/RNThing.xcscheme'), 'xml')
-    t.assert.equal(nlfmt('ios/Main.storyboard'), 'xml')
-    t.assert.equal(nlfmt('ios/RNThing.entitlements'), 'xml')
-    t.assert.equal(nlfmt('.env'), undefined) // a .env secrets file is never swept into an automated capture
-    t.assert.equal(nlfmt('apple-app-site-association'), 'json') // AASA rides the code path as json
-    // project.pbxproj lives inside the excluded `.xcodeproj` bundle -> NOT captured (asserted excluded above).
-    t.assert.equal(nlfmt('fastlane/Appfile'), 'fastlane') // matched by basename
-    t.assert.equal(nlfmt('fastlane/Fastfile'), 'fastlane') // matched by basename
-    t.assert.equal(nlfmt('android/src/main/AndroidManifest.xml'), 'xml')
-    t.assert.equal(nlfmt('android/BuildConfig.java.template'), 'template')
-    t.assert.equal(nlfmt('package.json'), 'json')
-    // The JS-only dep contributes no native surface at all -- not even walked.
-    t.assert.equal(lock.modules['node_modules/js-only-lib'], undefined, 'a JS-only autolinked dep has no native surface')
-    // codegenConfig survives in the attested package.json bundle payload (prune keeps it in full).
-    const pkg = JSON.parse(readFileSync(join(tmp, 'node_modules', 'react-native-native-lib', 'package.json'), 'utf-8'))
-    t.assert.ok(pkg.codegenConfig, 'the attested package.json carries codegenConfig for the native build')
-    // React Native CORE (via reactNativePath, not `dependencies`) is walked in full like any other
-    // native dep: its scattered podspecs AND its native source across the tree are captured.
-    const core = lock.modules['node_modules/react-native']
-    t.assert.ok(core.files['third-party-podspecs/DoubleConversion.podspec']?.startsWith('sha512-'), 'core third-party podspec captured')
-    t.assert.ok(core.files['Libraries/FBLazyVector/FBLazyVector.podspec']?.startsWith('sha512-'), 'core Libraries podspec captured')
-    t.assert.equal(lock.formats['node_modules/react-native/third-party-podspecs/DoubleConversion.podspec'], 'podspec')
-    // A podspec's required Ruby helper + the package.json podspecs parse are captured too.
-    t.assert.ok(core.files['sdks/hermes-engine/hermes-engine.podspec']?.startsWith('sha512-'), 'core hermes podspec captured')
-    t.assert.ok(core.files['sdks/hermes-engine/hermes-utils.rb']?.startsWith('sha512-'), 'the Ruby helper a podspec requires is captured')
-    t.assert.equal(lock.formats['node_modules/react-native/sdks/hermes-engine/hermes-utils.rb'], 'ruby') // a .rb helper is code
-    t.assert.ok(core.files['package.json']?.startsWith('sha512-'), 'core package.json (parsed by podspecs) captured')
-    t.assert.equal(lock.formats['node_modules/react-native/package.json'], 'json')
-    // Native build inputs across the tree are captured: Yoga sources + cmake, the CocoaPods scripts,
-    // and the Hermes version marker.
-    for (const f of ['ReactCommon/yoga/CMakeLists.txt', 'ReactCommon/yoga/yoga/Yoga.cpp', 'ReactCommon/yoga/cmake/yoga.cmake', 'scripts/react_native_pods.rb', 'scripts/react-native-xcode.sh', 'sdks/.hermesversion']) {
-      t.assert.ok(core.files[f]?.startsWith('sha512-'), `expected core include ${f} to be captured`)
-    }
-    // C++ source, the CocoaPods Ruby script, CMake files, and the shell script are all code, each
-    // under its own tag from the ONE shared classifier (a .sh is 'shell', like gradlew).
-    t.assert.equal(lock.formats['node_modules/react-native/ReactCommon/yoga/yoga/Yoga.cpp'], 'cpp')
-    t.assert.equal(lock.formats['node_modules/react-native/scripts/react_native_pods.rb'], 'ruby')
-    t.assert.equal(lock.formats['node_modules/react-native/ReactCommon/yoga/CMakeLists.txt'], 'cmake') // matched by basename
-    t.assert.equal(lock.formats['node_modules/react-native/ReactCommon/yoga/cmake/yoga.cmake'], 'cmake')
-    t.assert.equal(lock.formats['node_modules/react-native/scripts/react-native-xcode.sh'], 'shell') // a .sh script is shell code (unified vocab)
-    // Core native source ANYWHERE in the tree is now captured (previously only vetted dirs were).
-    t.assert.ok(core.files['React/RCTBridge.m']?.startsWith('sha512-'), 'core ObjC source is captured')
-    t.assert.equal(lock.formats['node_modules/react-native/React/RCTBridge.m'], 'objc')
-    t.assert.ok(core.files['React/Base/RCTBridgeModule.h']?.startsWith('sha512-'), 'the core header every native module imports is captured')
-    t.assert.equal(lock.formats['node_modules/react-native/React/Base/RCTBridgeModule.h'], 'c-header')
-    // A `.js` build script the walk skips is force-included as code via RN_CORE_INCLUDE_FILES.
-    t.assert.ok(core.files['sdks/hermes-engine/utils/replace_hermes_version.js']?.startsWith('sha512-'), 'the hermes .js build script is force-included')
-    t.assert.equal(lock.formats['node_modules/react-native/sdks/hermes-engine/utils/replace_hermes_version.js'], 'commonjs')
-    // ...but NOT core's app-graph JS, an ordinary `.js` not on the force-include list, or a prebuilt binary.
-    t.assert.equal(core.files['index.js'], undefined, 'core app-graph JS is not captured')
-    t.assert.equal(core.files['scripts/build.js'], undefined, 'an ordinary .js not on the force-include list is skipped')
-    t.assert.equal(core.files['sdks/hermesc/linux64-bin/hermesc'], undefined, 'core prebuilt extensionless hermesc binary is not captured')
-  }))
-
-  test('native modules: frozen verifies the native surface and rejects a tampered native source', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    writeReactNativeCli(tmp)
-    writeNativeDep(tmp, 'react-native-native-lib')
-    const base = { EXODUS_STASIS_SCOPE: 'full', __FAKE_NATIVE_DEPS: JSON.stringify(['react-native-native-lib']) }
-
-    let r = await run('src/entry.js', { cwd: tmp, env: { ...base, EXODUS_STASIS_LOCK: 'add' } })
-    t.assert.equal(r.status, 0, `capture stderr: ${r.stderr}`)
-    r = await run('src/entry.js', { cwd: tmp, env: { ...base, EXODUS_STASIS_LOCK: 'frozen' } })
-    t.assert.equal(r.status, 0, `frozen must pass on captured native sources; stderr: ${r.stderr}`)
-
-    // Native sources go through the same addFile path as graph modules, so tampering one after
-    // capture must fail a frozen run closed -- the very reason to attest them (prune safety).
-    writeFileSync(join(tmp, 'node_modules', 'react-native-native-lib', 'ios', 'RNThing.m'), '// tampered\n')
-    r = await run('src/entry.js', { cwd: tmp, env: { ...base, EXODUS_STASIS_LOCK: 'frozen' } })
-    t.assert.notEqual(r.status, 0, 'tampered native source must be rejected')
-    t.assert.match(r.stderr, /ERR_ASSERTION|sha512-/)
-  }))
-
-  test('native modules: a failing react-native config aborts capture (fail-closed, no silent under-attest)', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    writeReactNativeCli(tmp)
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full', __FAKE_RN_FAIL: 'exit' },
+    await passes(t, tmp, { lock: 'add', graph: { deps: { 'src/entry.js': { '@exodus/react-native-payments': `${pkg}/lib/index.js` } } } })
+    t.assert.deepStrictEqual(carriedOf(t, lockOf(tmp), pkg), {
+      'package.json': 'json',
+      'lib/index.js': 'generic-javascript',
+      'lib/ios/ReactNativePayments.podspec': 'podspec',
+      'lib/ios/ReactNativePayments.m': 'objc',
     })
-    t.assert.notEqual(r.status, 0, 'capture must abort when react-native config fails rather than under-attest')
-    t.assert.match(r.stderr, /react-native config/)
-    // A garbage (unparseable) config output must abort too.
-    const r2 = await run('src/entry.js', {
-      cwd: tmp,
-      env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full', __FAKE_RN_FAIL: 'garbage' },
-    })
-    t.assert.notEqual(r2.status, 0, 'unparseable config output must abort capture')
-    t.assert.match(r2.stderr, /parse 'react-native config'/)
   }))
 
-  test('native modules: a reached but NON-autolinked native module (podspec under lib/ios) is captured', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    writeReactNativeCli(tmp)
-    // Manually-integrated native module (à la @exodus/react-native-payments): imported JS, a podspec
-    // + native source under a non-standard lib/ios dir, and NOT reported by autolinking.
-    const dep = join(tmp, 'node_modules', '@exodus', 'react-native-payments')
-    mkdirSync(join(dep, 'lib', 'ios'), { recursive: true })
-    writeFileSync(join(dep, 'package.json'), JSON.stringify({ name: '@exodus/react-native-payments', version: '1.0.0' }))
-    writeFileSync(join(dep, 'lib', 'index.js'), 'module.exports = 1\n')
-    writeFileSync(join(dep, 'lib', 'ios', 'ReactNativePayments.podspec'), "Pod::Spec.new { |s| s.name = 'ReactNativePayments' }\n")
-    writeFileSync(join(dep, 'lib', 'ios', 'ReactNativePayments.m'), '@implementation ReactNativePayments @end\n')
-
-    // config reports NO native deps (autolinking misses it) -- only reactNativePath; the module is
-    // reached purely through the JS graph edge below.
-    const graph = {
-      modules: [
-        { path: 'src/entry.js', deps: [['@exodus/react-native-payments', 'node_modules/@exodus/react-native-payments/lib/index.js']] },
-        { path: 'node_modules/@exodus/react-native-payments/lib/index.js', deps: [] },
-      ],
-    }
-    const r = await run('src/entry.js', { cwd: tmp, graph, env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full' } })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    const mod = lock.modules['node_modules/@exodus/react-native-payments']
-    t.assert.ok(mod, 'the reached, non-autolinked native module is captured')
-    t.assert.ok(mod.files['lib/ios/ReactNativePayments.podspec']?.startsWith('sha512-'), 'its podspec (under lib/ios) is captured')
-    t.assert.ok(mod.files['lib/ios/ReactNativePayments.m']?.startsWith('sha512-'), 'its native source (under lib/ios) is captured')
-    t.assert.equal(lock.formats['node_modules/@exodus/react-native-payments/lib/ios/ReactNativePayments.podspec'], 'podspec')
-    t.assert.equal(lock.formats['node_modules/@exodus/react-native-payments/lib/ios/ReactNativePayments.m'], 'objc') // ObjC is code
-  }))
-
-  test('native modules: no react-native CLI installed -> native capture is skipped, capture still succeeds', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    // Deliberately do NOT install a react-native CLI: a non-RN Metro build has nothing native.
-    const r = await run('src/entry.js', { cwd: tmp, env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full' } })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.deepStrictEqual(lock.modules, {}, 'no native modules attested when the RN CLI is absent')
-  }))
-
-  test('native modules: `stasis bundle --metro` carries the same native inputs the capture attests', withTmp(async (t, tmp) => {
-    // The two share the walk (metro-native.js): an autolinked dep nothing imports, found by the
-    // capture through `react-native config` and by the static build through the app's package.json,
-    // and react-native core, carry the same files in the same formats, outside ios/ and android/ too.
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    writeReactNativeCli(tmp)
-    writeNativeDep(tmp, 'react-native-native-lib')
-    const pkg = JSON.parse(readFileSync(join(tmp, 'package.json'), 'utf8'))
-    writeFileSync(join(tmp, 'package.json'), JSON.stringify({ ...pkg, dependencies: { 'react-native': '*', 'react-native-native-lib': '*' } }))
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full', __FAKE_NATIVE_DEPS: JSON.stringify(['react-native-native-lib']) },
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
+  test('native modules: `stasis bundle --metro` carries the same native inputs the capture attests', async (t) => {
+    // The two share the walk (metro-native.js), but find the dependency nothing imports each its own way: the capture
+    // through `react-native config`, the static build through the app's package.json.
+    const native = join(captured, 'native')
+    const lock = lockOf(native)
     // In add: the stasis.lock.json the run wrote attests no file of the bundler's, which the static build carries.
-    const bundle = await buildBundle({ cwd: tmp, entries: ['src/entry.js'], metro: true, platforms: ['ios', 'android'], env: { ...process.env, EXODUS_STASIS_LOCK: 'add' } })
+    const bundle = await buildBundle({ cwd: native, entries: ['src/entry.js'], metro: true, platforms: ['ios', 'android'], env: { ...process.env, EXODUS_STASIS_LOCK: 'add' } })
     // What the static build carries as the bundler's (React Native's CLI, cli.js) aside: this run isn't one of it.
     const bundler = new Set(bundle.reason['bundle:metro:build'])
-    for (const dir of ['node_modules/react-native-native-lib', 'node_modules/react-native']) {
-      const captured = Object.keys(lock.modules[dir].files).toSorted()
-      t.assert.deepStrictEqual(Object.keys(bundle.modules.get(dir).files).filter((f) => !bundler.has(`${dir}/${f}`)).toSorted(), captured, dir)
-      for (const f of captured) t.assert.equal(bundle.formats.get(`${dir}/${f}`), lock.formats[`${dir}/${f}`], `${dir}/${f}`)
+    for (const dir of [NATIVE_LIB, RN_CORE]) {
+      const files = Object.keys(bundle.modules.get(dir).files).filter((file) => !bundler.has(`${dir}/${file}`))
+      t.assert.deepStrictEqual(Object.fromEntries(files.map((file) => [file, bundle.formats.get(`${dir}/${file}`)])), carriedOf(t, lock, dir), dir)
     }
-    // Among them, the dep's files outside ios/ and android/, and the codegen sources of each, React
-    // Native's named in `libraries`.
-    t.assert.equal(bundle.formats.get('node_modules/react-native-native-lib/fastlane/Fastfile'), 'fastlane')
-    t.assert.ok(lock.modules['node_modules/react-native-native-lib'].files['src/spec/NativeThing.ts'])
-    t.assert.ok(lock.modules['node_modules/react-native'].files['src/private/specs/NativeCoreThing.js'])
-    t.assert.equal(lock.modules['node_modules/react-native'].files['linked/spec/NativeLinked.js'], undefined, 'none through a symlink')
-    t.assert.equal(lock.modules['node_modules/react-native'].files['react-native.config.js'], undefined, 'no config as a spec')
-    t.assert.ok(!bundle.reason['bundle:metro'].includes('node_modules/react-native/react-native.config.js'), 'carried as a config, the bundler\'s')
-  }))
+    t.assert.ok(!bundle.reason['bundle:metro'].includes(`${RN_CORE}/react-native.config.js`), 'carried as a config, the bundler\'s')
+  })
 
-  test('native modules: a native dep whose JS is imported is captured once; its native surface is still added', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    writeReactNativeCli(tmp)
-    writeNativeDep(tmp, 'react-native-native-lib')
-
-    const graph = {
-      modules: [
-        { path: 'src/entry.js', deps: [['react-native-native-lib', 'node_modules/react-native-native-lib/src/index.js']] },
-        { path: 'node_modules/react-native-native-lib/src/index.js', deps: [] },
-      ],
-    }
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      graph,
-      env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full', __FAKE_NATIVE_DEPS: JSON.stringify(['react-native-native-lib']) },
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    const files = lock.modules['node_modules/react-native-native-lib'].files
-    // The imported JS is attested via the graph as CODE (not skipped, not double-recorded).
-    t.assert.ok(files['src/index.js']?.startsWith('sha512-'), 'imported dep JS attested via the graph')
-    t.assert.equal(lock.formats['node_modules/react-native-native-lib/src/index.js'], 'generic-javascript')
-    // The native pass still adds the native build-input surface alongside it.
-    t.assert.ok(files['react-native-native-lib.podspec']?.startsWith('sha512-'), 'podspec attested by the native pass')
-    t.assert.ok(files['ios/RNThing.m']?.startsWith('sha512-'), 'native source attested by the native pass')
-  }))
-
-  // ----- Metro-specific: serializer wiring, preModules, virtual modules -----------------
-
-  const POLYFILL_GRAPH = {
-    modules: FULL_GRAPH.modules,
-    // Models Metro's prepended runtime/polyfills -- a real on-disk file the customSerializer
-    // receives as `preModules` (created by the tests via writeFileSync).
-    preModules: [{ path: 'runtime/polyfill.js', deps: [] }],
-  }
-  const writePolyfill = (tmp) => {
-    mkdirSync(join(tmp, 'runtime'))
-    writeFileSync(join(tmp, 'runtime', 'polyfill.js'), 'globalThis.__polyfilled = true\n')
-  }
-
-  test('customSerializer captures the graph and delegates to the base serializer for output', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full', STASIS_TEST_METRO_MODE: 'customSerializer' },
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    // Base serializer's output round-trips through the wrapper (proves delegation).
-    t.assert.match(r.stdout, /stasis base: 2 modules/)
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.ok(lock.sources['.'].files['src/hello.js'].startsWith('sha512-'))
-  }))
-
-  test('customSerializer captures preModules (polyfills/runtime), not just the app graph', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    writePolyfill(tmp)
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full', STASIS_TEST_METRO_MODE: 'customSerializer' },
-      graph: POLYFILL_GRAPH,
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    t.assert.match(r.stdout, /1 preModules/, 'the preModule was forwarded to the base serializer')
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.ok(lock.sources['.'].files['runtime/polyfill.js'].startsWith('sha512-'), 'preModule is hash-attested')
-    t.assert.ok(lock.sources['.'].files['src/entry.js'].startsWith('sha512-'), 'app graph still attested')
-  }))
-
-  test('serializerHook does not see preModules (documented lower coverage)', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    writePolyfill(tmp)
-
-    // Metro never passes preModules to experimentalSerializerHook, so the helper's hook path
-    // doesn't forward them and the polyfill stays unattested -- the tradeoff that makes
-    // withStasis/customSerializer the recommended surface.
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full', STASIS_TEST_METRO_MODE: 'hook' },
-      graph: POLYFILL_GRAPH,
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.equal(lock.sources['.'].files['runtime/polyfill.js'], undefined, 'hook path leaves preModules unattested')
-    t.assert.ok(lock.sources['.'].files['src/entry.js'].startsWith('sha512-'), 'app graph still attested')
-  }))
-
-  test('withStasis wires customSerializer, wraps the existing one, and captures graph + preModules', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-    writePolyfill(tmp)
-
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full', STASIS_TEST_METRO_MODE: 'withStasis' },
-      graph: POLYFILL_GRAPH,
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    // The existing base customSerializer still produced the bundle output (delegation).
-    t.assert.match(r.stdout, /stasis base: 2 modules, 1 preModules/)
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.ok(lock.sources['.'].files['runtime/polyfill.js'].startsWith('sha512-'), 'preModule attested via withStasis')
-    t.assert.ok(lock.sources['.'].files['src/hello.js'].startsWith('sha512-'))
-  }))
-
-  test('virtual / unresolved graph entries are skipped (no disk-backed file, no edge)', withTmp(async (t, tmp) => {
-    cpSync(fullFixture, tmp, { recursive: true })
-    rmSync(join(tmp, 'stasis.lock.json'))
-
-    // The graph carries a synthetic module whose path doesn't exist on disk, plus an
-    // unresolved edge (target null). Both must be silently skipped, leaving only the
-    // real entry + hello.js captured.
-    const r = await run('src/entry.js', {
-      cwd: tmp,
-      env: { EXODUS_STASIS_LOCK: 'add', EXODUS_STASIS_SCOPE: 'full' },
-      graph: {
-        modules: [
-          { path: 'src/entry.js', deps: [['./hello.js', 'src/hello.js'], ['virtual:polyfill', null]] },
-          { path: 'src/hello.js', deps: [] },
-          { path: 'virtual:does-not-exist.js', deps: [] },
-        ],
-      },
-    })
-    t.assert.equal(r.status, 0, `stderr: ${r.stderr}`)
-    const lock = JSON.parse(readFileSync(join(tmp, 'stasis.lock.json'), 'utf-8'))
-    t.assert.deepStrictEqual(Object.keys(lock.sources['.'].files).toSorted(), ['src/entry.js', 'src/hello.js'])
-    // Only the real, resolved code edge is attested.
-    t.assert.deepStrictEqual(lock.imports[METRO_KEY]['src/entry.js'], { './hello.js': 'src/hello.js' })
+  test('native modules: a native dep whose JS is imported is captured once; its native surface is still added', withFresh(async (t, tmp) => {
+    writeTree(tmp, { ...nativeLibTree, ...rnTree({ 'react-native-native-lib': { ios: {}, android: {} } }) })
+    await passes(t, tmp, { lock: 'add', graph: { deps: { 'src/entry.js': { 'react-native-native-lib': `${NATIVE_LIB}/src/index.js` } } } })
+    t.assert.deepStrictEqual(carriedOf(t, lockOf(tmp), NATIVE_LIB), { ...formatsOf(NATIVE_LIB_CARRIED), 'src/index.js': 'generic-javascript' })
   }))
 
   test('real-Metro contract smoke test (ReadOnlyGraph / customSerializer / transformer)', { skip: 'metro is not a dependency; see comment' }, () => {
-    // Every metro test above drives a hand-built MOCK of Metro's graph + transformer, because
-    // Metro is intentionally NOT a dependency (matching stasis-core's zero-dep stance). The
-    // mock is hardened (dependencies keyed by a synthetic opaque key, not the specifier; shapes
-    // documented against real Metro versions) and the plugin reads only `.values()` +
-    // `dep.data.name`, but nothing here exercises Metro's ACTUAL ReadOnlyGraph, customSerializer
-    // signature, preModules arg, or transformer(config, projectRoot, filename, data, options)
-    // contract -- so a future Metro that changes any of those would not be caught by CI.
-    //
-    // To pin the contract against reality (fast-follow): add `metro` as a devDependency and,
-    // gated on it resolving, run a real `metro build` over a fixture with BOTH halves wired
-    // (`withStasis(config)` wires the transformer too) -- once to capture, then
-    // again with EXODUS_STASIS_BUNDLE=load on the same config -- asserting the lockfile/bundle
-    // round-trips. The mock is the verified surface today.
+    // Nothing here runs a real Metro, so CI would miss one that changes its ReadOnlyGraph, or how it calls a
+    // customSerializer or a transformer. With `metro` a devDependency, this would build a fixture with
+    // withStasis(config), once to capture and once with EXODUS_STASIS_BUNDLE=load.
   })
 })

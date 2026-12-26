@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { NPM_TOKEN_VARS } from '../stasis/src/cmd/tokens.js'
+import { writeTree } from './files.helper.js'
 
 // The npm token variables of process.env, in NPM_TOKEN_VARS's order.
 export const npmTokenVars = () => NPM_TOKEN_VARS.map((name) => process.env[name])
@@ -19,16 +20,12 @@ export function withoutNpmTokenVars(t) {
   })
 }
 
-// A home of its own, removed after the test `t`, whose ~/.npmrc is `npmrc` (a string, or bytes),
-// and ~/.audit/config.json `audit` (a string, else as JSON), each where given. -> its path
-export async function tokenHome(t, { npmrc, audit } = {}) {
-  const home = await mkdtemp(join(tmpdir(), 'stasis-tokens-'))
-  t.after(() => rm(home, { recursive: true, force: true }))
-  if (npmrc !== undefined) await writeFile(join(home, '.npmrc'), npmrc)
-  if (audit !== undefined) {
-    await mkdir(join(home, '.audit'))
-    await writeFile(join(home, '.audit', 'config.json'), typeof audit === 'string' ? audit : `${JSON.stringify(audit)}\n`)
-  }
+// A home of its own, removed after the test `t`, whose ~/.npmrc is `npmrc` and ~/.audit/config.json `audit`, as
+// writeTree() takes them, each where given. -> its path
+export function tokenHome(t, { npmrc, audit } = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'stasis-tokens-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  writeTree(home, { '.npmrc': npmrc, '.audit/config.json': audit })
   return home
 }
 

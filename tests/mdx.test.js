@@ -1,22 +1,15 @@
 import { test } from 'node:test'
 import { createRequire } from 'node:module'
-import { spawn } from 'node:child_process'
-import { once } from 'node:events'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { brotliDecompressSync } from 'node:zlib'
+import { join } from 'node:path'
 
-import { Bundle } from '@exodus/stasis-core/bundle'
 import { classifyExtension, classifyFormat } from '@exodus/stasis-core/util'
 import { buildBundle } from '../stasis/src/cmd/bundle.js'
 import { parseMdx } from '../stasis/src/mdx.js'
-import { writeProject } from './fixture-archive.helper.js'
-import { json } from './vfs-bundle-github.helper.js'
+import { readBundle, repoPath, writeTree } from './files.helper.js'
+import { runCliSync } from './spawn.helper.js'
 import { withTmp } from './tmp.helper.js'
 
-const stasisDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'stasis')
-const oxc = createRequire(join(stasisDir, 'package.json'))('oxc-parser')
+const oxc = createRequire(repoPath('stasis', 'package.json'))('oxc-parser')
 const parse = (source) => {
   const parsed = oxc.parseSync('doc.mdx', source, { sourceType: 'module', lang: 'jsx' })
   return { parsed, errors: parsed.errors.filter((e) => e.severity === 'Error') }
@@ -98,56 +91,47 @@ test('an MDX document is code, format mdx, but a resource to a bundler plugin wh
 })
 
 const app = {
-  'package.json': json({ name: 'app', version: '1.0.0', type: 'module' }),
+  'package.json': { name: 'app', version: '1.0.0', type: 'module' },
   'src/entry.js': "import Post from './post.mdx'\nexport default Post\n",
   'src/post.mdx': "import { Chart } from './chart.js'\nimport kit from 'kit'\n\n# Post\n\n<Chart data={kit} />\n",
   'src/chart.js': 'export const Chart = () => null\n',
-  'node_modules/kit/package.json': json({ name: 'kit', version: '1.0.0', exports: { import: './index.mjs', require: './index.cjs' } }),
+  'node_modules/kit/package.json': { name: 'kit', version: '1.0.0', exports: { import: './index.mjs', require: './index.cjs' } },
   'node_modules/kit/index.mjs': 'export default 1\n',
   'node_modules/kit/index.cjs': 'module.exports = 1\n',
 }
 
 test('stasis bundle follows an MDX document\'s imports as an ES module\'s, mdx in resources or not', withTmp(async (t, tmp) => {
-  writeProject(tmp, app)
-  for (const resources of [undefined, ['mdx']]) {
-    // eslint-disable-next-line no-await-in-loop
+  writeTree(tmp, app)
+  await Promise.all([undefined, ['mdx']].map(async (resources) => {
     const bundle = await buildBundle({ cwd: tmp, entries: ['src/entry.js'], resources })
     t.assert.deepStrictEqual([...bundle.sources.keys()].toSorted(), ['node_modules/kit/index.mjs', 'src/chart.js', 'src/entry.js', 'src/post.mdx'])
     t.assert.equal(bundle.formats.get('src/post.mdx'), 'mdx')
-  }
+  }))
   const direct = await buildBundle({ cwd: tmp, entries: ['src/post.mdx'] })
   t.assert.ok(direct.sources.has('src/chart.js'))
 }))
 
 test('an MDX document fails the build where its ESM doesn\'t parse or resolve, or it is no UTF-8 text', withTmp(async (t, tmp) => {
-  writeProject(tmp, { ...app, 'src/post.mdx': "import x from './gone.js'\n" })
-  await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['src/entry.js'] }), /unresolved import \.\/gone\.js from src\/post\.mdx/u)
-  writeProject(tmp, { 'src/post.mdx': 'Intro.\n\nimport the chart to draw it.\n' })
-  await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['src/entry.js'] }), /parse error in src\/post\.mdx: /u)
-  writeFileSync(join(tmp, 'src/post.mdx'), Buffer.from([0x23, 0x20, 0xFF, 0xFE]))
-  await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['src/entry.js'] }), /parse error in src\/post\.mdx: not UTF-8 text/u)
+  writeTree(tmp, app)
+  const fails = async (doc, message) => {
+    writeTree(tmp, { 'src/post.mdx': doc })
+    await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['src/entry.js'] }), message)
+  }
+  await fails("import x from './gone.js'\n", /unresolved import \.\/gone\.js from src\/post\.mdx/u)
+  await fails('Intro.\n\nimport the chart to draw it.\n', /parse error in src\/post\.mdx: /u)
+  await fails(Buffer.from([0x23, 0x20, 0xFF, 0xFE]), /parse error in src\/post\.mdx: not UTF-8 text/u)
 }))
 
-const runCli = async (args, cwd) => {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('EXODUS_STASIS_')))
-  const child = spawn(process.execPath, [join(stasisDir, 'bin', 'stasis.js'), ...args], { cwd, env })
-  child.stdin.end()
-  let stderr = ''
-  child.stderr.on('data', (d) => (stderr += d))
-  const [status] = await once(child, 'close')
-  return { status, stderr }
-}
-
-test('an MDX document `extra` carries is code too, which stasis run refuses to import', withTmp(async (t, tmp) => {
-  writeProject(tmp, {
-    'package.json': json({ name: 'app', version: '1.0.0', type: 'module' }),
+test('an MDX document `extra` carries is code too, which stasis run refuses to import', withTmp((t, tmp) => {
+  writeTree(tmp, {
+    'package.json': { name: 'app', version: '1.0.0', type: 'module' },
     'entry.js': "await import('./post.mdx')\n",
     'post.mdx': '# Post\n',
-    'stasis.config.json': json({ extra: ['post.mdx'] }),
+    'stasis.config.json': { extra: ['post.mdx'] },
   })
-  const r = await runCli(['bundle', '--output=out.br', 'entry.js'], tmp)
-  t.assert.equal(r.status, 0, r.stderr)
-  t.assert.equal(Bundle.parse(brotliDecompressSync(readFileSync(join(tmp, 'out.br'))).toString('utf8')).formats.get('post.mdx'), 'mdx')
-  const run = await runCli(['run', '--bundle=load', '--bundle-file=out.br', 'entry.js'], tmp)
+  const bundled = runCliSync(['bundle', '--output=out.br', 'entry.js'], { cwd: tmp })
+  t.assert.equal(bundled.status, 0, bundled.stderr)
+  t.assert.equal(readBundle(join(tmp, 'out.br')).formats.get('post.mdx'), 'mdx')
+  const run = runCliSync(['run', '--bundle=load', '--bundle-file=out.br', 'entry.js'], { cwd: tmp })
   t.assert.match(run.stderr, /cannot import an MDX document \('mdx'\): a bundler's MDX loader compiles it/u)
 }))

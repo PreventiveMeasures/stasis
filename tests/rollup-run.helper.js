@@ -1,124 +1,57 @@
-// Test harness: runs a rollup build with the StasisRollup plugin against the cwd as
-// the project root, then writes stasis state. Driven by tests/rollup.test.js via
-// spawn (one child per test), so each test gets a fresh State per process.
+// Test harness: a rollup build with the StasisRollup plugin, the cwd its project root, into dist/, writing the stasis
+// state after. See tests/plugin-run.helper.js for the options every such harness takes.
 //
-// Important: by default this helper constructs a preload State first (mirroring the
-// plugin's options onto it) so the plugin's resolvePluginState call lands in the
-// "reuse preload" path (rules 3/5). This matches how the plugin runs under the real
-// stasis loader, but it means env-driven and option-driven test cases here exercise
-// the unified-lockfile + reuse code path, NOT a standalone-plugin one. To exercise
-// the standalone / noop / hard-throw paths, set STASIS_TEST_PRELOAD=0 in the test's
-// env so no preload is constructed.
+// Rollup core resolves only relative and absolute specifiers and parses only JS, so the build has stand-ins for the
+// plugins a real config has beside this one (node-resolve, json, url), after StasisRollup, as it requires: capture
+// resolves through them, and an asset's loader reads the disk itself.
 //
-// Rollup core resolves only relative/absolute specifiers and parses only JS, so the
-// build includes minimal stand-ins for the sibling plugins a real config would have
-// (node-resolve, @rollup/plugin-json, an asset loader) -- wired AFTER StasisRollup,
-// the ordering the plugin requires. They also exercise the sibling-plugin chain:
-// capture resolutions flow through ctx.resolve into the shim, and asset loads read
-// the disk themselves exactly like @rollup/plugin-url would.
-//
-// Usage: node tests/rollup-run.helper.js <entry> [<entry>...]
-// STASIS_TEST_PLUGIN_OPTIONS (JSON)  -- routes through the plugin's options.
-// STASIS_TEST_PRELOAD_OPTIONS (JSON) -- overrides what the preload sees; without it
-//                                       the helper mirrors the plugin's options. Use
-//                                       this to construct a preload at one bundleFile
-//                                       and a plugin at another (rule 6 / sidecar).
-// STASIS_TEST_PRELOAD=0              -- disables the preload State entirely.
+// Usage: node tests/rollup-run.helper.js <entry>
+// STASIS_TEST_ROLLUP_EXTERNAL (JSON array) -- rollup's `external`.
 
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, extname, join, resolve } from 'node:path'
 import { rollup } from 'rollup'
 
-import { State } from '@exodus/stasis-core/state'
+import { entriesOf, jsonEnv, pluginOptions, preload, writePreload } from './plugin-run.helper.js'
 
-const entries = process.argv.slice(2)
-if (entries.length === 0) {
-  console.error('Usage: rollup-run.helper.js <entry> [...]')
-  process.exit(2)
-}
-
-const pluginOptionsRaw = process.env.STASIS_TEST_PLUGIN_OPTIONS
-const pluginOptions = pluginOptionsRaw ? JSON.parse(pluginOptionsRaw) : undefined
-
-const KNOWN_OPTION_KEYS = ['scope', 'lock', 'bundle', 'bundleFile', 'debug', 'resources']
-const preloadOptionsRaw = process.env.STASIS_TEST_PRELOAD_OPTIONS
-const preloadOverrides = preloadOptionsRaw ? JSON.parse(preloadOptionsRaw) : undefined
-const preloadOptions = { preload: true }
-const sourceForPreload = preloadOverrides ?? pluginOptions
-if (sourceForPreload) {
-  for (const k of KNOWN_OPTION_KEYS) {
-    if (sourceForPreload[k] !== undefined) preloadOptions[k] = sourceForPreload[k]
-  }
-}
-const preloadDisabled = process.env.STASIS_TEST_PRELOAD === '0'
-const _preload = preloadDisabled ? undefined : new State(process.cwd(), preloadOptions)
-
+const [entry] = entriesOf(1)
+preload()
 const { StasisRollup } = await import('../stasis/src/rollup.js')
 
-// Bare-specifier resolver stand-in (rollup core has none): main-field lookup under the
-// project's node_modules, enough for the nm fixture. Runs after StasisRollup, so at
-// capture it answers through the plugin's ctx.resolve and at bundle=load it is only
-// reached for edges the bundle does not attest.
-const nodeResolveShim = {
+// @rollup/plugin-node-resolve's, enough for the node_modules fixture. At bundle=load it is reached only for an edge the
+// bundle does not attest.
+const nodeResolve = {
   name: 'test-node-resolve',
   resolveId(source, importer) {
-    if (!importer || source.startsWith('.') || source.startsWith('/') || source.startsWith('\0')) return null
-    if (source.startsWith('node:')) return null
-    const dir = join(process.cwd(), 'node_modules', source)
-    const pkgPath = join(dir, 'package.json')
-    if (!existsSync(pkgPath)) return null
-    const target = join(dir, JSON.parse(readFileSync(pkgPath, 'utf8')).main ?? 'index.js')
-    return existsSync(target) ? target : null
+    if (!importer || source.startsWith('.')) return null
+    const dir = resolve('node_modules', source)
+    if (!existsSync(join(dir, 'package.json'))) return null
+    return join(dir, JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).main)
   },
 }
 
-// @rollup/plugin-json stand-in: same mechanics (a transform, so it consumes whatever
-// the load chain produced -- attested bytes under bundle=load included).
-const jsonShim = {
+// @rollup/plugin-json's: a transform, so of whatever the load chain gave, attested bytes under bundle=load.
+const json = {
   name: 'test-json',
-  transform(code, id) {
-    if (extname(id) !== '.json') return null
-    return { code: `export default ${code.trim()}`, map: null }
-  },
+  transform: (code, id) => (extname(id) === '.json' ? { code: `export default ${code.trim()}`, map: null } : null),
 }
 
-// STASIS_TEST_ROLLUP_ASSETS=1 -- add an @rollup/plugin-url-style asset loader for
-// png/svg/css/txt: reads the file from DISK itself (the behavior that makes attested replay
-// impossible under bundle=load) and exports a deterministic content-derived string.
-const assetShim = {
-  name: 'test-assets',
-  load(id) {
-    const ext = extname(id)
-    if (ext !== '.png' && ext !== '.svg' && ext !== '.css' && ext !== '.txt') return null
-    const bytes = readFileSync(id)
-    return `export default ${JSON.stringify(`asset:${basename(id)}:${bytes.length}`)}`
-  },
+// @rollup/plugin-url's: it reads the file from disk itself, so bundle=load can't hand it the attested bytes.
+const url = {
+  name: 'test-url',
+  load: (id) => (/\.(?:png|svg)$/u.test(id) ? `export default ${JSON.stringify(`${basename(id)}:${readFileSync(id).length}`)}` : null),
 }
-
-// STASIS_TEST_ROLLUP_EXTERNAL (JSON array) -- rollup `external` list, e.g. ["electron"],
-// so the build externalizes a non-builtin module the way a real app config would.
-const externalRaw = process.env.STASIS_TEST_ROLLUP_EXTERNAL
-const external = externalRaw ? JSON.parse(externalRaw) : undefined
-
-const plugins = [new StasisRollup(pluginOptions), nodeResolveShim, jsonShim]
-if (process.env.STASIS_TEST_ROLLUP_ASSETS === '1') plugins.push(assetShim)
 
 const bundle = await rollup({
-  input: entries.map((e) => resolve(process.cwd(), e)),
-  plugins,
-  ...(external ? { external } : {}),
+  input: resolve(entry),
+  plugins: [new StasisRollup(pluginOptions), nodeResolve, json, url],
+  external: jsonEnv('ROLLUP_EXTERNAL'),
   logLevel: 'silent',
-  onwarn: () => {},
 })
 try {
-  // STASIS_TEST_ROLLUP_OUTDIR -- when set, rollup writes its build output to this
-  // directory. Used by round-trip tests that need to compare capture-mode output
-  // against load-mode output byte-for-byte; otherwise generate in-memory only.
-  const outdir = process.env.STASIS_TEST_ROLLUP_OUTDIR
-  if (outdir) await bundle.write({ dir: outdir, format: 'es' })
-  else await bundle.generate({ format: 'es' })
+  await bundle.write({ dir: 'dist', format: 'es' })
 } finally {
   await bundle.close()
 }
 
-if (State.preload) State.preload.write()
+writePreload()

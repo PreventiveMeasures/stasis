@@ -1,13 +1,10 @@
-// posixPathEscapes is a security predicate (every parser's root-escape gate), rewritten as a
-// dependency-free segment walk so artifact-util.js loads without node:path. This differentially
-// tests the walk against the posix.normalize-based implementation it replaced, over an exhaustive
-// segment enumeration plus the adversarial forms the parsers rely on it to reject.
+// posixPathEscapes is a security predicate (every parser's root-escape gate), and walks the segments itself so that
+// artifact-util.js loads without node:path: it is held here to what posix.normalize says.
 import { posix } from 'node:path'
 import { test } from 'node:test'
 
 import { posixPathEscapes } from '@exodus/stasis-core/util'
 
-// The previous implementation, verbatim: the walk must agree with it on every input.
 const reference = (path) => {
   if (!path.includes('..') && !posix.isAbsolute(path)) return false
   const normalized = posix.normalize(path)

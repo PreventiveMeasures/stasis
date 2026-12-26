@@ -6,7 +6,8 @@ import { compress } from '@preventive/archive/compression.js'
 import { pack } from '@preventive/archive/tar.js'
 
 import { Vfs, buildGitHubBundle, buildVfsBundle, loadNodeModules } from '../stasis/src/vfs-bundle.js'
-import { HEAD, fakeClient, json, lockfile } from './vfs-bundle-github.helper.js'
+import { HEAD, fakeClient } from './vfs-bundle-github.helper.js'
+import { json, lockfile } from './vfs.helper.js'
 
 // @exodus/stasis/vfs-bundle with a `cache` store of the caller's, which @preventive/deptree keeps each
 // npm package's tarball and version document in, in place of setCacheDir's cache. Here the store

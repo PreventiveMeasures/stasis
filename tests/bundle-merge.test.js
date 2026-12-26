@@ -3,468 +3,214 @@ import { test } from 'node:test'
 import { Bundle } from '@exodus/stasis-core/bundle'
 import { Lockfile } from '@exodus/stasis-core/lockfile'
 
-// --- Bundle.merge -----------------------------------------------------------
+// A nested object as the nested Maps a Bundle and a Lockfile hold their formats and imports in.
+const mapped = (value) => (typeof value === 'object' ? new Map(Object.entries(value).map(([key, inner]) => [key, mapped(inner)])) : value)
 
-const jsBundle = ({ scope = 'full', entries, modules, formats, imports, reason } = {}) =>
-  new Bundle({
-    config: { scope },
-    entries: new Set(entries),
-    modules: new Map(modules),
-    formats: new Map(formats),
-    imports: new Map(imports),
-    reason,
-  })
+const APP = { name: 'app', version: '1.0.0' }
+
+// The app's `files` (path -> text), each an entry and an ES module unless given otherwise, beside the packages `modules`.
+const bundleOf = (files, { scope = 'full', entries = Object.keys(files), modules = {}, formats, imports = {}, reason } = {}) => new Bundle({
+  config: { scope },
+  entries: new Set(entries),
+  modules: new Map(Object.entries({ ...(Object.keys(files).length > 0 && { '.': { ...APP, files } }), ...modules })),
+  formats: mapped({ ...Object.fromEntries(Object.keys(files).map((file) => [file, 'module'])), ...formats }),
+  imports: mapped(imports),
+  reason,
+})
+const jsonOf = (artifact) => JSON.parse(artifact.serialize())
+
+// --- Bundle.merge ---
 
 test('Bundle.merge unions entries, files, formats, and imports', (t) => {
-  const a = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A', 'src/shared.js': 'S' } }]],
-    formats: [['src/a.js', 'module'], ['src/shared.js', 'module']],
-    imports: [['*', new Map([['src/a.js', new Map([['./shared.js', 'src/shared.js']])]])]],
-  })
-  const b = jsBundle({
-    entries: ['src/b.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/b.js': 'B', 'src/shared.js': 'S' } }]],
-    formats: [['src/b.js', 'module'], ['src/shared.js', 'module']],
-    imports: [['*', new Map([['src/b.js', new Map([['./shared.js', 'src/shared.js']])]])]],
-  })
-
+  const edge = { './shared.js': 'src/shared.js' }
+  const a = bundleOf({ 'src/a.js': 'A', 'src/shared.js': 'S' }, { entries: ['src/a.js'], imports: { '*': { 'src/a.js': edge } } })
+  const b = bundleOf({ 'src/b.js': 'B', 'src/shared.js': 'S' }, { entries: ['src/b.js'], imports: { '*': { 'src/b.js': edge } } })
+  const before = [a, b].map((bundle) => bundle.serialize())
   const merged = a.merge(b)
-  // Neither input is mutated.
-  t.assert.deepStrictEqual([...a.entries], ['src/a.js'])
-  t.assert.deepStrictEqual([...b.entries], ['src/b.js'])
-
-  t.assert.deepStrictEqual([...merged.entries].toSorted(), ['src/a.js', 'src/b.js'])
-  t.assert.deepStrictEqual(
-    Object.keys(merged.modules.get('.').files).toSorted(),
-    ['src/a.js', 'src/b.js', 'src/shared.js'],
-  )
-  // The identical shared file collapses to one entry (dedup, no conflict).
-  t.assert.equal(merged.modules.get('.').files['src/shared.js'], 'S')
-  t.assert.equal(merged.formats.get('src/b.js'), 'module')
-  t.assert.equal(merged.imports.get('*').get('src/a.js').get('./shared.js'), 'src/shared.js')
-  t.assert.equal(merged.imports.get('*').get('src/b.js').get('./shared.js'), 'src/shared.js')
-
-  // And the merged bundle is a valid, round-trippable artifact.
-  const parsed = Bundle.parse(merged.serialize())
-  t.assert.deepStrictEqual([...parsed.entries].toSorted(), ['src/a.js', 'src/b.js'])
+  t.assert.deepStrictEqual([a, b].map((bundle) => bundle.serialize()), before, 'neither input is mutated')
+  t.assert.deepStrictEqual(jsonOf(merged), {
+    version: Bundle.VERSION,
+    config: { scope: 'full' },
+    entries: ['src/a.js', 'src/b.js'],
+    formats: { 'src/a.js': 'module', 'src/b.js': 'module', 'src/shared.js': 'module' },
+    imports: { '*': { 'src/a.js': edge, 'src/b.js': edge } },
+    sources: { '.': { ...APP, files: { 'src/a.js': 'A', 'src/b.js': 'B', 'src/shared.js': 'S' } } },
+    modules: {},
+  })
+  t.assert.deepStrictEqual(jsonOf(Bundle.parse(merged.serialize())), jsonOf(merged))
 })
 
 test('Bundle.merge unions node_modules buckets alongside the workspace bucket', (t) => {
-  const a = jsBundle({
-    entries: ['src/a.js'],
-    modules: [
-      ['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A' } }],
-      ['node_modules/dep', { name: 'dep', version: '2.0.0', ecosystem: 'npm', files: { 'index.js': 'D' } }],
-    ],
-    formats: [['src/a.js', 'module'], ['node_modules/dep/index.js', 'commonjs']],
-  })
-  const b = jsBundle({
-    entries: ['src/b.js'],
-    modules: [
-      ['.', { name: 'app', version: '1.0.0', files: { 'src/b.js': 'B' } }],
-      ['node_modules/other', { name: 'other', version: '3.1.0', ecosystem: 'npm', files: { 'i.js': 'O' } }],
-    ],
-    formats: [['src/b.js', 'module'], ['node_modules/other/i.js', 'commonjs']],
-  })
-
-  const merged = a.merge(b)
-  t.assert.deepStrictEqual(
-    [...merged.modules.keys()].toSorted(),
-    ['.', 'node_modules/dep', 'node_modules/other'],
-  )
-  t.assert.equal(merged.modules.get('node_modules/dep').ecosystem, 'npm')
-  t.assert.equal(merged.modules.get('node_modules/dep').version, '2.0.0')
-  t.assert.equal(merged.modules.get('node_modules/other').name, 'other')
+  const dep = { name: 'dep', version: '2.0.0', ecosystem: 'npm', files: { 'index.js': 'D' } }
+  const other = { name: 'other', version: '3.1.0', ecosystem: 'npm', files: { 'i.js': 'O' } }
+  const merged = bundleOf({ 'src/a.js': 'A' }, { modules: { 'node_modules/dep': dep }, formats: { 'node_modules/dep/index.js': 'commonjs' } })
+    .merge(bundleOf({ 'src/b.js': 'B' }, { modules: { 'node_modules/other': other }, formats: { 'node_modules/other/i.js': 'commonjs' } }))
+  t.assert.deepStrictEqual([...merged.modules.keys()].toSorted(), ['.', 'node_modules/dep', 'node_modules/other'])
+  t.assert.deepStrictEqual(jsonOf(merged).modules, { 'node_modules/dep': dep, 'node_modules/other': other })
 })
 
 test('Bundle.merge is a no-op for a re-added identical file', (t) => {
-  const a = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A' } }]],
-    formats: [['src/a.js', 'module']],
-  })
-  const merged = a.merge(a)
-  t.assert.deepStrictEqual([...merged.entries], ['src/a.js'])
-  t.assert.deepStrictEqual(Object.keys(merged.modules.get('.').files), ['src/a.js'])
+  const a = bundleOf({ 'src/a.js': 'A' })
+  t.assert.deepStrictEqual(jsonOf(a.merge(a)), jsonOf(a))
 })
 
 test('Bundle.merge preserves and unions per-platform (metro) edge targets', (t) => {
-  const a = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A' } }]],
-    formats: [['src/a.js', 'module']],
-    imports: [['*', new Map([['src/a.js', new Map([
-      ['./p', new Map([['ios', 'src/p.ios.js'], ['android', 'src/p.android.js']])],
-    ])]])]],
-  })
-  const b = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A' } }]],
-    formats: [['src/a.js', 'module']],
-    imports: [['*', new Map([['src/a.js', new Map([
-      ['./q', 'src/q.js'],
-    ])]])]],
-  })
-  const merged = a.merge(b)
+  const importing = (edges) => bundleOf({ 'src/a.js': 'A' }, { imports: { '*': { 'src/a.js': edges } } })
+  const p = { ios: 'src/p.ios.js', android: 'src/p.android.js' }
+  const merged = importing({ './p': p }).merge(importing({ './q': 'src/q.js' }))
   const edges = merged.imports.get('*').get('src/a.js')
-  t.assert.deepStrictEqual([...edges.get('./p')], [['ios', 'src/p.ios.js'], ['android', 'src/p.android.js']])
-  t.assert.equal(edges.get('./q'), 'src/q.js')
+  t.assert.deepStrictEqual(edges, mapped({ './p': p, './q': 'src/q.js' }))
+  t.assert.deepStrictEqual([...edges.get('./p').keys()], ['ios', 'android'], 'in the order recorded')
 })
 
 test('Bundle.merge unions the informational reason provenance per consumer', (t) => {
-  const a = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A' } }]],
-    formats: [['src/a.js', 'module']],
-    reason: { run: ['src/a.js'] },
-  })
-  const b = jsBundle({
-    entries: ['src/b.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/b.js': 'B' } }]],
-    formats: [['src/b.js', 'module']],
-    reason: { run: ['src/b.js'], webpack: ['src/b.js'] },
-  })
-  const merged = a.merge(b)
-  t.assert.deepStrictEqual(merged.reason.run, ['src/a.js', 'src/b.js'])
-  t.assert.deepStrictEqual(merged.reason.webpack, ['src/b.js'])
+  const merged = bundleOf({ 'src/a.js': 'A' }, { reason: { run: ['src/a.js'] } })
+    .merge(bundleOf({ 'src/b.js': 'B' }, { reason: { run: ['src/b.js'], webpack: ['src/b.js'] } }))
+  t.assert.deepStrictEqual({ ...merged.reason }, { run: ['src/a.js', 'src/b.js'], webpack: ['src/b.js'] })
 })
 
 test('Bundle.merge emits reason consumers in sorted order, not merge order', (t) => {
-  // Appending the incoming side's consumers would leave the map's shape dependent on merge
-  // history; a later rewrite through state's #bundleReason (sorted) would then reshuffle it.
-  const a = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A' } }]],
-    formats: [['src/a.js', 'module']],
-    reason: { webpack: ['src/a.js'] },
-  })
-  const b = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A' } }]],
-    formats: [['src/a.js', 'module']],
-    reason: { add: ['src/a.js'] },
-  })
-  t.assert.deepStrictEqual(Object.keys(a.merge(b).reason), ['add', 'webpack'])
+  // As state's #bundleReason sorts them: a later rewrite through it would otherwise reshuffle the map.
+  const reasoned = (consumer) => bundleOf({ 'src/a.js': 'A' }, { reason: { [consumer]: ['src/a.js'] } })
+  t.assert.deepStrictEqual(Object.keys(reasoned('webpack').merge(reasoned('add')).reason), ['add', 'webpack'])
 })
 
-test('Bundle.merge throws on a scope mismatch', (t) => {
-  const full = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A' } }]],
-    formats: [['src/a.js', 'module']],
-  })
-  const nm = new Bundle({
-    config: { scope: 'node_modules' },
-    modules: new Map([['node_modules/x', { name: 'x', version: '1.0.0', files: { 'i.js': 'X' } }]]),
-    formats: new Map([['node_modules/x/i.js', 'commonjs']]),
-  })
-  t.assert.throws(() => full.merge(nm), /scope mismatch/)
+test('Bundle.merge throws on a scope, module identity (name / version / ecosystem), content, or edge mismatch', (t) => {
+  const a = bundleOf({ 'src/a.js': 'A' })
+  const withDep = (fields) => bundleOf({ 'src/a.js': 'A' }, { modules: { 'node_modules/dep': { name: 'dep', version: '1.0.0', ecosystem: 'npm', files: { 'i.js': 'D' }, ...fields } } })
+  const importing = (target) => bundleOf({ 'src/a.js': 'A' }, { imports: { '*': { 'src/a.js': { './x': target } } } })
+  for (const [one, other, message] of [
+    [a, bundleOf({}, { scope: 'node_modules', modules: { 'node_modules/x': { name: 'x', version: '1.0.0', files: { 'i.js': 'X' } } }, formats: { 'node_modules/x/i.js': 'commonjs' } }), /scope mismatch/],
+    [withDep(), withDep({ name: 'other' }), /name mismatch/],
+    [withDep(), withDep({ version: '9.9.9' }), /version mismatch/],
+    [withDep(), withDep({ ecosystem: 'soldeer' }), /ecosystem mismatch/],
+    [bundleOf({ 'src/shared.js': 'ONE' }), bundleOf({ 'src/shared.js': 'TWO' }), /content mismatch for 'src\/shared\.js'/],
+    [importing('src/x1.js'), importing('src/x2.js'), /import '\.\/x' from 'src\/a\.js' resolves differently/],
+  ]) t.assert.throws(() => one.merge(other), message)
 })
 
-test('Bundle.merge throws on module identity conflicts (name / version / ecosystem)', (t) => {
-  const base = (mod) => jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A' } }], mod],
-    formats: [['src/a.js', 'module']],
-  })
-  const a = base(['node_modules/dep', { name: 'dep', version: '1.0.0', ecosystem: 'npm', files: { 'i.js': 'D' } }])
-  t.assert.throws(
-    () => a.merge(base(['node_modules/dep', { name: 'other', version: '1.0.0', ecosystem: 'npm', files: { 'i.js': 'D' } }])),
-    /name mismatch/,
-  )
-  t.assert.throws(
-    () => a.merge(base(['node_modules/dep', { name: 'dep', version: '9.9.9', ecosystem: 'npm', files: { 'i.js': 'D' } }])),
-    /version mismatch/,
-  )
-  t.assert.throws(
-    () => a.merge(base(['node_modules/dep', { name: 'dep', version: '1.0.0', ecosystem: 'soldeer', files: { 'i.js': 'D' } }])),
-    /ecosystem mismatch/,
-  )
-})
+// A bundle of no bytes, recording `path` alone, as a --fs capture's stat() or readdir() does.
+const recordOf = (path, format) => bundleOf({}, { formats: { [path]: format } })
 
-test('Bundle.merge throws when the same file has different bytes', (t) => {
-  const a = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/shared.js': 'ONE' } }]],
-    formats: [['src/shared.js', 'module']],
-  })
-  const b = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/shared.js': 'TWO' } }]],
-    formats: [['src/shared.js', 'module']],
-  })
-  t.assert.throws(() => a.merge(b), /content mismatch for 'src\/shared\.js'/)
-})
-
-test('Bundle.merge throws when the same file has a different format', (t) => {
-  const a = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A' } }]],
-    formats: [['src/a.js', 'module']],
-  })
-  const b = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A' } }]],
-    formats: [['src/a.js', 'commonjs']],
-  })
-  t.assert.throws(() => a.merge(b), /format conflict for 'src\/a\.js'/)
-})
-
-// --- payload-free stat records reconcile against real formats (reconcileFormat) -------------
-
-test('Bundle.merge lets a real format supersede a payload-free stat:file (either order)', (t) => {
-  const statOnly = jsBundle({ formats: [['src/a.js', 'stat:file']] }) // a --fs stat record, no bytes
-  const real = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A' } }]],
-    formats: [['src/a.js', 'module']],
-  })
-  // The weak stat record yields to the real format whichever side it merges from.
-  t.assert.equal(real.merge(statOnly).formats.get('src/a.js'), 'module', 'incoming stat yields')
-  t.assert.equal(statOnly.merge(real).formats.get('src/a.js'), 'module', 'real overrides the stat record')
-})
-
-test('Bundle.parse refuses a payload-free stat record of a path it carries content for, and serialize never writes one', (t) => {
-  const files = { 'src/a.js': 'A' }
-  for (const stat of ['stat:file', 'stat:directory']) {
-    const message = `bundle: 'src/a.js' is a payload-free '${stat}' record, yet carries content`
-    const json = { version: Bundle.VERSION, config: { scope: 'full' }, entries: ['src/a.js'], formats: { 'src/a.js': stat }, imports: {},
-      sources: { '.': { name: 'app', version: '1.0.0', files } } }
-    t.assert.throws(() => Bundle.parse(JSON.stringify(json)), { message }, 'its bytes held to no format, refused')
-    const built = jsBundle({ entries: ['src/a.js'], modules: [['.', { name: 'app', version: '1.0.0', files }]], formats: [['src/a.js', stat]] })
-    t.assert.throws(() => built.serialize(), { message })
-    // In a dependency's bucket too.
-    const dependency = { ...json, sources: { '.': { name: 'app', version: '1.0.0', files } }, formats: { 'src/a.js': 'module', 'node_modules/dep/index.js': stat },
-      modules: { 'node_modules/dep': { name: 'dep', version: '1.0.0', files: { 'index.js': 'D' } } } }
-    t.assert.throws(() => Bundle.parse(JSON.stringify(dependency)), { message: message.replace('src/a.js', 'node_modules/dep/index.js') })
+test('Bundle.merge lets a real format supersede a payload-free stat record of its kind (either order)', (t) => {
+  for (const [stat, real, format] of [
+    [recordOf('src/x', 'stat:file'), bundleOf({ 'src/x': 'X' }), 'module'],
+    [recordOf('src/x', 'stat:directory'), recordOf('src/x', 'directory'), 'directory'],
+  ]) {
+    t.assert.equal(real.merge(stat).formats.get('src/x'), format, 'the incoming record yields')
+    t.assert.equal(stat.merge(real).formats.get('src/x'), format, 'the real format overrides the record')
   }
-  // A stat record of a path it carries nothing for, as a capture writes one, is as it was.
-  const recorded = jsBundle({ entries: ['src/a.js'], modules: [['.', { name: 'app', version: '1.0.0', files }]], formats: [['src/a.js', 'module'], ['src/probe.dat', 'stat:file'], ['src/zone', 'stat:directory']] })
-  t.assert.deepStrictEqual(Bundle.parse(recorded.serialize()).formats, recorded.formats)
 })
 
-test('Bundle.merge lets a real directory listing supersede a stat:directory (either order)', (t) => {
-  const statDir = jsBundle({ formats: [['src/d', 'stat:directory']] })
-  const realDir = jsBundle({ formats: [['src/d', 'directory']] })
-  t.assert.equal(statDir.merge(realDir).formats.get('src/d'), 'directory')
-  t.assert.equal(realDir.merge(statDir).formats.get('src/d'), 'directory')
+test('Bundle.merge throws on two formats of a file, a stat record and a real format of the other kind, and stat records of both', (t) => {
+  for (const [one, other] of [
+    [bundleOf({ 'src/x': 'X' }), bundleOf({ 'src/x': 'X' }, { formats: { 'src/x': 'commonjs' } })],
+    [recordOf('src/x', 'stat:file'), recordOf('src/x', 'directory')],
+    [recordOf('src/x', 'directory'), recordOf('src/x', 'stat:file')],
+    [recordOf('src/x', 'stat:directory'), bundleOf({ 'src/x': 'X' })],
+    [recordOf('src/x', 'stat:file'), recordOf('src/x', 'stat:directory')],
+  ]) t.assert.throws(() => one.merge(other), /format conflict for 'src\/x'/)
 })
 
-test('Bundle.merge keeps a stat record vs a real format of the OTHER kind fatal', (t) => {
-  // stat:file (a file) vs a real 'directory' listing -- a genuine kind conflict, not an upgrade.
-  const statFile = jsBundle({ formats: [['src/x', 'stat:file']] })
-  const realDir = jsBundle({ formats: [['src/x', 'directory']] })
-  t.assert.throws(() => statFile.merge(realDir), /format conflict for 'src\/x'/)
-  t.assert.throws(() => realDir.merge(statFile), /format conflict for 'src\/x'/)
-
-  // stat:directory (a directory) vs a real file format.
-  const statDir = jsBundle({ formats: [['src/y', 'stat:directory']] })
-  const realFile = jsBundle({
-    entries: ['src/y'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/y': 'Y' } }]],
-    formats: [['src/y', 'module']],
-  })
-  t.assert.throws(() => statDir.merge(realFile), /format conflict for 'src\/y'/)
-})
-
-test('Bundle.merge keeps a stat:file vs stat:directory kind flip fatal', (t) => {
-  const a = jsBundle({ formats: [['src/z', 'stat:file']] })
-  const b = jsBundle({ formats: [['src/z', 'stat:directory']] })
-  t.assert.throws(() => a.merge(b), /format conflict for 'src\/z'/)
-})
-
-test('Bundle.merge throws when an edge resolves to a different target', (t) => {
-  const a = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A' } }]],
-    formats: [['src/a.js', 'module']],
-    imports: [['*', new Map([['src/a.js', new Map([['./x', 'src/x1.js']])]])]],
-  })
-  const b = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A' } }]],
-    formats: [['src/a.js', 'module']],
-    imports: [['*', new Map([['src/a.js', new Map([['./x', 'src/x2.js']])]])]],
-  })
-  t.assert.throws(() => a.merge(b), /import '\.\/x' from 'src\/a\.js' resolves differently/)
-})
-
-// --- Bundle.withReason ------------------------------------------------------
+// --- Bundle.withReason ---
 
 test('Bundle.withReason attributes every file to the consumer in the reason map', (t) => {
-  const b = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A', 'src/b.js': 'B' } }]],
-    formats: [['src/a.js', 'module'], ['src/b.js', 'module']],
-  })
-  const stamped = b.withReason('bundle')
+  const bundle = bundleOf({ 'src/a.js': 'A', 'src/b.js': 'B' })
+  const stamped = bundle.withReason('bundle')
   t.assert.deepStrictEqual({ ...stamped.reason }, { bundle: ['src/a.js', 'src/b.js'] })
-  // The original is untouched, and the file set / structure is preserved.
-  t.assert.equal(b.reason, undefined)
-  t.assert.deepStrictEqual([...stamped.sources.keys()].toSorted(), ['src/a.js', 'src/b.js'])
-  // It round-trips through serialize/parse with the reason intact.
+  t.assert.equal(bundle.reason, undefined, 'the original is untouched')
+  t.assert.deepStrictEqual(stamped.sources, bundle.sources)
   t.assert.deepStrictEqual(Bundle.parse(stamped.serialize()).reason, { bundle: ['src/a.js', 'src/b.js'] })
 })
 
 test('Bundle.withReason unions with an existing attribution instead of replacing it', (t) => {
-  const b = jsBundle({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A' } }]],
-    formats: [['src/a.js', 'module']],
-    reason: { run: ['src/a.js'] },
-  })
-  const stamped = b.withReason('bundle')
+  const stamped = bundleOf({ 'src/a.js': 'A' }, { reason: { run: ['src/a.js'] } }).withReason('bundle')
   t.assert.deepStrictEqual({ ...stamped.reason }, { run: ['src/a.js'], bundle: ['src/a.js'] })
 })
 
 test('Bundle.withReason emits a path-sorted file list, not discovery order', (t) => {
-  // Sources land in scan-traversal order (entry first here); the stamp must not preserve it, or a
-  // committed bundle's reason list reshuffles whenever an unrelated import changes the traversal.
-  const b = jsBundle({
-    entries: ['src/z.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/z.js': 'Z', 'src/a.js': 'A' } }]],
-    formats: [['src/z.js', 'module'], ['src/a.js', 'module']],
-  })
-  t.assert.deepStrictEqual({ ...b.withReason('bundle').reason }, { bundle: ['src/a.js', 'src/z.js'] })
+  // The files are in scan order: a committed bundle's list would reshuffle whenever an unrelated import changes it.
+  t.assert.deepStrictEqual({ ...bundleOf({ 'src/z.js': 'Z', 'src/a.js': 'A' }).withReason('bundle').reason }, { bundle: ['src/a.js', 'src/z.js'] })
 })
+
+// --- Bundle.parse and serialize ---
 
 test('Bundle.serialize canonicalizes reason: consumers sorted, files deduped and path-sorted', (t) => {
-  // An artifact written by an older tool may carry reason in record order; a rewrite re-sorts it
-  // like every other field instead of preserving the stale order byte-for-byte.
-  const raw = JSON.stringify({
-    version: 1,
-    config: { scope: 'full' },
-    entries: [],
-    sources: { '.': { name: 'app', version: '1.0.0', files: { 'src/a.js': 'A', 'src/b.js': 'B' } } },
-    modules: {},
-    formats: { 'src/a.js': 'module', 'src/b.js': 'module' },
-    imports: {},
-    reason: { run: ['src/b.js', 'src/a.js', 'src/b.js'], add: ['src/b.js'] },
-  })
-  const out = JSON.parse(Bundle.parse(raw).serialize())
-  t.assert.deepStrictEqual(Object.keys(out.reason), ['add', 'run'])
-  t.assert.deepStrictEqual(out.reason, { add: ['src/b.js'], run: ['src/a.js', 'src/b.js'] })
+  // As an older stasis may have written it.
+  const json = { ...jsonOf(bundleOf({ 'src/a.js': 'A', 'src/b.js': 'B' })), reason: { run: ['src/b.js', 'src/a.js', 'src/b.js'], add: ['src/b.js'] } }
+  const { reason } = jsonOf(Bundle.parse(JSON.stringify(json)))
+  t.assert.deepStrictEqual(Object.keys(reason), ['add', 'run'])
+  t.assert.deepStrictEqual(reason, { add: ['src/b.js'], run: ['src/a.js', 'src/b.js'] })
 })
 
-// --- Bundle.parse -----------------------------------------------------------
+test('Bundle.parse refuses a payload-free stat record of a path it carries content for, and serialize never writes one', (t) => {
+  const files = { 'src/a.js': 'A' }
+  const dependency = { modules: { 'node_modules/dep': { name: 'dep', version: '1.0.0', files: { 'index.js': 'D' } } } }
+  for (const stat of ['stat:file', 'stat:directory']) {
+    for (const [path, options] of [['src/a.js', {}], ['node_modules/dep/index.js', dependency]]) {
+      const message = `bundle: '${path}' is a payload-free '${stat}' record, yet carries content`
+      const { formats, ...json } = jsonOf(bundleOf(files, { ...options, formats: { [path]: 'module' } }))
+      t.assert.throws(() => Bundle.parse(JSON.stringify({ ...json, formats: { ...formats, [path]: stat } })), { message }, 'its bytes held to no format, refused')
+      t.assert.throws(() => bundleOf(files, { ...options, formats: { [path]: stat } }).serialize(), { message })
+    }
+  }
+  // One of a path it carries nothing for, as a capture writes, is as it was.
+  const recorded = bundleOf(files, { formats: { 'src/probe.dat': 'stat:file', 'src/zone': 'stat:directory' } })
+  t.assert.deepStrictEqual(Bundle.parse(recorded.serialize()).formats, recorded.formats)
+})
 
-test('Bundle.parse rejects flat-key collisions across buckets', (t) => {
-  // node_modules/a + 'b/c' and node_modules/a/b + 'c' both flatten to node_modules/a/b/c; the
-  // last-wins `sources` getter would otherwise serve one of two payloads for the same path.
-  const colliding = JSON.stringify({
-    version: 1,
-    config: { scope: 'full' },
-    entries: [],
-    sources: {},
+test('Bundle.parse rejects flat-key collisions across buckets, and accepts distinct ones of nested buckets', (t) => {
+  // node_modules/a's b/c and node_modules/a/b's c are both node_modules/a/b/c: `sources` would serve one of two payloads.
+  const nested = (files) => JSON.stringify({
+    ...jsonOf(bundleOf({ 'src/entry.js': 'x' })),
     modules: {
-      'node_modules/a': { name: 'a', version: '1.0.0', files: { 'b/c': 'PAYLOAD-1' } },
-      'node_modules/a/b': { name: 'b', version: '1.0.0', files: { c: 'PAYLOAD-2' } },
+      'node_modules/a': { name: 'a', version: '1.0.0', files: { 'b/c': 'PAYLOAD-1', 'index.js': 'y' } },
+      'node_modules/a/b': { name: 'b', version: '1.0.0', files },
     },
-    formats: { 'node_modules/a/b/c': 'commonjs' },
-    imports: {},
+    formats: { 'src/entry.js': 'module', 'node_modules/a/index.js': 'commonjs', 'node_modules/a/b/c': 'commonjs', 'node_modules/a/b/d': 'commonjs' },
   })
-  t.assert.throws(() => Bundle.parse(colliding), /duplicate file key 'node_modules\/a\/b\/c' across bundle buckets/)
+  t.assert.throws(() => Bundle.parse(nested({ c: 'PAYLOAD-2', d: 'z' })), /duplicate file key 'node_modules\/a\/b\/c' across bundle buckets/)
+  t.assert.deepStrictEqual([...Bundle.parse(nested({ d: 'z' })).sources.keys()].toSorted(), ['node_modules/a/b/c', 'node_modules/a/b/d', 'node_modules/a/index.js', 'src/entry.js'])
 })
 
-test('Bundle.parse accepts distinct flat keys from nested buckets', (t) => {
-  const legit = JSON.stringify({
-    version: 1,
-    config: { scope: 'full' },
-    entries: ['src/entry.js'],
-    sources: { '.': { name: 'app', version: '1.0.0', files: { 'src/entry.js': 'x' } } },
-    modules: { 'node_modules/a': { name: 'a', version: '1.0.0', files: { 'index.js': 'y', 'b/c.js': 'z' } } },
-    formats: { 'src/entry.js': 'module', 'node_modules/a/index.js': 'commonjs', 'node_modules/a/b/c.js': 'commonjs' },
-    imports: {},
-  })
-  t.assert.deepStrictEqual([...Bundle.parse(legit).sources.keys()].toSorted(),
-    ['node_modules/a/b/c.js', 'node_modules/a/index.js', 'src/entry.js'])
+// --- Lockfile.merge ---
+
+// Of the app's `files` (path -> hash), each an entry unless given otherwise; without imports and formats, as an old one.
+const lockOf = (files, { scope = 'full', entries = Object.keys(files), modules, imports, formats } = {}) => new Lockfile({
+  config: { scope },
+  entries: new Set(entries),
+  modules: new Map(Object.entries(modules ?? { '.': { ...APP, files } })),
+  imports: imports ? mapped(imports) : null,
+  formats: formats ? mapped(formats) : null,
 })
-
-// --- Lockfile.merge ---------------------------------------------------------
-
-const lock = ({ scope = 'full', entries, modules, imports = null, formats = null } = {}) =>
-  new Lockfile({
-    config: { scope },
-    entries: new Set(entries),
-    modules: new Map(modules),
-    imports,
-    formats,
-  })
 
 test('Lockfile.merge unions entries, modules, imports, and formats', (t) => {
-  const a = lock({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'sha512-a', 'src/shared.js': 'sha512-s' } }]],
-    imports: new Map([['*', new Map([['src/a.js', new Map([['./shared.js', 'src/shared.js']])]])]]),
-    formats: new Map([['src/a.js', 'module'], ['src/shared.js', 'module']]),
-  })
-  const b = lock({
-    entries: ['src/b.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/b.js': 'sha512-b', 'src/shared.js': 'sha512-s' } }]],
-    imports: new Map([['*', new Map([['src/b.js', new Map([['./shared.js', 'src/shared.js']])]])]]),
-    formats: new Map([['src/b.js', 'module'], ['src/shared.js', 'module']]),
-  })
-
-  const merged = a.merge(b)
-  t.assert.deepStrictEqual([...merged.entries].toSorted(), ['src/a.js', 'src/b.js'])
-  t.assert.deepStrictEqual(
-    Object.keys(merged.modules.get('.').files).toSorted(),
-    ['src/a.js', 'src/b.js', 'src/shared.js'],
-  )
-  t.assert.equal(merged.imports.get('*').get('src/b.js').get('./shared.js'), 'src/shared.js')
-  t.assert.equal(merged.formats.get('src/b.js'), 'module')
-
-  // Round-trips.
-  const reparsed = Lockfile.parse(merged.serialize())
-  t.assert.deepStrictEqual([...reparsed.entries].toSorted(), ['src/a.js', 'src/b.js'])
+  const edge = { './shared.js': 'src/shared.js' }
+  const [a, b] = ['a', 'b'].map((name) => lockOf({ [`src/${name}.js`]: `sha512-${name}`, 'src/shared.js': 'sha512-s' }, {
+    entries: [`src/${name}.js`],
+    imports: { '*': { [`src/${name}.js`]: edge } },
+    formats: { [`src/${name}.js`]: 'module', 'src/shared.js': 'module' },
+  }))
+  const merged = jsonOf(a.merge(b))
+  t.assert.deepStrictEqual(merged.entries, ['src/a.js', 'src/b.js'])
+  t.assert.deepStrictEqual(merged.sources, { '.': { ...APP, files: { 'src/a.js': 'sha512-a', 'src/b.js': 'sha512-b', 'src/shared.js': 'sha512-s' } } })
+  t.assert.deepStrictEqual(merged.imports, { '*': { 'src/a.js': edge, 'src/b.js': edge } })
+  t.assert.deepStrictEqual(merged.formats, { 'src/a.js': 'module', 'src/b.js': 'module', 'src/shared.js': 'module' })
+  t.assert.deepStrictEqual(jsonOf(Lockfile.parse(JSON.stringify(merged))), merged)
 })
 
-test('Lockfile.merge throws when the same file has a different integrity hash', (t) => {
-  const a = lock({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/shared.js': 'sha512-one' } }]],
-  })
-  const b = lock({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/shared.js': 'sha512-two' } }]],
-  })
-  t.assert.throws(() => a.merge(b), /content mismatch for 'src\/shared\.js'/)
+test('Lockfile.merge throws on another integrity hash of a file, a scope mismatch, and imports and formats that one side alone attests', (t) => {
+  const a = lockOf({ 'src/a.js': 'sha512-a' })
+  for (const [other, message] of [
+    [lockOf({ 'src/a.js': 'sha512-other' }), /content mismatch for 'src\/a\.js'/],
+    [lockOf({}, { scope: 'node_modules', modules: { 'node_modules/x': { name: 'x', version: '1.0.0', files: { 'i.js': 'sha512-x' } } } }), /scope mismatch/],
+    // Merged, what the other side attests would silently go.
+    [lockOf({ 'src/c.js': 'sha512-c' }, { imports: { '*': {} }, formats: { 'src/c.js': 'module' } }), /cannot merge imports/],
+  ]) t.assert.throws(() => a.merge(other), message)
 })
 
-test('Lockfile.merge throws on a scope mismatch', (t) => {
-  const full = lock({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'sha512-a' } }]],
-  })
-  const nm = lock({
-    scope: 'node_modules',
-    modules: [['node_modules/x', { name: 'x', version: '1.0.0', files: { 'i.js': 'sha512-x' } }]],
-  })
-  t.assert.throws(() => full.merge(nm), /scope mismatch/)
-})
-
-test('Lockfile.merge keeps both-null imports/formats null, but rejects a one-sided null', (t) => {
-  const legacy = lock({
-    entries: ['src/a.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/a.js': 'sha512-a' } }]],
-  })
-  const legacy2 = lock({
-    entries: ['src/b.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/b.js': 'sha512-b' } }]],
-  })
-  // Two legacy lockfiles (imports/formats === null) merge into a legacy lockfile.
-  const merged = legacy.merge(legacy2)
+test('Lockfile.merge keeps imports and formats null where both sides have none', (t) => {
+  const merged = lockOf({ 'src/a.js': 'sha512-a' }).merge(lockOf({ 'src/b.js': 'sha512-b' }))
   t.assert.equal(merged.imports, null)
   t.assert.equal(merged.formats, null)
-
-  // A legacy lockfile can't merge with one that attests imports/formats: that
-  // would silently drop the attestation the other side carries.
-  const attesting = lock({
-    entries: ['src/c.js'],
-    modules: [['.', { name: 'app', version: '1.0.0', files: { 'src/c.js': 'sha512-c' } }]],
-    imports: new Map([['*', new Map()]]),
-    formats: new Map([['src/c.js', 'module']]),
-  })
-  t.assert.throws(() => legacy.merge(attesting), /cannot merge imports/)
 })

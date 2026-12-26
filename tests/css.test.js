@@ -1,39 +1,18 @@
 import { test } from 'node:test'
-import { spawn } from 'node:child_process'
-import { once } from 'node:events'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { brotliDecompressSync } from 'node:zlib'
+import { readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 
-import { Bundle } from '@exodus/stasis-core/bundle'
 import { classifyExtension, classifyFormat } from '@exodus/stasis-core/util'
 import { buildBundle } from '../stasis/src/cmd/bundle.js'
 import { cssRequests, cssSpecifiers } from '../stasis/src/css.js'
 import { buildGitHubBundle } from '../stasis/src/vfs-bundle.js'
-import { fakeClient, json, lockfile } from './vfs-bundle-github.helper.js'
+import { readBundle, writeTree } from './files.helper.js'
+import { runCliSync } from './spawn.helper.js'
+import { fakeClient } from './vfs-bundle-github.helper.js'
+import { json, lockfile } from './vfs.helper.js'
 import { withTmp } from './tmp.helper.js'
 
 // A stylesheet is code, format `css`, and its imports are followed as webpack's css-loader follows them.
-
-const cli = join(dirname(fileURLToPath(import.meta.url)), '..', 'stasis', 'bin', 'stasis.js')
-
-const writeTree = (dir, files) => {
-  for (const [rel, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(dir, rel)), { recursive: true })
-    writeFileSync(join(dir, rel), content)
-  }
-}
-
-const runCli = async (args, cwd) => {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('EXODUS_STASIS_')))
-  const child = spawn(process.execPath, [cli, ...args], { cwd, env })
-  child.stdin.end()
-  let stderr = ''
-  child.stderr.on('data', (d) => (stderr += d))
-  const [status] = await once(child, 'close')
-  return { status, stderr }
-}
 
 const edgesOf = (bundle) => Object.fromEntries([...bundle.imports.get('*') ?? []].map(([parent, specs]) => [parent, Object.fromEntries(specs)]))
 
@@ -127,7 +106,7 @@ test('a stylesheet is code: format css, whatever resources says', (t) => {
 // An app whose stylesheet imports another, a package's by its `style` export and one by `~`, an image and a font by
 // url(), and a CSS module composing another; beside URLs that name no file.
 const app = {
-  'package.json': json({ name: 'app', version: '1.0.0', type: 'module' }),
+  'package.json': { name: 'app', version: '1.0.0', type: 'module' },
   'src/entry.js': "import './styles.css'\nimport styles from './button.module.css'\nexport default styles\n",
   'src/styles.css': [
     '@import "theme";',
@@ -141,10 +120,10 @@ const app = {
   'src/button.module.css': '.button { composes: base from "./base.css"; }\n',
   'src/img/bg.png': 'PNG',
   'src/fonts/f.woff2': 'WOFF2',
-  'node_modules/theme/package.json': json({ name: 'theme', version: '1.0.0', exports: { '.': { style: './theme.css', default: './index.js' } } }),
+  'node_modules/theme/package.json': { name: 'theme', version: '1.0.0', exports: { '.': { style: './theme.css', default: './index.js' } } },
   'node_modules/theme/theme.css': ':root { --c: red }\n',
   'node_modules/theme/index.js': 'export default 1\n',
-  'node_modules/kit/package.json': json({ name: 'kit', version: '1.0.0', main: 'index.js' }),
+  'node_modules/kit/package.json': { name: 'kit', version: '1.0.0', main: 'index.js' },
   'node_modules/kit/reset.css': '* { margin: 0 }\n',
 }
 
@@ -191,7 +170,7 @@ test('a stylesheet\'s miss breaks the build where it is linked eagerly, as an im
 
 test('a url() names the file its decoded path does, and one testing a feature names none', withTmp(async (t, tmp) => {
   writeTree(tmp, {
-    'package.json': json({ name: 'app', version: '1.0.0' }),
+    'package.json': { name: 'app', version: '1.0.0' },
     'entry.css': "@supports (background: url(missing.png)) { .x { background: url('./hash%23mark.svg') } }\n",
     'hash#mark.svg': '<svg/>',
   })
@@ -200,25 +179,28 @@ test('a url() names the file its decoded path does, and one testing a feature na
 }))
 
 test('a stylesheet that is no UTF-8 text fails as one that doesn\'t parse', withTmp(async (t, tmp) => {
-  writeTree(tmp, { 'package.json': json({ name: 'app', version: '1.0.0' }), 'entry.js': "require('./a.css')\n" })
-  writeFileSync(join(tmp, 'a.css'), Buffer.from([0x2E, 0x61, 0x7B, 0xFF, 0xFE, 0x7D]))
+  writeTree(tmp, {
+    'package.json': { name: 'app', version: '1.0.0' },
+    'entry.js': "require('./a.css')\n",
+    'a.css': Buffer.from([0x2E, 0x61, 0x7B, 0xFF, 0xFE, 0x7D]),
+  })
   await t.assert.rejects(buildBundle({ cwd: tmp, entries: ['entry.js'] }), /parse error in a\.css: not UTF-8 text/u)
 }))
 
-test('stasis build builds a bundle\'s stylesheets with esbuild\'s css loader, from the bundle alone', withTmp(async (t, tmp) => {
+test('stasis build builds a bundle\'s stylesheets with esbuild\'s css loader, from the bundle alone', withTmp((t, tmp) => {
   writeTree(tmp, {
-    'package.json': json({ name: 'app', version: '1.0.0', type: 'module' }),
+    'package.json': { name: 'app', version: '1.0.0', type: 'module' },
     'src/entry.js': "import './styles.css'\nconsole.log('hi')\n",
     'src/styles.css': '@import "./base.css";\n.x { background: url(./img.png) }\n.y { mask: url(\'./icons.svg#check\') }\n',
     'src/base.css': '.base { margin: 0 }\n',
     'src/img.png': 'PNG',
     'src/icons.svg': '<svg/>',
   })
-  let r = await runCli(['bundle', '--resources=png,svg', 'src/entry.js'], tmp)
-  t.assert.equal(r.status, 0, r.stderr)
+  const bundled = runCliSync(['bundle', '--resources=png,svg', 'src/entry.js'], { cwd: tmp })
+  t.assert.equal(bundled.status, 0, bundled.stderr)
   rmSync(join(tmp, 'src'), { recursive: true })
-  r = await runCli(['build', '--output=out/entry.js', '--loader=.png:file', '--loader=.svg:file', 'stasis.code.br', 'src/entry.js'], tmp)
-  t.assert.equal(r.status, 0, r.stderr)
+  const built = runCliSync(['build', '--output=out/entry.js', '--loader=.png:file', '--loader=.svg:file', 'stasis.code.br', 'src/entry.js'], { cwd: tmp })
+  t.assert.equal(built.status, 0, built.stderr)
   const css = readFileSync(join(tmp, 'out', 'entry.css'), 'utf8')
   t.assert.match(css, /\.base \{\n {2}margin: 0;\n\}/u)
   t.assert.match(css, /background: url\("\.\/img-[A-Z0-9]+\.png"\)/u)
@@ -248,15 +230,14 @@ test('github-bundle follows a stylesheet into a workspace package through its li
   t.assert.equal(edgesOf(bundle)['packages/app/src/app.css'].ui, 'packages/ui/styles/index.css')
 })
 
-test('a stylesheet an fs capture or `extra` reads is code too, with no resources entry', withTmp(async (t, tmp) => {
+test('a stylesheet an fs capture or `extra` reads is code too, with no resources entry', withTmp((t, tmp) => {
   writeTree(tmp, {
-    'package.json': json({ name: 'app', version: '1.0.0' }),
+    'package.json': { name: 'app', version: '1.0.0' },
     'entry.js': 'module.exports = 1\n',
     'print.css': '@media print { body { margin: 0 } }\n',
-    'stasis.config.json': json({ extra: ['print.css'] }),
+    'stasis.config.json': { extra: ['print.css'] },
   })
-  const r = await runCli(['bundle', '--output=out.br', 'entry.js'], tmp)
+  const r = runCliSync(['bundle', '--output=out.br', 'entry.js'], { cwd: tmp })
   t.assert.equal(r.status, 0, r.stderr)
-  const bundle = Bundle.parse(brotliDecompressSync(readFileSync(join(tmp, 'out.br'))).toString('utf8'))
-  t.assert.equal(bundle.formats.get('print.css'), 'css')
+  t.assert.equal(readBundle(join(tmp, 'out.br')).formats.get('print.css'), 'css')
 }))

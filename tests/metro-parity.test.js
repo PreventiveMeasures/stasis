@@ -1,25 +1,15 @@
 import { test } from 'node:test'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { dirname, join, relative } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { realpathSync, symlinkSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { fieldResolverFor } from '../stasis/src/cmd/bundle.js'
 import { createMetroResolver } from '../stasis/src/metro-resolver.js'
+import { writeTree } from './files.helper.js'
+import { ifMetro, metroResolverDir, shown } from './resolve-fields.helper.js'
+import { withTmp } from './tmp.helper.js'
 
-// The built-in --metro resolver against the real metro-resolver, over one generated project: every
-// case resolved under both, on every platform, from a require and from an import, must land alike.
-// metro-resolver is a workspace devDependency for these tests; each project links the installed
-// copy (its real path, so its own dependencies resolve) into its node_modules.
-const metroResolverDir = (() => {
-  try {
-    return realpathSync(dirname(createRequire(import.meta.url).resolve('metro-resolver/package.json')))
-  } catch {
-    return null
-  }
-})()
-const ifMetro = { skip: metroResolverDir ? false : 'metro-resolver not installed' }
+// The built-in --metro resolver against the real metro-resolver, over one generated project: every case resolved under
+// both, on every platform, from a require and from an import, must land alike.
 
 const nm = (pkg, files) => Object.fromEntries(Object.entries(files).map(([rel, content]) => [`node_modules/${pkg}/${rel}`, content]))
 
@@ -111,34 +101,16 @@ const CASES = [
   ['node_modules/scopeimp/sub/index.js', ['#s']],
 ]
 
-const writeProject = (root) => {
-  for (const [rel, content] of Object.entries(PROJECT)) {
-    mkdirSync(dirname(join(root, rel)), { recursive: true })
-    writeFileSync(join(root, rel), typeof content === 'string' ? content : JSON.stringify(content))
-  }
+// PROJECT in a directory of its own, with the installed metro-resolver linked into its node_modules.
+const withProject = (fn) => withTmp((t, tmp) => {
+  const root = realpathSync(tmp)
+  writeTree(root, PROJECT)
   if (metroResolverDir) symlinkSync(metroResolverDir, join(root, 'node_modules', 'metro-resolver'), 'dir')
-}
+  return fn(t, root)
+})
 
-const withProject = (fn) => (t) => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'stasis-metro-parity-')))
-  try {
-    writeProject(root)
-    return fn(t, root)
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-}
-
-// A resolution as a project-relative path, or a marker.
-const shown = (root, resolved) => {
-  if (resolved == null) return null
-  if (resolved.empty) return '<empty>'
-  if (resolved.builtin) return '<builtin>'
-  return relative(root, fileURLToPath(resolved.url)).split(/[\\/]/u).join('/')
-}
-
-// The built-in resolver as `stasis bundle --metro` builds it, and the adapter as --metro-resolver
-// does, for `platform`, each taking a `kind` ('require' or 'import') importer's conditions.
+// The built-in resolver as `stasis bundle --metro` builds it, and the adapter as --metro-resolver does, for `platform`,
+// each taking a `kind` ('require' or 'import') importer's conditions.
 const resolversFor = (root, platform) => {
   const field = fieldResolverFor(platform, { metro: true })
   const metro = metroResolverDir && createMetroResolver({ projectDir: root, platform, mainFields: field.mainFields, conditionNames: ['react-native'] })

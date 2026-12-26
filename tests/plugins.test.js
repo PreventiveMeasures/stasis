@@ -1,154 +1,94 @@
-// Direct unit coverage for the classification helpers in @exodus/stasis-core/util
-// (pathExt / parseResourcesOption / classifyExtension). They're the SINGLE classifier
-// shared by the bundler plugins (per-import, hot path) and State's `--fs` capture, so
-// the contract here -- what's 'code' vs 'resource' vs 'unknown', what the resources
-// allowlist accepts -- needs to be pinned.
+// The options the bundler plugins refuse, whichever of them is given them, and the classifier they share with State's `--fs`
+// capture: what is 'code', a 'resource' or 'unknown', and what the `resources` option takes.
 
 import { test } from 'node:test'
 
 import { CODE_EXTENSIONS, classifyExtension, parseResourcesOption, pathExt } from '@exodus/stasis-core/util'
+import { StasisEsbuild } from '@exodus/stasis-plugins/esbuild'
+import { StasisMetro } from '@exodus/stasis-plugins/metro'
+import { StasisRollup } from '@exodus/stasis-plugins/rollup'
+import { StasisWebpack } from '@exodus/stasis-plugins/webpack'
+
+// `stasis run` sets it, for plugins to find they are under one. Here they aren't, unless a test sets it.
+delete process.env.EXODUS_STASIS_LOCK
+
+for (const Plugin of [StasisEsbuild, StasisMetro, StasisRollup, StasisWebpack]) {
+  const { name } = Plugin
+  for (const [title, options, reason] of [
+    ['unknown plugin option is rejected', { lock: 'add', bogus: 'x' }, new RegExp(`^Unknown ${name} options: bogus`)],
+    ['invalid plugin option value is rejected', { lock: 'bogus' }, /^Invalid lock: bogus$/],
+    ['resources rejects code extensions', { lock: 'add', resources: ['js'] }, new RegExp(`^${name}: resources entry 'js' is a code extension`)],
+    ['resources rejects malformed entries', { lock: 'add', resources: ['../etc/passwd'] }, new RegExp(`^${name}: resources entry '../etc/passwd' is not a valid extension`)],
+    ['rule 1: plugin lockfile without preload is a hard throw', { lock: 'add' }, new RegExp(`^${name}: lockfile mode 'add' requires a stasis preload`)],
+  ]) {
+    test(`${name}: ${title}`, (t) => {
+      t.assert.throws(() => new Plugin(options), { message: reason })
+    })
+  }
+
+  test(`${name}: options conflict with env is reported`, (t) => {
+    process.env.EXODUS_STASIS_LOCK = 'add'
+    try {
+      t.assert.throws(() => new Plugin({ lock: 'frozen' }), { message: 'Config options can not override stasis env' })
+    } finally {
+      delete process.env.EXODUS_STASIS_LOCK
+    }
+  })
+}
 
 test('pathExt: lowercased dot-less extension or empty string', (t) => {
-  t.assert.equal(pathExt('foo.JS'), 'js')
-  t.assert.equal(pathExt('foo.tsx'), 'tsx')
-  t.assert.equal(pathExt('Makefile'), '', 'no extension -> empty string')
-  t.assert.equal(pathExt('.eslintrc'), 'eslintrc',
-    'leading-dot dotfile is interpreted as an extension (caller-visible quirk)')
-  // Multi-dot: only the final segment is taken. `foo.d.ts` classifies as `ts`,
-  // which means TypeScript declaration files are tracked as code (not resource).
-  t.assert.equal(pathExt('foo.d.ts'), 'ts')
-  t.assert.equal(pathExt('a/b/c.json'), 'json')
+  // Only a last segment counts, of a dotfile too.
+  const exts = { 'foo.JS': 'js', 'foo.tsx': 'tsx', Makefile: '', '.eslintrc': 'eslintrc', 'foo.d.ts': 'ts', 'a/b/c.json': 'json' }
+  t.assert.deepStrictEqual(Object.fromEntries(Object.keys(exts).map((path) => [path, pathExt(path)])), exts)
 })
 
 test('CODE_EXTENSIONS covers the JS/TS/JSON loader-format set', (t) => {
-  for (const ext of ['js', 'mjs', 'cjs', 'ts', 'jsx', 'tsx', 'json', 'mts', 'cts']) {
-    t.assert.ok(CODE_EXTENSIONS.has(ext), `expected ${ext} in CODE_EXTENSIONS`)
-  }
+  for (const ext of ['js', 'mjs', 'cjs', 'ts', 'jsx', 'tsx', 'json', 'mts', 'cts']) t.assert.ok(CODE_EXTENSIONS.has(ext), ext)
 })
 
-test('parseResourcesOption: undefined returns an empty Set', (t) => {
-  const out = parseResourcesOption('X', undefined)
-  t.assert.ok(out instanceof Set)
-  t.assert.equal(out.size, 0)
-})
+for (const [title, resources, parsed] of [
+  ['undefined returns an empty Set', undefined, []],
+  ['empty array returns an empty Set', [], []],
+  ['lowercases and strips a leading dot', ['.PNG', 'SVG'], ['png', 'svg']],
+  ['deduplicates entries silently', ['png', 'png', '.png'], ['png']],
+  ['accepts extensions and extensionless filenames', ['png', '.SVG', 'LICENSE', 'Makefile', '.eslintrc', 'license-mit', 'code_of_conduct'],
+    ['png', 'svg', 'license', 'makefile', 'eslintrc', 'license-mit', 'code_of_conduct']],
+]) {
+  test(`parseResourcesOption: ${title}`, (t) => {
+    t.assert.deepStrictEqual(parseResourcesOption('X', resources), new Set(parsed))
+  })
+}
 
-test('parseResourcesOption: empty array returns an empty Set', (t) => {
-  const out = parseResourcesOption('X', [])
-  t.assert.equal(out.size, 0)
-})
+for (const [what, values, reason] of [
+  ['non-array', ['png', { png: true }], /^X: resources must be an array of extension\/filename strings/],
+  ['non-string entries', [[42]], /^X: resources entry must be a string, got number/],
+  // A file with an extension is matched by it alone, so a dotted entry would match nothing.
+  ['dotted / whitespace / path / empty entries', [['tar.gz'], ['png '], ['a/b'], [''], ['.']], /is not a valid extension or filename/],
+  ['code extensions (already always tracked)', [['js'], ['mjs'], ['cjs'], ['ts'], ['jsx'], ['tsx'], ['json'], ['.json']], /is a code extension; remove it/],
+]) {
+  test(`parseResourcesOption: rejects ${what}`, (t) => {
+    for (const value of values) t.assert.throws(() => parseResourcesOption('X', value), { message: reason }, JSON.stringify(value))
+  })
+}
 
-test('parseResourcesOption: lowercases and strips a leading dot', (t) => {
-  const out = parseResourcesOption('X', ['.PNG', 'SVG'])
-  t.assert.deepStrictEqual([...out].toSorted(), ['png', 'svg'])
-})
-
-test('parseResourcesOption: deduplicates entries silently (Set semantics)', (t) => {
-  const out = parseResourcesOption('X', ['png', 'png', '.png'])
-  t.assert.deepStrictEqual([...out], ['png'])
-})
-
-test('parseResourcesOption: rejects non-array', (t) => {
-  t.assert.throws(
-    () => parseResourcesOption('X', 'png'),
-    /X: resources must be an array of extension\/filename strings/
-  )
-  t.assert.throws(
-    () => parseResourcesOption('X', { png: true }),
-    /X: resources must be an array of extension\/filename strings/
-  )
-})
-
-test('parseResourcesOption: rejects non-string entries', (t) => {
-  t.assert.throws(
-    () => parseResourcesOption('X', [42]),
-    /X: resources entry must be a string, got number/
-  )
-})
-
-test('parseResourcesOption: rejects dotted / whitespace / path / empty entries', (t) => {
-  // A dotted entry can't match (a file with an extension is keyed by it, not its
-  // basename); whitespace, path separators and empty strings are never valid. Dashes and
-  // underscores ARE allowed now (extensionless filenames) -- see the accept test below.
-  for (const bad of ['tar.gz', 'png ', 'a/b', '', '.']) {
-    t.assert.throws(
-      () => parseResourcesOption('X', [bad]),
-      /is not a valid extension or filename/,
-      `expected '${bad}' to be rejected`
-    )
-  }
-})
-
-test('parseResourcesOption: accepts extensions and extensionless filenames', (t) => {
-  const out = parseResourcesOption('X', ['png', '.SVG', 'LICENSE', 'Makefile', '.eslintrc', 'license-mit', 'code_of_conduct'])
-  t.assert.deepStrictEqual(
-    [...out].toSorted(),
-    ['code_of_conduct', 'eslintrc', 'license', 'license-mit', 'makefile', 'png', 'svg']
-  )
-})
-
-test('parseResourcesOption: rejects code extensions (already always tracked)', (t) => {
-  for (const code of ['js', 'mjs', 'cjs', 'ts', 'jsx', 'tsx', 'json', '.json']) {
-    t.assert.throws(
-      () => parseResourcesOption('X', [code]),
-      /is a code extension; remove it/,
-      `expected '${code}' to be rejected as a code ext`
-    )
-  }
-})
-
-test('classifyExtension: code extensions classify as "code" regardless of resources', (t) => {
-  const resources = parseResourcesOption('X', ['png'])
-  t.assert.equal(classifyExtension('src/foo.js', resources), 'code')
-  t.assert.equal(classifyExtension('foo.JSON', resources), 'code')
-  t.assert.equal(classifyExtension('a/b/c.tsx', resources), 'code')
-  // .d.ts declaration files fall under the .ts code extension (documented quirk).
-  t.assert.equal(classifyExtension('types.d.ts', resources), 'code')
-})
-
-test('classifyExtension: allowlisted extensions classify as "resource"', (t) => {
-  const resources = parseResourcesOption('X', ['png', 'svg'])
-  t.assert.equal(classifyExtension('icon.png', resources), 'resource')
-  t.assert.equal(classifyExtension('logo.SVG', resources), 'resource')
-})
-
-test('classifyExtension: an extensionless file matches a filename entry by basename', (t) => {
-  const resources = parseResourcesOption('X', ['png', 'LICENSE', 'makefile'])
-  // No extension -> keyed by basename (case-insensitive).
-  t.assert.equal(classifyExtension('proj/LICENSE', resources), 'resource')
-  t.assert.equal(classifyExtension('proj/license', resources), 'resource')
-  t.assert.equal(classifyExtension('proj/Makefile', resources), 'resource')
-  // A file WITH an extension is keyed by the extension, never the basename.
-  t.assert.equal(classifyExtension('proj/license.txt', resources), 'unknown')
-  // An undeclared extensionless file is still unknown.
-  t.assert.equal(classifyExtension('proj/AUTHORS', resources), 'unknown')
-})
-
-test('classifyExtension: .nvmrc, .ruby-version and .bundle/config are resources with no allowlist entry', (t) => {
-  const none = new Set()
-  for (const path of ['.nvmrc', 'app/.nvmrc', '.ruby-version', 'ios/.ruby-version', '.bundle/config', 'ios/.bundle/config', '.Bundle/CONFIG']) {
-    t.assert.equal(classifyExtension(path, none), 'resource', path)
-  }
-  // A bare `config` is one only in Bundler's dir.
-  for (const path of ['config', 'lib/config', 'x.bundle/config', '.bundle/config.yml', '.nvmrc.bak']) {
-    t.assert.equal(classifyExtension(path, none), 'unknown', path)
-  }
-})
-
-test('classifyExtension: anything else classifies as "unknown"', (t) => {
-  const resources = parseResourcesOption('X', ['png'])
-  t.assert.equal(classifyExtension('foo.svg', resources), 'unknown',
-    'extension not in allowlist -> unknown')
-  t.assert.equal(classifyExtension('Makefile', resources), 'unknown',
-    'no extension -> unknown')
-  t.assert.equal(classifyExtension('foo.', resources), 'unknown')
-})
-
-test('classifyExtension: never returns undefined (contract)', (t) => {
-  const resources = parseResourcesOption('X', [])
-  // A handful of pathological inputs -- the contract is 'code' / 'resource' / 'unknown',
-  // never undefined / throw.
-  for (const p of ['', '.', '..', '/', 'a', 'a.', '.a', 'a.B', '.hidden']) {
-    const r = classifyExtension(p, resources)
-    t.assert.ok(r === 'code' || r === 'resource' || r === 'unknown', `unexpected: ${r} for ${p}`)
-  }
-})
+for (const [title, resources, kinds] of [
+  ['code extensions classify as "code" regardless of resources', ['png'], { code: ['src/foo.js', 'foo.JSON', 'a/b/c.tsx', 'types.d.ts'] }],
+  ['allowlisted extensions classify as "resource"', ['png', 'svg'], { resource: ['icon.png', 'logo.SVG'] }],
+  ['an extensionless file, and only one, matches a filename entry by basename', ['png', 'LICENSE', 'makefile'], {
+    resource: ['proj/LICENSE', 'proj/license', 'proj/Makefile'],
+    unknown: ['proj/license.txt', 'proj/AUTHORS'],
+  }],
+  // A bare `config` is a resource only in Bundler's directory.
+  ['.nvmrc, .ruby-version and .bundle/config are resources with no allowlist entry', [], {
+    resource: ['.nvmrc', 'app/.nvmrc', '.ruby-version', 'ios/.ruby-version', '.bundle/config', 'ios/.bundle/config', '.Bundle/CONFIG'],
+    unknown: ['config', 'lib/config', 'x.bundle/config', '.bundle/config.yml', '.nvmrc.bak'],
+  }],
+  ['anything else classifies as "unknown"', ['png'], { unknown: ['foo.svg', 'Makefile', 'foo.', '', '.', '..', '/', 'a', 'a.', '.a', 'a.B', '.hidden'] }],
+]) {
+  test(`classifyExtension: ${title}`, (t) => {
+    const parsed = parseResourcesOption('X', resources)
+    for (const [kind, paths] of Object.entries(kinds)) {
+      for (const path of paths) t.assert.equal(classifyExtension(path, parsed), kind, path)
+    }
+  })
+}

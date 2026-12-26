@@ -1,1285 +1,733 @@
+// What a State records of the files and edges it is given, serves of them, forwards to another process, and says of who
+// brought them in.
 import { test } from 'node:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join, sep } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { brotliCompressSync, brotliDecompressSync } from 'node:zlib'
+import { readFileSync } from 'node:fs'
+import { join, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-import { State } from '@exodus/stasis-core/state'
 import { Bundle } from '@exodus/stasis-core/bundle'
-// shard.js is internal to stasis-core (no package export), like fs.js in metro-fs.test.js.
+import { State } from '@exodus/stasis-core/state'
+// shard.js is internal to stasis-core: no package export.
 import { SHARD_VERSION, serializeShard } from '../stasis-core/src/shard.js'
+import { fixturePath, readBundle, readBundleJson, writeJson } from './files.helper.js'
+import { fileURL } from './fs-state.helper.js'
+import { withTmp, withTree } from './tmp.helper.js'
 
-const root = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'state')
-const fileAbs = join(root, 'src', 'foo.js')
-const fileAbs2 = join(root, 'src', 'bar.js')
+const root = fixturePath('state')
+const foo = fileURL(root, 'src/foo.js')
+const bar = fileURL(root, 'src/bar.js')
+const FOO = 'export const a = 1\n'
+const newState = () => new State(root, { bundle: 'add' })
 
-const state = new State(root, { bundle: 'add' })
+const P = { name: 'p', version: '1.0.0' }
+const withProject = (files, fn) => withTree({ 'package.json': P, ...files }, fn)
+// States of a project in full scope: that of a run writing the lockfile alone, of a process it forked, of one writing the
+// bundle alone, and of one served by it.
+const locking = (dir, options) => new State(dir, { scope: 'full', lock: 'add', ...options })
+const inChild = (dir, options) => locking(dir, { childProcess: true, ...options })
+const bundling = (dir, options) => new State(dir, { scope: 'full', lock: 'none', bundle: 'add', ...options })
+const loading = (dir, bundleFile) => new State(dir, { scope: 'full', lock: 'none', bundle: 'load', bundleFile })
 
-test('root resolved to provided directory', (t) => {
+// Writes the bundle at `bundleFile` of `dir`'s CommonJS `entry`, `files`, and `edges` of it, [specifier, target, lookup].
+const writeBundleOf = (dir, bundleFile, { entry, files, edges }) => {
+  const state = bundling(dir, { bundleFile })
+  state.addFile(entry, { format: 'commonjs', isEntry: true })
+  for (const file of files) state.addFile(file)
+  for (const [specifier, target, lookup] of edges) state.addImport(entry, specifier, target, lookup)
+  state.write()
+}
+const missing = { code: 'ERR_MODULE_NOT_FOUND' }
+
+// Files the consumer `reason` loads or bundles; and ones the run reads through fs (--fs), as it does for a bundler.
+const record = (state, dir, reason, ...files) => {
+  for (const file of files) state.addFile(fileURL(dir, file), { format: 'module', reason })
+}
+const fsRead = (state, dir, ...files) => {
+  for (const file of files) state.addFsFile(fileURL(dir, file), readFileSync(join(dir, file)))
+}
+const reasonOf = (state) => JSON.parse(state.sourceBundle.serialize()).reason
+
+test('a State is rooted at the directory given, under its stasis.config.json', (t) => {
+  const state = newState()
   t.assert.equal(state.root, root)
+  const { scope, full, writeBundle, bundle } = state.config
+  t.assert.deepStrictEqual({ scope, full, writeBundle, bundle }, { scope: 'full', full: true, writeBundle: true, bundle: true })
 })
 
-test('config loaded from stasis.config.json', (t) => {
-  t.assert.equal(state.config.scope, 'full')
-  t.assert.equal(state.config.full, true)
-  t.assert.equal(state.config.writeBundle, true)
-  t.assert.equal(state.config.bundle, true)
+test('a new State holds nothing', (t) => {
+  const { hashes, entries, sources, resources, formats, modules, imports } = newState()
+  t.assert.deepStrictEqual({ hashes, entries, sources, resources, formats, modules, imports }, {
+    hashes: new Map(), entries: new Set(), sources: new Map(), resources: new Map(), formats: new Map(), modules: new Map(), imports: new Map(),
+  })
 })
 
-test('default collections are initialised', (t) => {
-  t.assert.ok(state.hashes instanceof Map)
-  t.assert.ok(state.entries instanceof Set)
-  t.assert.ok(state.sources instanceof Map)
-  t.assert.ok(state.resources instanceof Map)
-  t.assert.ok(state.formats instanceof Map)
-  t.assert.ok(state.modules instanceof Map)
-  t.assert.ok(state.imports instanceof Map)
-})
-
-test('absolute roundtrips a file URL to an absolute path', (t) => {
-  const url = pathToFileURL(fileAbs).toString()
-  t.assert.equal(state.absolute(url), fileAbs)
-})
-
-test('relative resolves under root', (t) => {
-  t.assert.equal(state.relative(fileAbs), `src${sep}foo.js`)
-})
-
-test('relative rejects paths outside root', (t) => {
+test('absolute() is a file URL\'s path, relative() that from the root, rejecting one outside it', (t) => {
+  const state = newState()
+  const path = join(root, 'src', 'foo.js')
+  t.assert.equal(state.absolute(foo), path)
+  t.assert.equal(state.relative(path), `src${sep}foo.js`)
   t.assert.throws(() => state.relative('/etc/passwd'))
 })
 
-test('addFile records the file, hash, source and module info', (t) => {
-  const url = pathToFileURL(fileAbs).toString()
-  state.addFile(url, { format: 'module', isEntry: true })
+test('addFile records the file, its hash, source and module, and getFile serves it', (t) => {
+  const state = newState()
+  state.addFile(foo, { format: 'module', isEntry: true })
 
-  const rel = 'src/foo.js'
-  t.assert.ok(state.hashes.has(rel))
-  t.assert.match(state.hashes.get(rel), /^sha512-/)
-  t.assert.ok(state.entries.has(rel))
-  t.assert.equal(state.formats.get(rel), 'module')
-  t.assert.equal(state.sources.get(rel), 'export const a = 1\n')
+  const hash = state.hashes.get('src/foo.js')
+  t.assert.match(hash, /^sha512-/)
+  t.assert.deepStrictEqual(state.entries, new Set(['src/foo.js']))
+  t.assert.deepStrictEqual(state.formats, new Map([['src/foo.js', 'module']]))
+  t.assert.deepStrictEqual(state.sources, new Map([['src/foo.js', FOO]]))
+  // The project's own code is no dependency, and has no `ecosystem`.
+  const { files, ...module } = state.modules.get('.')
+  t.assert.deepStrictEqual(module, { name: 'stasis-test-root', version: '1.0.0' })
+  t.assert.deepStrictEqual({ ...files }, { 'src/foo.js': hash })
 
-  // dir is dirname('package.json') === '.'
-  const module = state.modules.get('.')
-  t.assert.ok(module)
-  t.assert.equal(module.name, 'stasis-test-root')
-  t.assert.equal(module.version, '1.0.0')
-  // The workspace/top-level bucket is the project's own code, not a dependency,
-  // so it carries no `ecosystem`.
-  t.assert.equal(module.ecosystem, undefined)
-  t.assert.equal(module.files['src/foo.js'], state.hashes.get(rel))
+  t.assert.deepStrictEqual(state.getFile(foo), { source: FOO, format: 'module' })
 })
 
 test('addFile is idempotent for identical content', (t) => {
-  const url = pathToFileURL(fileAbs).toString()
-  t.assert.doesNotThrow(() => state.addFile(url, { format: 'module', isEntry: true }))
+  const state = newState()
+  const add = () => state.addFile(foo, { format: 'module', isEntry: true })
+  add()
+  t.assert.doesNotThrow(add)
 })
 
-test('getFile returns recorded source and format', (t) => {
-  const url = pathToFileURL(fileAbs).toString()
-  const { source, format } = state.getFile(url)
-  t.assert.equal(source, 'export const a = 1\n')
-  t.assert.equal(format, 'module')
+test('addFile verifies a source it is given against the disk, and reads the file where it is given none', withProject({ 'a.js': FOO }, (t, dir) => {
+  const url = fileURL(dir, 'a.js')
+  t.assert.throws(() => locking(dir).addFile(url, { source: Buffer.from('export const a = 999\n'), format: 'module' }))
+
+  const state = locking(dir)
+  state.addFile(url, { format: 'module' })
+  t.assert.deepStrictEqual(Object.keys(JSON.parse(state.lockData).sources['.'].files), ['a.js'])
+}))
+
+test('the lockfile and the bundle are JSON of what was recorded', (t) => {
+  const state = newState()
+  state.addFile(foo, { format: 'module', isEntry: true })
+  const recorded = { config: { scope: 'full' }, entries: ['src/foo.js'], modules: {}, formats: { 'src/foo.js': 'module' }, imports: {} }
+  const sources = (contents) => ({ '.': { name: 'stasis-test-root', version: '1.0.0', files: { 'src/foo.js': contents } } })
+
+  const lock = state.lockData
+  t.assert.equal(lock.at(-1), '\n')
+  t.assert.deepStrictEqual(JSON.parse(lock), { version: 0, ...recorded, sources: sources(state.hashes.get('src/foo.js')) })
+
+  const text = state.sourceBundle.serialize()
+  t.assert.equal(typeof text, 'string')
+  const { repo: _ofThisCheckout, ...bundle } = JSON.parse(text)
+  t.assert.deepStrictEqual(bundle, { version: 1, ...recorded, sources: sources(FOO) })
 })
 
-test('addImport / getImport roundtrip', (t) => {
-  const parentURL = pathToFileURL(fileAbs2).toString()
-  const childURL = pathToFileURL(fileAbs).toString()
+test('getImport serves the edge addImport recorded under the same conditions, and throws for one it did not', (t) => {
+  const state = newState()
+  state.addFile(bar, { format: 'module' })
+  state.addImport(bar, './foo.js', foo, { format: 'module' })
+  state.addImport(bar, 'foo-cond', foo, { conditions: ['node', 'import'] })
 
-  state.addFile(parentURL, { format: 'module' })
-  state.addImport(parentURL, './foo.js', childURL, { format: 'module' })
-
-  const got = state.getImport(parentURL, './foo.js')
-  t.assert.equal(got.url, childURL)
-  t.assert.equal(got.format, 'module')
-})
-
-test('addImport with conditions array stores under joined key', (t) => {
-  const parentURL = pathToFileURL(fileAbs2).toString()
-  const childURL = pathToFileURL(fileAbs).toString()
-  state.addImport(parentURL, 'foo-cond', childURL, { conditions: ['node', 'import'] })
-
+  t.assert.deepStrictEqual(state.getImport(bar, './foo.js'), { url: foo, format: 'module' })
   t.assert.ok(state.imports.has('node, import'))
-  const got = state.getImport(parentURL, 'foo-cond', { conditions: ['node', 'import'] })
-  t.assert.equal(got.url, childURL)
+  t.assert.equal(state.getImport(bar, 'foo-cond', { conditions: ['node', 'import'] }).url, foo)
+  t.assert.throws(() => state.getImport(bar, './does-not-exist.js'), { code: 'ERR_MODULE_NOT_FOUND' })
 })
 
-test('getImport throws for unknown specifier', (t) => {
-  const parentURL = pathToFileURL(fileAbs2).toString()
-  t.assert.throws(() => state.getImport(parentURL, './does-not-exist.js'))
-})
+test('addImport keeps apart the edges of one specifier by their import attributes, {} being none', (t) => {
+  const state = newState()
+  // The last two would be one key as `${name}=${value}`, joined.
+  const edges = [[undefined, 'noattr.js'], [{ type: 'json' }, 'data.json'], [{ type: 'a,b' }, 'foo.js'], [{ type: 'a', b: '' }, 'bar.js']]
+    .map(([importAttributes, file]) => [{ importAttributes }, fileURL(root, 'src', file)])
+  const none = [{ importAttributes: {} }, edges[0][1]]
+  for (const [options, url] of [...edges, none]) state.addImport(bar, './ambiguous', url, options)
 
-// --- payload-free stat records vs real formats (the weak-record priority rule) --------
-// addImport attests a resolve-hook target's format WITHOUT a byte record when the load
-// hook never fires for it (a preload-cached module -- stasis-core's own files, under a
-// bundler whose enhanced-resolve then stats them), so addFsStat cannot key its skip off
-// hashes/sources alone. The two must never conflict in EITHER order: the real format
-// always wins and the weak stat record always yields. Regression: a bare noupsert here
-// aborted whole captures -- `Conflict for "node_modules/@exodus/stasis-core/src/util.js"`,
-// 'module' vs 'stat:file'. Fresh State instances so the shared `state` above stays clean.
-
-test('addFsStat yields to a real format addImport recorded for a byte-less target', (t) => {
-  const s = new State(root, { bundle: 'add' })
-  const parentURL = pathToFileURL(fileAbs2).toString()
-  const childURL = pathToFileURL(fileAbs).toString()
-  s.addImport(parentURL, './foo.js', childURL, { format: 'module' }) // resolve-time format, no addFile
-  t.assert.ok(!s.hashes.has('src/foo.js') && !s.sources.has('src/foo.js'), 'precondition: no byte record')
-  s.addFsStat(childURL, 'file') // must neither throw nor displace 'module'
-  t.assert.equal(s.formats.get('src/foo.js'), 'module')
-})
-
-test('addImport upgrades a stat record recorded before the target was ever resolved', (t) => {
-  const s = new State(root, { bundle: 'add' })
-  const parentURL = pathToFileURL(fileAbs2).toString()
-  const childURL = pathToFileURL(fileAbs).toString()
-  s.addFsStat(childURL, 'file') // stat first (check-before-import)
-  t.assert.equal(s.formats.get('src/foo.js'), 'stat:file')
-  s.addImport(parentURL, './foo.js', childURL, { format: 'module' }) // must upgrade, not conflict
-  t.assert.equal(s.formats.get('src/foo.js'), 'module')
-})
-
-test('getImport/getFormat mask a stat record out of the loader-format channel', (t) => {
-  // A resolve-only edge (require.resolve: attested path, no bytes, no format) whose
-  // target was also stat'd: the 'stat:file' record must not surface as the edge's
-  // LOADER format -- the resolve hook returns getImport's format to Node and gates it
-  // against the executable allowlist, so leaking 'stat:file' there refused a valid
-  // resolution. The stat/probe channel (getFsStat) still sees the record.
-  const s = new State(root, { bundle: 'add' })
-  const parentURL = pathToFileURL(fileAbs2).toString()
-  const childURL = pathToFileURL(fileAbs).toString()
-  s.addFsStat(childURL, 'file')
-  s.addImport(parentURL, './foo.js', childURL, {}) // resolve-only: no format recorded
-  t.assert.equal(s.formats.get('src/foo.js'), 'stat:file', 'the record itself stays intact')
-  t.assert.equal(s.getImport(parentURL, './foo.js').format, undefined, 'getImport masks stat:*')
-  t.assert.equal(s.getFormat(childURL), undefined, 'getFormat masks stat:*')
-  t.assert.equal(s.getFsStat(childURL), 'file', 'the stat shim channel still answers')
-})
-
-test('divergent stat kinds and divergent real formats still conflict', (t) => {
-  const s = new State(root, { bundle: 'add' })
-  const parentURL = pathToFileURL(fileAbs2).toString()
-  const childURL = pathToFileURL(fileAbs).toString()
-  s.addFsStat(childURL, 'file')
-  t.assert.throws(() => s.addFsStat(childURL, 'directory'), /format conflict/) // kind flip stays fatal
-  s.addImport(parentURL, './foo.js', childURL, { format: 'module' })
-  t.assert.throws(() => s.addImport(parentURL, './foo.js', childURL, { format: 'commonjs' }), /format conflict/)
-})
-
-// CJS `require(require.resolve('./foo.js'))` (e.g. webpack's loader-runner doing
-// `require(loader.path)`) hands the resolve hook the already-resolved ABSOLUTE
-// path as the specifier. Recorded verbatim it bakes a machine-specific absolute
-// path into the lockfile/bundle as a resolution KEY; it is renormalized to a path
-// relative to the IMPORTING FILE, in both the record (addImport) and the lookup
-// (getImport).
-test('addImport renormalizes an absolute-path specifier relative to the importing file', (t) => {
-  const parentURL = pathToFileURL(fileAbs2).toString() // src/bar.js
-  const childURL = pathToFileURL(fileAbs).toString()   // src/foo.js
-  // fileAbs is the absolute on-disk path of src/foo.js -- exactly what a CJS
-  // require(require.resolve(...)) passes as the specifier.
-  state.addImport(parentURL, fileAbs, childURL, { conditions: ['require', 'node'] })
-
-  const recorded = state.imports.get('require, node').get('src/bar.js')
-  t.assert.ok(recorded.has('./foo.js'), 'absolute specifier stored as a parent-relative key')
-  t.assert.ok(!recorded.has(fileAbs), 'the machine-specific absolute path is not a key')
-  t.assert.ok(![...recorded.keys()].some((k) => k.startsWith('/')), 'no absolute key recorded')
-
-  // Looked up with the SAME absolute specifier Node passes at load time:
-  // getImport renormalizes identically, so the lookup hits the parent-relative key.
-  const got = state.getImport(parentURL, fileAbs, { conditions: ['require', 'node'] })
-  t.assert.equal(got.url, childURL)
-})
-
-test('absolute-path specifier is renormalized in both the lockfile and the bundle', (t) => {
-  const lockImports = JSON.parse(state.lockData).imports['require, node']['src/bar.js']
-  const bundleImports = JSON.parse(state.sourceBundle.serialize()).imports['require, node']['src/bar.js']
-  t.assert.deepStrictEqual(Object.keys(lockImports), ['./foo.js'], 'lockfile key is parent-relative')
-  t.assert.deepStrictEqual(Object.keys(bundleImports), ['./foo.js'], 'bundle key is parent-relative')
-})
-
-test('bare and relative specifiers are left untouched', (t) => {
-  const parentURL = pathToFileURL(fileAbs2).toString()
-  const childURL = pathToFileURL(fileAbs).toString()
-  state.addImport(parentURL, 'left-pad', childURL, { conditions: ['bare-test'] })
-  state.addImport(parentURL, './rel.js', childURL, { conditions: ['bare-test'] })
-
-  const recorded = state.imports.get('bare-test').get('src/bar.js')
-  t.assert.ok(recorded.has('left-pad'), 'bare specifier preserved verbatim')
-  t.assert.ok(recorded.has('./rel.js'), 'relative specifier preserved verbatim')
-})
-
-test('an absolute specifier outside the root is left as-is (no in-root relative form)', (t) => {
-  const parentURL = pathToFileURL(fileAbs2).toString()
-  const childURL = pathToFileURL(fileAbs).toString()
-  // A path that escapes the project root can't be renormalized; record it unchanged.
-  state.addImport(parentURL, '/etc/passwd', childURL, { conditions: ['outside-test'] })
-
-  const recorded = state.imports.get('outside-test').get('src/bar.js')
-  t.assert.ok(recorded.has('/etc/passwd'), 'out-of-root absolute specifier preserved verbatim')
-})
-
-// The real reported shape: loader-runner (under node_modules/.../lib) requires
-// several sibling loaders by absolute path. Each renormalizes to a DISTINCT
-// parent-relative key, which may contain '../' (going up from the importing
-// file) -- that's expected and fine as long as the target stayed inside the root.
-test('in-root absolute specifiers renormalize to distinct ../-prefixed keys (loader-runner shape)', (t) => {
-  const parentURL = pathToFileURL(fileAbs2).toString() // src/bar.js -> dir src/
-  for (const p of ['node_modules/a-loader/index.js', 'node_modules/b-loader/index.js']) {
-    state.addImport(parentURL, join(root, p), pathToFileURL(join(root, p)).toString(), { conditions: ['loaders'] })
-  }
-  const keys = [...state.imports.get('loaders').get('src/bar.js').keys()]
-  t.assert.deepStrictEqual(keys, ['../node_modules/a-loader/index.js', '../node_modules/b-loader/index.js'])
-  t.assert.ok(!keys.some((k) => k.startsWith('/')), 'no absolute key recorded')
-})
-
-// Keying against the importing file (not the project root) is what keeps the new
-// key collision-free: a bare/root-relative specifier never starts with '.', a
-// parent-relative one always does. So a literal 'lib/dep.js' and an absolute path
-// that points elsewhere coexist as distinct keys -- no noupsert conflict (a
-// root-relative scheme would have collapsed both onto 'lib/dep.js' and thrown).
-test('a literal specifier and a renormalized absolute specifier do not collide', (t) => {
-  const parentURL = pathToFileURL(fileAbs2).toString() // src/bar.js
-  const intoNm = pathToFileURL(join(root, 'node_modules', 'pkg', 'lib', 'dep.js')).toString()
-  const intoSrc = pathToFileURL(join(root, 'lib', 'dep.js')).toString()
-  state.addImport(parentURL, 'lib/dep.js', intoNm, { conditions: ['collide'] })
-  t.assert.doesNotThrow(() =>
-    state.addImport(parentURL, join(root, 'lib', 'dep.js'), intoSrc, { conditions: ['collide'] }))
-  const keys = [...state.imports.get('collide').get('src/bar.js').keys()].toSorted()
-  t.assert.deepStrictEqual(keys, ['../lib/dep.js', 'lib/dep.js'])
-})
-
-// The intended unification: requiring a file by its absolute path produces the
-// SAME key as importing it relatively, so the two record as one edge (same value,
-// noupsert agrees) rather than two.
-test('an absolute specifier unifies with the relative import of the same file', (t) => {
-  const parentURL = pathToFileURL(fileAbs2).toString() // src/bar.js
-  const childURL = pathToFileURL(fileAbs).toString()   // src/foo.js
-  state.addImport(parentURL, './foo.js', childURL, { conditions: ['unify'] })
-  t.assert.doesNotThrow(() =>
-    state.addImport(parentURL, fileAbs, childURL, { conditions: ['unify'] }))
-  t.assert.deepStrictEqual([...state.imports.get('unify').get('src/bar.js').keys()], ['./foo.js'])
-})
-
-// Statically-built bundles record edges under the '*' conditions key; a runtime
-// lookup under precise conditions must renormalize the absolute specifier the
-// same way and fall back to '*'.
-test('getImport wildcard fallback resolves an absolute specifier recorded under *', (t) => {
-  const parentURL = pathToFileURL(fileAbs2).toString() // src/bar.js
-  const childURL = pathToFileURL(fileAbs).toString()   // src/foo.js
-  state.addImport(parentURL, fileAbs, childURL, { conditions: '*' }) // recorded under '*' as './foo.js'
-  const got = state.getImport(parentURL, fileAbs, { conditions: ['node'] }) // 'node' misses -> '*' fallback
-  t.assert.equal(got.url, childURL)
-})
-
-test('getImport fails closed on a --metro per-platform edge, with no platform to pick one by', (t) => {
-  const parentURL = pathToFileURL(fileAbs2).toString() // src/bar.js
-  if (!state.imports.has('*')) state.imports.set('*', new Map())
-  const byParent = state.imports.get('*')
-  if (!byParent.has('src/bar.js')) byParent.set('src/bar.js', new Map())
-  byParent.get('src/bar.js').set('./platformed', new Map([['android', 'src/foo.js'], ['ios', 'src/foo.js']]))
-  t.assert.throws(() => state.getImport(parentURL, './platformed'), { code: 'ERR_STASIS_PLATFORM_SPECIFIC', message: /'\.\/platformed' from .* is platform-specific/ })
-})
-
-// End-to-end through the security-critical path: an absolute-specifier edge
-// captured into a bundle must, on a frozen reload, attest on a re-presented match
-// and fail closed on a redirect -- the resolution check (#assertAttestedResolution)
-// keys on the renormalized specifier on both sides.
-test('a frozen bundle attests an absolute-specifier edge: match passes, redirect fails closed', (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), 'stasis-abs-frozen-'))
-  t.after(() => rmSync(tmp, { recursive: true, force: true }))
-  writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'r', version: '1.0.0' }))
-  mkdirSync(join(tmp, 'node_modules', 'fakepkg'), { recursive: true })
-  writeFileSync(join(tmp, 'node_modules', 'fakepkg', 'package.json'), JSON.stringify({ name: 'fakepkg', version: '1.0.0' }))
-  writeFileSync(join(tmp, 'node_modules', 'fakepkg', 'index.js'), 'module.exports = 1\n')
-  writeFileSync(join(tmp, 'runner.cjs'), 'module.exports = 1\n')
-
-  const parentURL = pathToFileURL(join(tmp, 'runner.cjs')).toString()
-  const childAbs = join(tmp, 'node_modules', 'fakepkg', 'index.js')
-  const childURL = pathToFileURL(childAbs).toString()
-
-  // Capture: require(absolute path) recorded as a parent-relative edge, serialized to a bundle.
-  const cap = new State(tmp, { scope: 'full', bundle: 'add' })
-  cap.addFile(parentURL, { format: 'commonjs', isEntry: true })
-  cap.addFile(childURL, { format: 'commonjs' })
-  cap.addImport(parentURL, childAbs, childURL, { conditions: ['require', 'node'] })
-  writeFileSync(join(tmp, 'stasis.code.br'), brotliCompressSync(cap.sourceBundle.serialize()))
-
-  // Frozen reload: the same absolute specifier attests and resolves...
-  const frozen = new State(tmp, { scope: 'full', bundle: 'frozen' })
-  t.assert.doesNotThrow(() =>
-    frozen.addImport(parentURL, childAbs, childURL, { conditions: ['require', 'node'] }))
-  t.assert.equal(frozen.getImport(parentURL, childAbs, { conditions: ['require', 'node'] }).url, childURL)
-
-  // ...but redirecting that same specifier to a different file is rejected.
-  t.assert.throws(() =>
-    frozen.addImport(parentURL, childAbs, parentURL, { conditions: ['require', 'node'] }))
-})
-
-// A bundle=load lookup missing its exact conditions key falls back to the edge's targets under
-// every key: a lone one serves any context, and divergent ones are settled by the keys of the
-// lookup's context.
-test('bundle=load settles a divergent edge by the lookup\'s context', (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), 'stasis-context-load-'))
-  t.after(() => rmSync(tmp, { recursive: true, force: true }))
-  const fixture = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'bundle-context-diverge')
-  const url = (file) => pathToFileURL(join(fixture, file)).toString()
-  const parentURL = url('src/entry.js')
-  const cjs = url('node_modules/dual/cjs.cjs')
-  const esm = url('node_modules/dual/esm.mjs')
-  const cap = new State(fixture, { scope: 'full', bundle: 'add' })
-  cap.addFile(parentURL, { format: 'commonjs', isEntry: true })
-  cap.addFile(cjs)
-  cap.addFile(esm)
-  // As a --conditions=custom build keys them, under sets plain node never asks.
-  cap.addImport(parentURL, 'dual', cjs, { conditions: ['require', 'node', 'custom'] })
-  cap.addImport(parentURL, 'dual', esm, { conditions: ['node', 'import', 'custom'] })
-  // As a capture records a require() that its replay can look up under import conditions.
-  cap.addImport(parentURL, './captured', cjs, { conditions: ['require', 'node'] })
-  const bundleFile = join(tmp, 'stasis.code.br')
-  writeFileSync(bundleFile, brotliCompressSync(cap.sourceBundle.serialize()))
-
-  const load = new State(fixture, { scope: 'full', lock: 'none', bundle: 'load', bundleFile })
-  t.assert.equal(load.getImport(parentURL, 'dual', { conditions: ['require', 'node'] }).url, cjs)
-  t.assert.equal(load.getImport(parentURL, 'dual', { conditions: ['node', 'import'] }).url, esm)
-  t.assert.equal(load.resolveBundled(parentURL, 'dual', { conditions: ['require'] }), fileURLToPath(cjs))
-  // A lookup naming no context (the bundler plugins') can't pick one.
-  t.assert.throws(() => load.getImport(parentURL, 'dual'), { code: 'ERR_MODULE_NOT_FOUND' })
-  t.assert.equal(load.resolveBundled(parentURL, 'dual'), undefined)
-  t.assert.equal(load.getImport(parentURL, './captured', { conditions: ['node', 'import'] }).url, cjs)
-})
-
-// Where conditions decide a resolution (a bare or `#` specifier), bundle=load serves no lookup a key
-// of the other context: that is another resolution, which Node may fail. Node asks an edge under its
-// own context's conditions on every version and code path, the rest of the set varying by flag, so
-// those differences are served; a relative edge resolves alike under either context.
-test('bundle=load serves no lookup the other context\'s key where conditions decide the resolution', (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), 'stasis-context-load-'))
-  t.after(() => rmSync(tmp, { recursive: true, force: true }))
-  const fixture = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'bundle-context-miss')
-  const url = (file) => pathToFileURL(join(fixture, file)).toString()
-  const parentURL = url('src/reqonly.js')
-  const cjs = url('node_modules/reqonly/cjs.js')
-  const requireSet = ['require', 'node', 'node-addons', 'module-sync']
-  const importSet = ['node', 'import', 'module-sync', 'node-addons']
-  const cap = new State(fixture, { scope: 'full', bundle: 'add' })
-  cap.addFile(parentURL, { format: 'commonjs', isEntry: true })
-  cap.addFile(cjs)
-  for (const specifier of ['reqonly', '#internal', './relative']) cap.addImport(parentURL, specifier, cjs, { conditions: requireSet })
-  const bundleFile = join(tmp, 'stasis.code.br')
-  writeFileSync(bundleFile, brotliCompressSync(cap.sourceBundle.serialize()))
-
-  const load = new State(fixture, { scope: 'full', lock: 'none', bundle: 'load', bundleFile })
-  const missing = { code: 'ERR_MODULE_NOT_FOUND' }
-  t.assert.throws(() => load.getImport(parentURL, 'reqonly', { conditions: importSet }), missing)
-  t.assert.throws(() => load.getImport(parentURL, '#internal', { conditions: importSet }), missing)
-  t.assert.equal(load.resolveBundled(parentURL, 'reqonly', { conditions: ['import'] }), undefined)
-  // The flags Node varies the rest of a set by: --no-addons, --conditions, require(esm) turned off.
-  for (const conditions of [['require', 'node', 'module-sync'], ['require', 'node', 'node-addons', 'custom', 'module-sync'], ['require', 'node', 'node-addons']]) {
-    t.assert.equal(load.getImport(parentURL, 'reqonly', { conditions }).url, cjs)
-  }
-  t.assert.equal(load.resolveBundled(parentURL, 'reqonly', { conditions: ['require'] }), fileURLToPath(cjs))
-  // A relative edge reads no conditions, and a lookup naming none (the plugins', Metro's) takes any key.
-  t.assert.equal(load.getImport(parentURL, './relative', { conditions: importSet }).url, cjs)
-  t.assert.equal(load.getImport(parentURL, 'reqonly').url, cjs)
-})
-
-// A directory whose name merely CONTAINS `node_modules` (e.g. `foo_node_modules/`) is a workspace
-// source, not a dependency: the marker must match a full path SEGMENT. Regression for the old
-// substring-based lastIndexOf('node_modules/') that bucketed such files as phantom npm deps.
-test('a `foo_node_modules` directory is bucketed as a source, not an npm dependency', (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), 'stasis-nm-segment-'))
-  t.after(() => rmSync(tmp, { recursive: true, force: true }))
-  writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'root', version: '1.0.0' }))
-
-  // A genuine dependency under node_modules...
-  mkdirSync(join(tmp, 'node_modules', 'dep'), { recursive: true })
-  writeFileSync(join(tmp, 'node_modules', 'dep', 'package.json'), JSON.stringify({ name: 'dep', version: '1.0.0' }))
-  writeFileSync(join(tmp, 'node_modules', 'dep', 'index.js'), 'module.exports = 1\n')
-  // ...and a source dir whose name merely contains the substring `node_modules`.
-  mkdirSync(join(tmp, 'foo_node_modules', 'dep'), { recursive: true })
-  writeFileSync(join(tmp, 'foo_node_modules', 'dep', 'package.json'), JSON.stringify({ name: 'foo-dep', version: '2.0.0' }))
-  writeFileSync(join(tmp, 'foo_node_modules', 'dep', 'index.js'), 'module.exports = 2\n')
-
-  const st = new State(tmp, { scope: 'full', bundle: 'add' })
-  st.addFile(pathToFileURL(join(tmp, 'node_modules', 'dep', 'index.js')).toString(), { format: 'commonjs' })
-  st.addFile(pathToFileURL(join(tmp, 'foo_node_modules', 'dep', 'index.js')).toString(), { format: 'commonjs' })
-
-  // The genuine dependency is bucketed under node_modules and tagged `npm`.
-  t.assert.ok(st.modules.has('node_modules/dep'))
-  t.assert.equal(st.modules.get('node_modules/dep').ecosystem, 'npm')
-
-  // The impostor is a plain workspace source: its own bucket, NOT tagged as a dependency.
-  t.assert.ok(st.modules.has('foo_node_modules/dep'))
-  t.assert.equal(st.modules.get('foo_node_modules/dep').ecosystem, undefined)
-  t.assert.ok(![...st.modules].some(([, info]) => info.ecosystem === 'npm' && info.name === 'foo-dep'),
-    'the foo_node_modules source is never tagged as an npm dependency')
-})
-
-test('addImport keys by importAttributes: same specifier with vs without {type:json} are distinct', (t) => {
-  const parentURL = pathToFileURL(fileAbs2).toString()
-  const jsonURL = pathToFileURL(join(root, 'src', 'data.json')).toString()
-  const jsURL = pathToFileURL(join(root, 'src', 'noattr.js')).toString()
-
-  state.addImport(parentURL, './ambiguous', jsonURL, { importAttributes: { type: 'json' } })
-  state.addImport(parentURL, './ambiguous', jsURL)
-
-  t.assert.equal(state.getImport(parentURL, './ambiguous', { importAttributes: { type: 'json' } }).url, jsonURL)
-  t.assert.equal(state.getImport(parentURL, './ambiguous').url, jsURL)
+  t.assert.deepStrictEqual([...state.imports.keys()], ['*', '* (with: {"type":"json"})', '* (with: {"type":"a,b"})', '* (with: {"b":"","type":"a"})'])
+  for (const [options, url] of [...edges, none]) t.assert.equal(state.getImport(bar, './ambiguous', options).url, url)
 })
 
 test('addImport rejects condition strings containing "(" or ")"', (t) => {
-  // The conditions-level key suffixes attributes as ` (with: {...})`, so a condition
-  // that itself contained parens could collide with the suffix in pathological cases.
-  const parentURL = pathToFileURL(fileAbs2).toString()
-  const childURL = pathToFileURL(fileAbs).toString()
-  t.assert.throws(
-    () => state.addImport(parentURL, './x', childURL, { conditions: ['weird(cond)'] }),
-    /conditions must not contain/
-  )
+  // As a key's import attributes follow its conditions in parentheses.
+  t.assert.throws(() => newState().addImport(bar, './x', foo, { conditions: ['weird(cond)'] }), /conditions must not contain/)
 })
 
-test('addImport: attribute keys are unambiguous across delimiter-containing values', (t) => {
-  const parentURL = pathToFileURL(fileAbs2).toString()
-  // The naive `${k}=${v}` join would collide on these two attribute objects:
-  //   {type: 'a,b'}       -> "type=a,b"
-  //   {type: 'a', b: ''}  -> "type=a,b="
-  // The JSON-based encoding keeps them distinct.
-  state.addImport(parentURL, './edge', pathToFileURL(fileAbs).toString(), { importAttributes: { type: 'a,b' } })
-  state.addImport(parentURL, './edge', pathToFileURL(fileAbs2).toString(), { importAttributes: { type: 'a', b: '' } })
+// --- stat records, of a file's existence alone, and real formats ---
+// addImport records a target's format with no bytes where the load hook never fires for it (a module the preload cached,
+// as stasis-core's own), so either may be recorded first: the real format wins.
 
-  const a = state.getImport(parentURL, './edge', { importAttributes: { type: 'a,b' } })
-  const b = state.getImport(parentURL, './edge', { importAttributes: { type: 'a', b: '' } })
-  t.assert.equal(a.url, pathToFileURL(fileAbs).toString())
-  t.assert.equal(b.url, pathToFileURL(fileAbs2).toString())
-  t.assert.notEqual(a.url, b.url)
+test('addFsStat yields to a real format addImport recorded for a byte-less target', (t) => {
+  const state = newState()
+  state.addImport(bar, './foo.js', foo, { format: 'module' })
+  t.assert.ok(!state.hashes.has('src/foo.js') && !state.sources.has('src/foo.js'), 'precondition: no byte record')
+  state.addFsStat(foo, 'file')
+  t.assert.equal(state.formats.get('src/foo.js'), 'module')
 })
 
-test('addImport: empty {} importAttributes is equivalent to undefined', (t) => {
-  const parentURL = pathToFileURL(fileAbs2).toString()
-  const childURL = pathToFileURL(fileAbs).toString()
-
-  // The earlier "addImport / getImport roundtrip" test already added (parent, './foo.js',
-  // child) with no importAttributes. Reading back with {} must find that same entry --
-  // not a separate `*\0` keyed conditions bucket.
-  const gotWithEmpty = state.getImport(parentURL, './foo.js', { importAttributes: {} })
-  t.assert.equal(gotWithEmpty.url, childURL)
-
-  // Re-adding with {} must noupsert (collide-and-pass) against the no-attributes entry,
-  // not create a second conditions bucket under a different key.
-  state.addImport(parentURL, './foo.js', childURL, { importAttributes: {} })
-
-  // The empty-attrs encoding bug would have produced a `* (with: {})` bucket. Verify it didn't.
-  t.assert.ok(!state.imports.has('* (with: {})'), 'empty {} must not create a separate conditions bucket')
+test('addImport upgrades a stat record recorded before the target was ever resolved', (t) => {
+  const state = newState()
+  state.addFsStat(foo, 'file')
+  t.assert.equal(state.formats.get('src/foo.js'), 'stat:file')
+  state.addImport(bar, './foo.js', foo, { format: 'module' })
+  t.assert.equal(state.formats.get('src/foo.js'), 'module')
 })
 
-test('lockData is well-formed JSON with the expected shape', (t) => {
-  const text = state.lockData
-  t.assert.equal(text.at(-1), '\n')
-  const parsed = JSON.parse(text)
-  t.assert.equal(parsed.version, 0)
-  t.assert.deepStrictEqual(parsed.config, { scope: 'full' })
-  t.assert.ok(Array.isArray(parsed.entries))
-  t.assert.ok(parsed.entries.includes('src/foo.js'))
-  t.assert.ok(parsed.sources)
-  t.assert.ok(parsed.modules)
-  t.assert.ok(Object.hasOwn(parsed.sources, '.'))
-  t.assert.equal(parsed.sources['.'].name, 'stasis-test-root')
+test('getImport/getFormat mask a stat record out of the loader-format channel', (t) => {
+  // Else the resolve hook would hand Node 'stat:file' as the format of a file only require.resolve()d and stat'd.
+  const state = newState()
+  state.addFsStat(foo, 'file')
+  state.addImport(bar, './foo.js', foo, {})
+  t.assert.equal(state.formats.get('src/foo.js'), 'stat:file', 'the record itself stays intact')
+  t.assert.equal(state.getImport(bar, './foo.js').format, undefined, 'getImport masks stat:*')
+  t.assert.equal(state.getFormat(foo), undefined, 'getFormat masks stat:*')
+  t.assert.equal(state.getFsStat(foo), 'file', 'the stat shim channel still answers')
 })
 
-test('sourceData is JSON text in v1 format', (t) => {
-  const text = state.sourceBundle.serialize()
-  t.assert.equal(typeof text, 'string')
-  const parsed = JSON.parse(text)
-  t.assert.equal(parsed.version, 1)
-  t.assert.deepStrictEqual(parsed.config, { scope: 'full' })
-  t.assert.ok(Array.isArray(parsed.entries))
-  t.assert.ok(parsed.entries.includes('src/foo.js'))
-  t.assert.equal(parsed.sources['.'].name, 'stasis-test-root')
-  t.assert.equal(parsed.sources['.'].files['src/foo.js'], 'export const a = 1\n')
-  t.assert.deepStrictEqual(parsed.modules, {})
-  t.assert.equal(parsed.formats['src/foo.js'], 'module')
+test('divergent stat kinds and divergent real formats still conflict', (t) => {
+  const state = newState()
+  state.addFsStat(foo, 'file')
+  t.assert.throws(() => state.addFsStat(foo, 'directory'), /format conflict/)
+  state.addImport(bar, './foo.js', foo, { format: 'module' })
+  t.assert.throws(() => state.addImport(bar, './foo.js', foo, { format: 'commonjs' }), /format conflict/)
 })
 
-// A workspace dependency that pnpm links into node_modules (a symlink whose real
-// target is a sibling package's source, outside any node_modules) must be
-// classified as a source, not a dependency -- recorded under its real path.
-function workspaceLinkTree(t, config) {
-  const tmp = mkdtempSync(join(tmpdir(), 'stasis-wsp-'))
-  t.after(() => rmSync(tmp, { recursive: true, force: true }))
-  writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'root', version: '1.0.0' }))
-  writeFileSync(join(tmp, 'stasis.config.json'), JSON.stringify(config))
-  // a real npm dependency
-  mkdirSync(join(tmp, 'node_modules', 'dep'), { recursive: true })
-  writeFileSync(join(tmp, 'node_modules', 'dep', 'package.json'), JSON.stringify({ name: 'dep', version: '1.0.0' }))
-  writeFileSync(join(tmp, 'node_modules', 'dep', 'index.js'), 'export const d = 1\n')
-  // a workspace package (source) linked into node_modules
-  mkdirSync(join(tmp, 'packages', 'lib'), { recursive: true })
-  writeFileSync(join(tmp, 'packages', 'lib', 'package.json'), JSON.stringify({ name: 'lib', version: '2.0.0' }))
-  writeFileSync(join(tmp, 'packages', 'lib', 'index.js'), 'export const x = 1\n')
-  symlinkSync(join('..', 'packages', 'lib'), join(tmp, 'node_modules', 'lib'), 'dir')
-  return tmp
+// --- absolute specifiers ---
+// A CJS `require(require.resolve('./foo.js'))` (webpack's loader-runner does `require(loader.path)`) has the resolve hook
+// given a path of this machine for a specifier. The edge is recorded, and looked up, by the path from the importing file.
+
+const REQUIRE = { conditions: ['require', 'node'] }
+const inRoot = (file) => join(root, ...file.split('/'))
+for (const [what, edges, keys] of [
+  ['is keyed by the path from the importing file, up from it too', [
+    [inRoot('src/foo.js'), 'src/foo.js'],
+    [inRoot('node_modules/a-loader/index.js'), 'node_modules/a-loader/index.js'],
+    [inRoot('node_modules/b-loader/index.js'), 'node_modules/b-loader/index.js'],
+  ], ['./foo.js', '../node_modules/a-loader/index.js', '../node_modules/b-loader/index.js']],
+  ['outside the root is left as it is, as are bare and relative ones', [
+    ['/etc/passwd', 'src/foo.js'], ['left-pad', 'src/foo.js'], ['./rel.js', 'src/foo.js'],
+  ], ['/etc/passwd', 'left-pad', './rel.js']],
+  // The former always starts with a `.`, and a bare specifier never does.
+  ['does not collide with a bare one that is its path from the root', [
+    ['lib/dep.js', 'node_modules/pkg/lib/dep.js'], [inRoot('lib/dep.js'), 'lib/dep.js'],
+  ], ['lib/dep.js', '../lib/dep.js']],
+  ['is one edge with a relative one of the same file', [
+    ['./foo.js', 'src/foo.js'], [inRoot('src/foo.js'), 'src/foo.js'],
+  ], ['./foo.js']],
+]) {
+  test(`an absolute specifier ${what}`, (t) => {
+    const state = newState()
+    for (const [specifier, file] of edges) t.assert.doesNotThrow(() => state.addImport(bar, specifier, fileURL(root, file), REQUIRE))
+
+    t.assert.deepStrictEqual([...state.imports.get('require, node').get('src/bar.js').keys()], keys)
+    for (const artifact of [state.lockfile, state.sourceBundle]) {
+      t.assert.deepStrictEqual(Object.keys(JSON.parse(artifact.serialize()).imports['require, node']['src/bar.js']).toSorted(), keys.toSorted())
+    }
+    for (const [specifier, file] of edges) t.assert.equal(state.getImport(bar, specifier, REQUIRE).url, fileURL(root, file), specifier)
+  })
 }
 
-test('a node_modules symlink to a workspace source is classified as a source, not a dependency', (t) => {
-  const tmp = workspaceLinkTree(t, { scope: 'full' })
-  const st = new State(tmp)
-  st.addFile(pathToFileURL(join(tmp, 'node_modules', 'lib', 'index.js')).toString(), { format: 'module' })
-
-  // recorded under the real workspace path, not the node_modules symlink path
-  t.assert.ok(st.modules.has('packages/lib'), 'recorded as a source under its real path')
-  t.assert.ok(!st.modules.has('node_modules/lib'), 'not bucketed under the node_modules symlink')
-  t.assert.ok(![...st.modules.keys()].some((d) => d.includes('node_modules')), 'no node_modules dependency recorded')
-  const mod = st.modules.get('packages/lib')
-  t.assert.equal(mod.name, 'lib')
-  t.assert.ok(mod.files['index.js'])
+test('getImport resolves an absolute specifier under conditions of its own by an edge recorded under `*`', (t) => {
+  const state = newState()
+  state.addImport(bar, inRoot('src/foo.js'), foo, { conditions: '*' }) // as a static bundle has its edges
+  t.assert.equal(state.getImport(bar, inRoot('src/foo.js'), { conditions: ['node'] }).url, foo)
 })
 
-test('node_modules-scope bundle excludes a workspace source symlinked into node_modules', (t) => {
-  const tmp = workspaceLinkTree(t, { scope: 'node_modules' })
-  const st = new State(tmp, { bundle: 'add' })
-  st.addFile(pathToFileURL(join(tmp, 'node_modules', 'dep', 'index.js')).toString(), { format: 'module' })
-  st.addFile(pathToFileURL(join(tmp, 'node_modules', 'lib', 'index.js')).toString(), { format: 'module' })
+test('a frozen bundle attests an absolute-specifier edge: match passes, redirect fails closed', withTree({
+  'package.json': { name: 'r', version: '1.0.0' },
+  'node_modules/fakepkg/package.json': { name: 'fakepkg', version: '1.0.0' },
+  'node_modules/fakepkg/index.js': 'module.exports = 1\n',
+  'runner.cjs': 'module.exports = 1\n',
+}, (t, dir) => {
+  const runner = fileURL(dir, 'runner.cjs')
+  const child = join(dir, 'node_modules', 'fakepkg', 'index.js')
+  const childURL = fileURL(child)
+  writeBundleOf(dir, undefined, { entry: runner, files: [childURL], edges: [[child, childURL, REQUIRE]] })
 
-  const parsed = JSON.parse(st.sourceBundle.serialize())
-  t.assert.ok(parsed.modules['node_modules/dep'], 'the real dependency is bundled')
-  t.assert.ok(!parsed.modules['node_modules/lib'], 'symlink path is not bundled as a dependency')
-  t.assert.ok(!parsed.modules['packages/lib'], 'the workspace source is not bundled in node_modules scope')
-  t.assert.equal(parsed.sources, undefined, 'node_modules scope writes no sources')
+  const frozen = new State(dir, { scope: 'full', bundle: 'frozen' })
+  t.assert.doesNotThrow(() => frozen.addImport(runner, child, childURL, REQUIRE))
+  t.assert.equal(frozen.getImport(runner, child, REQUIRE).url, childURL)
+  t.assert.throws(() => frozen.addImport(runner, child, runner, REQUIRE), /mismatches the frozen bundle/)
+}))
+
+// --- what a lookup is served of a bundle ---
+
+test('getImport fails closed on a --metro per-platform edge, with no platform to pick one by', (t) => {
+  const state = newState()
+  state.imports.set('*', new Map([['src/bar.js', new Map([['./platformed', new Map([['android', 'src/foo.js'], ['ios', 'src/foo.js']])]])]]))
+  t.assert.throws(() => state.getImport(bar, './platformed'), { code: 'ERR_STASIS_PLATFORM_SPECIFIC', message: /'\.\/platformed' from .* is platform-specific/ })
 })
 
-test("a file at a link's path is the package's holding that path, where its target's doesn't, in the format Node loads its target in", (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), 'stasis-link-'))
-  t.after(() => rmSync(tmp, { recursive: true, force: true }))
-  const write = (rel, text) => {
-    mkdirSync(dirname(join(tmp, rel)), { recursive: true })
-    writeFileSync(join(tmp, rel), text)
+// An app of a dependency whose `exports` give a require() cjs.cjs, and an import esm.mjs.
+const DUAL = fixturePath('bundle-context-diverge')
+const app = fileURL(DUAL, 'src/entry.js')
+const cjs = fileURL(DUAL, 'node_modules/dual/cjs.cjs')
+const esm = fileURL(DUAL, 'node_modules/dual/esm.mjs')
+
+// A lookup missing its exact conditions key falls back to the edge's targets under every key: a lone one serves any
+// context, and divergent ones are settled by the keys of the lookup's context.
+test('bundle=load settles a divergent edge by the lookup\'s context', withTmp((t, tmp) => {
+  const bundleFile = join(tmp, 'stasis.code.br')
+  writeBundleOf(DUAL, bundleFile, {
+    entry: app,
+    files: [cjs, esm],
+    edges: [
+      // As a --conditions=custom build keys them, under sets plain node never asks.
+      ['dual', cjs, { conditions: ['require', 'node', 'custom'] }],
+      ['dual', esm, { conditions: ['node', 'import', 'custom'] }],
+      // As a capture records a require() that its replay can look up under import conditions.
+      ['./captured', cjs, REQUIRE],
+    ],
+  })
+
+  const load = loading(DUAL, bundleFile)
+  t.assert.equal(load.getImport(app, 'dual', REQUIRE).url, cjs)
+  t.assert.equal(load.getImport(app, 'dual', { conditions: ['node', 'import'] }).url, esm)
+  t.assert.equal(load.resolveBundled(app, 'dual', { conditions: ['require'] }), fileURLToPath(cjs))
+  // A lookup naming no context (the bundler plugins') can't pick one.
+  t.assert.throws(() => load.getImport(app, 'dual'), missing)
+  t.assert.equal(load.resolveBundled(app, 'dual'), undefined)
+  t.assert.equal(load.getImport(app, './captured', { conditions: ['node', 'import'] }).url, cjs)
+}))
+
+// Where conditions decide a resolution (a bare or `#` specifier), bundle=load serves no lookup a key of the other context:
+// that is another resolution, which Node may fail. Node asks an edge under its own context's conditions on every version
+// and code path, the rest of the set varying by flag, so those differences are served.
+test('bundle=load serves no lookup the other context\'s key where conditions decide the resolution', withTmp((t, tmp) => {
+  const dir = fixturePath('bundle-context-miss')
+  const parent = fileURL(dir, 'src/reqonly.js')
+  const target = fileURL(dir, 'node_modules/reqonly/cjs.js')
+  const requireSet = { conditions: ['require', 'node', 'node-addons', 'module-sync'] }
+  const importSet = { conditions: ['node', 'import', 'module-sync', 'node-addons'] }
+  const bundleFile = join(tmp, 'stasis.code.br')
+  writeBundleOf(dir, bundleFile, { entry: parent, files: [target], edges: ['reqonly', '#internal', './relative'].map((specifier) => [specifier, target, requireSet]) })
+
+  const load = loading(dir, bundleFile)
+  t.assert.throws(() => load.getImport(parent, 'reqonly', importSet), missing)
+  t.assert.throws(() => load.getImport(parent, '#internal', importSet), missing)
+  t.assert.equal(load.resolveBundled(parent, 'reqonly', { conditions: ['import'] }), undefined)
+  // The flags Node varies the rest of a set by: --no-addons, --conditions, require(esm) turned off.
+  for (const conditions of [['require', 'node', 'module-sync'], ['require', 'node', 'node-addons', 'custom', 'module-sync'], ['require', 'node', 'node-addons']]) {
+    t.assert.equal(load.getImport(parent, 'reqonly', { conditions }).url, target)
   }
-  write('package.json', JSON.stringify({ name: 'root', version: '1.0.0' }))
-  write('node_modules/nice/package.json', JSON.stringify({ name: 'nice', version: '2.0.0' }))
-  write('node_modules/nice/index.js', 'module.exports = 2\n')
-  write('app/package.json', JSON.stringify({ name: 'app', version: '1.0.0', type: 'module' }))
-  write('app/index.js', 'export default 1\n')
-  write('lib/package.json', JSON.stringify({ name: 'lib', version: '1.0.0' }))
-  write('shared.js', 'module.exports = 3\n')
-  mkdirSync(join(tmp, 'src'))
-  // Into an installed package, and into a sibling package of the project's: neither holds the link.
-  symlinkSync(join('..', 'node_modules', 'nice', 'index.js'), join(tmp, 'src', 'nice.js'))
-  symlinkSync(join('app', 'index.js'), join(tmp, 'entry.js'))
-  // Out of a package, to a file of the root's, which holds the link: its package still.
-  symlinkSync(join('..', 'shared.js'), join(tmp, 'lib', 'shared.js'))
-  const st = new State(tmp, { lock: 'replace', bundle: 'replace', env: {}, claim: false })
-  for (const rel of ['src/nice.js', 'entry.js', 'lib/shared.js']) st.addFile(pathToFileURL(join(tmp, rel)).toString())
-  t.assert.deepStrictEqual([...st.modules.keys()], ['.'])
-  t.assert.deepStrictEqual(Object.keys(st.modules.get('.').files).toSorted(), ['entry.js', 'lib/shared.js', 'src/nice.js'])
-  t.assert.deepStrictEqual(['src/nice.js', 'entry.js'].map((file) => st.formats.get(file)), ['commonjs', 'module'])
-})
-
-test("an entry given as a link is in the format its target's name gives it, as node loads its main", (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), 'stasis-link-'))
-  t.after(() => rmSync(tmp, { recursive: true, force: true }))
-  writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'root', version: '1.0.0' }))
-  writeFileSync(join(tmp, 'a.js'), 'module.exports = 1\n')
-  writeFileSync(join(tmp, 'b.mjs'), 'export default 2\n')
-  symlinkSync('a.js', join(tmp, 'entry.mjs'))
-  symlinkSync('b.mjs', join(tmp, 'entry.cjs'))
-  const st = new State(tmp, { lock: 'replace', bundle: 'replace', env: {}, claim: false })
-  for (const rel of ['entry.mjs', 'entry.cjs']) st.addFile(pathToFileURL(join(tmp, rel)).toString(), { isEntry: true })
-  t.assert.deepStrictEqual(['entry.mjs', 'entry.cjs'].map((file) => st.formats.get(file)), ['commonjs', 'module'])
-})
-
-test('inNodeModules classifies a real dependency in, a symlinked workspace source out', (t) => {
-  const tmp = workspaceLinkTree(t, { scope: 'node_modules' })
-  const st = new State(tmp, { bundle: 'add' })
-  const dep = pathToFileURL(join(tmp, 'node_modules', 'dep', 'index.js')).toString()
-  const wsp = pathToFileURL(join(tmp, 'node_modules', 'lib', 'index.js')).toString()
-  // the loader hooks gate on this: a real dep is served from the bundle, while a
-  // workspace source linked into node_modules is read from disk / resolved by Node.
-  t.assert.equal(st.inNodeModules(dep), true)
-  t.assert.equal(st.inNodeModules(wsp), false)
-})
+  t.assert.equal(load.resolveBundled(parent, 'reqonly', { conditions: ['require'] }), fileURLToPath(target))
+  // A relative edge reads no conditions, and a lookup naming none (the plugins', Metro's) takes any key.
+  t.assert.equal(load.getImport(parent, './relative', importSet).url, target)
+  t.assert.equal(load.getImport(parent, 'reqonly').url, target)
+}))
 
 // Where builds resolve an edge apart, a bundler's resolution is keyed `bundler`, none `*`: a lookup naming no conditions
 // (a bundler's) takes it, Node's never does, nor is held to it, and a bundler's capture of it stays under it.
-test('a bundler\'s key serves its lookups, and one naming no conditions where bundlers agree, never Node\'s', (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), 'stasis-bundler-key-'))
-  t.after(() => rmSync(tmp, { recursive: true, force: true }))
-  const fixture = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'bundle-context-diverge')
-  const url = (file) => pathToFileURL(join(fixture, file)).toString()
-  const parentURL = url('src/entry.js')
-  const node = url('node_modules/dual/cjs.cjs')
-  const bundler = url('node_modules/dual/esm.mjs')
+test('a bundler\'s key serves its lookups, and one naming no conditions where bundlers agree, never Node\'s', withTmp((t, tmp) => {
+  const [node, bundler] = [cjs, esm]
   const browser = { conditions: ['module', 'browser'], mainFields: ['browser', 'main'] }
   const worker = { conditions: ['module', 'worker'], mainFields: ['main'] }
   const nodeImport = { conditions: ['node', 'import', 'module-sync', 'node-addons'] }
-  const written = (edges) => {
-    const cap = new State(fixture, { scope: 'full', bundle: 'add' })
-    cap.addFile(parentURL, { format: 'commonjs', isEntry: true })
-    cap.addFile(node)
-    cap.addFile(bundler)
-    for (const [target, lookup] of edges) cap.addImport(parentURL, 'dual', target, lookup)
-    const bundleFile = join(tmp, `${edges.length}.br`)
-    writeFileSync(bundleFile, brotliCompressSync(cap.sourceBundle.serialize()))
+  // Under conditions no key records.
+  const development = { conditions: ['node', 'import', 'development'] }
+  const written = (name, edges) => {
+    const bundleFile = join(tmp, name)
+    writeBundleOf(DUAL, bundleFile, { entry: app, files: [node, bundler], edges: edges.map(([target, lookup]) => ['dual', target, lookup]) })
     return bundleFile
   }
-  const bundleFile = written([[bundler, browser], [node, nodeImport]])
-  t.assert.deepStrictEqual([...Bundle.parse(brotliDecompressSync(readFileSync(bundleFile)).toString('utf8')).imports.keys()].toSorted(), ['module, browser (mainFields: browser, main)', 'node, import, module-sync, node-addons'])
+  const bundleFile = written('one.br', [[bundler, browser], [node, nodeImport]])
+  t.assert.deepStrictEqual([...readBundle(bundleFile).imports.keys()].toSorted(), ['module, browser (mainFields: browser, main)', 'node, import, module-sync, node-addons'])
 
-  const load = new State(fixture, { scope: 'full', lock: 'none', bundle: 'load', bundleFile })
-  t.assert.equal(load.getImport(parentURL, 'dual').url, bundler)
-  t.assert.equal(load.getImport(parentURL, 'dual', browser).url, bundler)
-  t.assert.throws(() => load.getImport(parentURL, 'dual', worker), { code: 'ERR_MODULE_NOT_FOUND' })
-  t.assert.equal(load.getImport(parentURL, 'dual', nodeImport).url, node)
-  // Under conditions no key records, Node's, by its context: the bundler's alone would be none.
-  t.assert.equal(load.getImport(parentURL, 'dual', { conditions: ['node', 'import', 'development'] }).url, node)
-  t.assert.throws(() => load.getImport(parentURL, 'dual', { conditions: ['require', 'node', 'development'] }), { code: 'ERR_MODULE_NOT_FOUND' })
+  const load = loading(DUAL, bundleFile)
+  t.assert.equal(load.getImport(app, 'dual').url, bundler)
+  t.assert.equal(load.getImport(app, 'dual', browser).url, bundler)
+  t.assert.throws(() => load.getImport(app, 'dual', worker), missing)
+  t.assert.equal(load.getImport(app, 'dual', nodeImport).url, node)
+  // By its context: the bundler's alone would be none.
+  t.assert.equal(load.getImport(app, 'dual', development).url, node)
+  t.assert.throws(() => load.getImport(app, 'dual', { conditions: ['require', 'node', 'development'] }), missing)
   // As Metro's resolution is checked against the bundle.
-  t.assert.doesNotThrow(() => load.assertImport(parentURL, 'dual', bundler, browser))
-  t.assert.throws(() => load.assertImport(parentURL, 'dual', node, browser), /mismatches the bundle/)
-  t.assert.throws(() => load.assertImport(parentURL, 'dual', bundler, worker), /is not attested by the bundle/)
+  t.assert.doesNotThrow(() => load.assertImport(app, 'dual', bundler, browser))
+  t.assert.throws(() => load.assertImport(app, 'dual', node, browser), /mismatches the bundle/)
+  t.assert.throws(() => load.assertImport(app, 'dual', bundler, worker), /is not attested by the bundle/)
 
   // A capture naming no conditions goes under the bundler key resolving it so, and is refused where none does.
-  const frozen = new State(fixture, { scope: 'full', lock: 'none', bundle: 'frozen', bundleFile })
-  t.assert.doesNotThrow(() => frozen.addImport(parentURL, 'dual', bundler))
+  const frozen = new State(DUAL, { scope: 'full', lock: 'none', bundle: 'frozen', bundleFile })
+  t.assert.doesNotThrow(() => frozen.addImport(app, 'dual', bundler))
   t.assert.equal(frozen.imports.get('*')?.get('src/entry.js')?.has('dual') ?? false, false, 'a bundler\'s capture stays under its key')
-  t.assert.throws(() => frozen.addImport(parentURL, 'dual', node), /the builds that keep it apart resolve it to node_modules\/dual\/esm\.mjs \(module, browser \(mainFields: browser, main\)\)/)
-  t.assert.doesNotThrow(() => frozen.addImport(parentURL, 'dual', node, { conditions: ['node', 'import', 'development'] }))
-  t.assert.throws(() => frozen.addImport(parentURL, 'dual', bundler, { conditions: ['node', 'import', 'development'] }), /mismatches the frozen bundle/)
+  t.assert.throws(() => frozen.addImport(app, 'dual', node), /the builds that keep it apart resolve it to node_modules\/dual\/esm\.mjs \(module, browser \(mainFields: browser, main\)\)/)
+  t.assert.doesNotThrow(() => frozen.addImport(app, 'dual', node, development))
+  t.assert.throws(() => frozen.addImport(app, 'dual', bundler, development), /mismatches the frozen bundle/)
 
   // Bundlers apart: each lookup by its own, and one naming none told to name one.
-  const apart = new State(fixture, { scope: 'full', lock: 'none', bundle: 'load', bundleFile: written([[bundler, browser], [node, worker]]) })
-  t.assert.equal(apart.getImport(parentURL, 'dual', browser).url, bundler)
-  t.assert.equal(apart.getImport(parentURL, 'dual', worker).url, node)
-  t.assert.throws(() => apart.getImport(parentURL, 'dual'), { code: 'ERR_STASIS_AMBIGUOUS_RESOLUTION' })
-  t.assert.throws(() => apart.getImport(parentURL, 'dual', nodeImport), { code: 'ERR_MODULE_NOT_FOUND' })
-})
+  const apart = loading(DUAL, written('apart.br', [[bundler, browser], [node, worker]]))
+  t.assert.equal(apart.getImport(app, 'dual', browser).url, bundler)
+  t.assert.equal(apart.getImport(app, 'dual', worker).url, node)
+  t.assert.throws(() => apart.getImport(app, 'dual'), { code: 'ERR_STASIS_AMBIGUOUS_RESOLUTION' })
+  t.assert.throws(() => apart.getImport(app, 'dual', nodeImport), missing)
+}))
 
-test('getImport reads an edge recorded under a symlinked workspace parent (canonical round-trip)', (t) => {
-  const tmp = workspaceLinkTree(t, { scope: 'full' })
-  writeFileSync(join(tmp, 'packages', 'lib', 'util.js'), 'export const u = 1\n')
-  const st = new State(tmp, { bundle: 'add' })
-  const parentSym = pathToFileURL(join(tmp, 'node_modules', 'lib', 'index.js')).toString()
-  const childSym = pathToFileURL(join(tmp, 'node_modules', 'lib', 'util.js')).toString()
-  st.addFile(parentSym, { format: 'module' })
-  st.addFile(childSym, { format: 'module' })
-  st.addImport(parentSym, './util.js', childSym, { format: 'module' })
+// --- which package a file is of: a directory's name, and links ---
 
-  // looked up through the SAME node_modules symlink parent: addImport and getImport
-  // both canonicalize, so the edge resolves to the real workspace-source path.
-  const got = st.getImport(parentSym, './util.js')
-  t.assert.equal(got.url, pathToFileURL(join(tmp, 'packages', 'lib', 'util.js')).toString())
-})
+test('a `foo_node_modules` directory is bucketed as a source, not an npm dependency', withTree({
+  'package.json': { name: 'root', version: '1.0.0' },
+  'node_modules/dep/package.json': { name: 'dep', version: '1.0.0' },
+  'node_modules/dep/index.js': 'module.exports = 1\n',
+  'foo_node_modules/dep/package.json': { name: 'foo-dep', version: '2.0.0' },
+  'foo_node_modules/dep/index.js': 'module.exports = 2\n',
+}, (t, dir) => {
+  const state = new State(dir, { scope: 'full', bundle: 'add' })
+  for (const parent of ['node_modules', 'foo_node_modules']) state.addFile(fileURL(dir, parent, 'dep/index.js'), { format: 'commonjs' })
+  t.assert.deepStrictEqual([...state.modules].map(([at, { name, ecosystem }]) => [at, name, ecosystem]), [
+    ['node_modules/dep', 'dep', 'npm'],
+    ['foo_node_modules/dep', 'foo-dep', undefined],
+  ])
+}))
 
-test('mergeShard carries child-only resource + directory captures, not just code', (t) => {
-  // A forked child under `--fs --child-process` captures resource reads and readdir listings too.
-  // mergeShard must route each by its recorded format -- a resource via addFile({resource:true})
-  // and a directory via addFsDir -- not blindly through the code path (which rejects both and,
-  // best-effort, would silently drop them).
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-mergeshard-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    writeFileSync(join(dir, 'asset.bin'), Buffer.from([0, 1, 2, 3, 255])) // binary -> resource:base64
-    mkdirSync(join(dir, 'sub'))
-    writeFileSync(join(dir, 'sub', 'a.txt'), 'hi')
+// A workspace package that pnpm links into node_modules is a source, recorded under its real path, beside a dependency.
+const withWorkspaceLink = (scope, fn) => withTree({
+  'package.json': { name: 'root', version: '1.0.0' },
+  'stasis.config.json': { scope },
+  'node_modules/dep/package.json': { name: 'dep', version: '1.0.0' },
+  'node_modules/dep/index.js': 'export const d = 1\n',
+  'packages/lib/package.json': { name: 'lib', version: '2.0.0' },
+  'packages/lib/index.js': 'export const x = 1\n',
+  'packages/lib/util.js': 'export const u = 1\n',
+  'node_modules/lib': { symlink: '../packages/lib' },
+}, fn)
 
-    const child = new State(dir, { scope: 'full', lock: 'add', resources: ['bin'], childProcess: true })
-    child.addFile(pathToFileURL(join(dir, 'asset.bin')).toString(), { resource: true })
-    child.addFsDir(pathToFileURL(join(dir, 'sub')).toString(), ['a.txt'])
+test('a node_modules symlink to a workspace source is classified as a source, not a dependency', withWorkspaceLink('full', (t, dir) => {
+  const state = new State(dir)
+  state.addFile(fileURL(dir, 'node_modules/lib/index.js'), { format: 'module' })
+  t.assert.deepStrictEqual([...state.modules].map(([at, { name, files }]) => [at, name, Object.keys(files)]), [['packages/lib', 'lib', ['index.js']]])
+}))
 
-    const rootState = new State(dir, { scope: 'full', lock: 'add', resources: ['bin'] })
-    rootState.mergeShard(child.shardSnapshot()) // re-reads bytes/listing from disk
+test('in node_modules scope a dependency is bundled, and a workspace source symlinked into node_modules is not', withWorkspaceLink('node_modules', (t, dir) => {
+  const state = new State(dir, { bundle: 'add' })
+  const dep = fileURL(dir, 'node_modules/dep/index.js')
+  const lib = fileURL(dir, 'node_modules/lib/index.js')
+  // By which the loader hooks serve the one from the bundle, and leave the other to Node.
+  t.assert.equal(state.inNodeModules(dep), true)
+  t.assert.equal(state.inNodeModules(lib), false)
 
-    const lock = JSON.parse(rootState.lockData)
-    t.assert.equal(lock.formats['asset.bin'], 'resource:base64', 'child-only resource attested, not dropped')
-    t.assert.equal(lock.formats['sub'], 'directory', 'child-only directory listing attested, not dropped')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
+  for (const url of [dep, lib]) state.addFile(url, { format: 'module' })
+  const { modules, sources } = JSON.parse(state.sourceBundle.serialize())
+  t.assert.deepStrictEqual(Object.keys(modules), ['node_modules/dep'])
+  t.assert.equal(sources, undefined)
+}))
+
+test('getImport reads an edge recorded under a symlinked workspace parent (canonical round-trip)', withWorkspaceLink('full', (t, dir) => {
+  const state = new State(dir, { bundle: 'add' })
+  const parent = fileURL(dir, 'node_modules/lib/index.js')
+  const child = fileURL(dir, 'node_modules/lib/util.js')
+  for (const url of [parent, child]) state.addFile(url, { format: 'module' })
+  state.addImport(parent, './util.js', child, { format: 'module' })
+  t.assert.equal(state.getImport(parent, './util.js').url, fileURL(dir, 'packages/lib/util.js'))
+}))
+
+const replacing = (dir) => new State(dir, { lock: 'replace', bundle: 'replace', env: {}, claim: false })
+
+test("a file at a link's path is the package's holding that path, where its target's doesn't, in the format Node loads its target in", withTree({
+  'package.json': { name: 'root', version: '1.0.0' },
+  'node_modules/nice/package.json': { name: 'nice', version: '2.0.0' },
+  'node_modules/nice/index.js': 'module.exports = 2\n',
+  'app/package.json': { name: 'app', version: '1.0.0', type: 'module' },
+  'app/index.js': 'export default 1\n',
+  'lib/package.json': { name: 'lib', version: '1.0.0' },
+  'shared.js': 'module.exports = 3\n',
+  // Into an installed package, and into a sibling package of the project's: neither holds the link.
+  'src/nice.js': { symlink: '../node_modules/nice/index.js' },
+  'entry.js': { symlink: 'app/index.js' },
+  // Out of a package, to a file of the root's, which holds the link: its package still.
+  'lib/shared.js': { symlink: '../shared.js' },
+}, (t, dir) => {
+  const state = replacing(dir)
+  for (const file of ['src/nice.js', 'entry.js', 'lib/shared.js']) state.addFile(fileURL(dir, file))
+  t.assert.deepStrictEqual([...state.modules.keys()], ['.'])
+  t.assert.deepStrictEqual(Object.keys(state.modules.get('.').files).toSorted(), ['entry.js', 'lib/shared.js', 'src/nice.js'])
+  t.assert.deepStrictEqual(['src/nice.js', 'entry.js'].map((file) => state.formats.get(file)), ['commonjs', 'module'])
+}))
+
+test("an entry given as a link is in the format its target's name gives it, as node loads its main", withTree({
+  'package.json': { name: 'root', version: '1.0.0' },
+  'a.js': 'module.exports = 1\n',
+  'b.mjs': 'export default 2\n',
+  'entry.mjs': { symlink: 'a.js' },
+  'entry.cjs': { symlink: 'b.mjs' },
+}, (t, dir) => {
+  const state = replacing(dir)
+  for (const file of ['entry.mjs', 'entry.cjs']) state.addFile(fileURL(dir, file), { isEntry: true })
+  t.assert.deepStrictEqual(['entry.mjs', 'entry.cjs'].map((file) => state.formats.get(file)), ['commonjs', 'module'])
+}))
+
+// --- lock=add ---
+
+test('addFile throws on a format flip in lock=add (attested format changed, bytes unchanged)', withProject({ 'mod.js': 'const x = 1\n' }, (t, dir) => {
+  const observing = (format) => {
+    const state = locking(dir)
+    state.addFile(fileURL(dir, 'mod.js'), { format })
+    return state
   }
-})
+  observing('commonjs').write()
 
-test('mergeShard records the project root listing without stasis artifacts, as the child captured it', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-mergeshard-rootdir-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    mkdirSync(join(dir, 'sub'))
-    writeFileSync(join(dir, 'app.stasis.lock.json'), '{}')
-    writeFileSync(join(dir, 'resources.stasis.br'), '')
+  // As a package.json's `type` changed would have it: a half-update recorded here, a frozen run would refuse.
+  t.assert.throws(() => observing('module'), /format flip for mod\.js/)
+  t.assert.equal(JSON.parse(observing('commonjs').lockData).formats['mod.js'], 'commonjs', 'matching format re-attested without error')
+}))
 
-    const child = new State(dir, { scope: 'full', lock: 'add', childProcess: true })
-    child.addFsDir(pathToFileURL(dir).toString(), ['package.json', 'sub'])
-    const rootState = new State(dir, { scope: 'full', lock: 'add' })
-    rootState.mergeShard(child.shardSnapshot())
-    t.assert.equal(rootState.hashes.get('.'), child.hashes.get('.'))
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
+test('a lockfile missing imports and/or formats is refused at parse, in every lock mode', withTree({ 'package.json': { name: 'fx', version: '0.0.0' } }, (t, dir) => {
+  // Else lock=add would silently write what is stripped anew, of what one run observes.
+  const { imports, formats, ...stripped } = {
+    version: 0,
+    config: { scope: 'full' },
+    entries: ['entry.js'],
+    sources: { '.': { name: 'fx', version: '0.0.0', files: { 'entry.js': 'sha512-AAAA' } } },
+    modules: {},
+    formats: { 'entry.js': 'module' },
+    imports: {},
   }
-})
+  const writeLock = (facets) => writeJson(join(dir, 'stasis.lock.json'), { ...stripped, ...facets })
+  const starting = (lock) => () => new State(dir, { scope: 'full', lock, bundle: 'none' })
 
-test('mergeShard does NOT impose commonjs on a child fs-read .js (no recorded format)', (t) => {
-  // A forked child that only fs-READ a `.js` (e.g. Babel reading a worker's source to transform
-  // it) records the bytes but NO format -- module-vs-commonjs is the loader's call, so addFsFile
-  // defers. mergeShard must replay that as a no-format file, NOT re-default it to commonjs: a
-  // baked-in commonjs would collide with the `module` the loader records if the file is later
-  // imported, failing a frozen run. The package.json has no `type`, so `.js` is genuinely ambiguous.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-mergeshard-fmt-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' })) // no "type"
-    const src = 'export const x = 1\n' // ESM source, only ever fs-read here
-    writeFileSync(join(dir, 'worker.js'), src)
-
-    const child = new State(dir, { scope: 'full', lock: 'add', childProcess: true })
-    child.addFsFile(pathToFileURL(join(dir, 'worker.js')).toString(), Buffer.from(src))
-    const snapshot = child.shardSnapshot()
-    // Precondition: addFsFile recorded the file with no format (inferFormat:false for .js).
-    t.assert.equal(JSON.parse(snapshot).formats?.['worker.js'], undefined,
-      'precondition: child records the fs-read .js with no format')
-
-    const rootState = new State(dir, { scope: 'full', lock: 'add' })
-    rootState.mergeShard(snapshot)
-
-    const lock = JSON.parse(rootState.lockData)
-    t.assert.equal(lock.formats?.['worker.js'], undefined,
-      'merged code file keeps NO format (deferred to the loader), not a commonjs default')
-    t.assert.ok([...rootState.hashes.keys()].some((k) => k.endsWith('worker.js')),
-      'the file bytes/hash are still attested, just without a format')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
+  for (const facets of [{ formats }, { imports }, {}]) {
+    writeLock(facets)
+    for (const lock of ['frozen', 'add']) t.assert.throws(starting(lock), /must attest imports and formats/, `${lock}, of ${Object.keys(facets)}`)
   }
-})
+  writeLock({ imports, formats })
+  t.assert.doesNotThrow(starting('frozen'))
+}))
 
-test('mergeShard carries a child-recorded module format (imported .js in a no-type package)', (t) => {
-  // The flip side: when the child DID load the file as ESM (recording `module` for a no-`type`
-  // package `.js`), mergeShard must CARRY that format -- otherwise the root re-defaults to commonjs
-  // and a frozen run rejects the flip. This is the case the format carry was originally written for.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-mergeshard-mod-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' })) // no "type"
-    const src = 'export const x = 1\n'
-    writeFileSync(join(dir, 'esm.js'), src)
+// --- shards: what a forked child (--child-process) observed, for the root's lockfile ---
 
-    const child = new State(dir, { scope: 'full', lock: 'add', childProcess: true })
-    child.addFile(pathToFileURL(join(dir, 'esm.js')).toString(), { source: Buffer.from(src), format: 'module' })
-    const snapshot = child.shardSnapshot()
-    t.assert.equal(JSON.parse(snapshot).formats['esm.js'], 'module', 'precondition: child recorded module')
+test('mergeShard carries child-only resource + directory captures, not just code', withProject({
+  'asset.bin': Buffer.from([0, 1, 2, 3, 255]), // not UTF-8
+  'sub/a.txt': 'hi',
+}, (t, dir) => {
+  const child = inChild(dir, { resources: ['bin'] })
+  child.addFile(fileURL(dir, 'asset.bin'), { resource: true })
+  child.addFsDir(fileURL(dir, 'sub'), ['a.txt'])
 
-    const rootState = new State(dir, { scope: 'full', lock: 'add' })
-    rootState.mergeShard(snapshot)
+  const main = locking(dir, { resources: ['bin'] })
+  main.mergeShard(child.shardSnapshot())
+  t.assert.deepStrictEqual(JSON.parse(main.lockData).formats, { 'asset.bin': 'resource:base64', sub: 'directory' })
+}))
 
-    t.assert.equal(JSON.parse(rootState.lockData).formats['esm.js'], 'module',
-      'child-recorded module format carried, not re-defaulted to commonjs')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
+test('mergeShard records the project root listing without stasis artifacts, as the child captured it', withProject({
+  'app.stasis.lock.json': '{}',
+  'resources.stasis.br': '',
+  'sub/a.txt': 'hi',
+}, (t, dir) => {
+  const child = inChild(dir)
+  child.addFsDir(fileURL(dir), ['package.json', 'sub'])
+  const main = locking(dir)
+  main.mergeShard(child.shardSnapshot())
+  t.assert.ok(child.hashes.has('.'))
+  t.assert.equal(main.hashes.get('.'), child.hashes.get('.'))
+}))
+
+// The package.json has no `type`, so a `.js` is of the format the loader finds it in: a read of one (Babel's, of a
+// worker's source) records none. The merge imposes no commonjs on it, which would conflict with the `module` of an import
+// to come, nor drops the `module` of an import that was, which a frozen run would then refuse.
+const read = (state, url) => state.addFsFile(url, Buffer.from(FOO))
+const imported = (state, url) => state.addFile(url, { source: Buffer.from(FOO), format: 'module' })
+for (const [what, { byChild, byRoot }, format] of [
+  ['no format for a .js the child only read', { byChild: read }, undefined],
+  ['the module format of a .js the child imported', { byChild: imported }, 'module'],
+  ['the module format of a .js the child imported and the root only read', { byChild: imported, byRoot: read }, 'module'],
+]) {
+  test(`mergeShard carries ${what}`, withProject({ 'a.js': FOO }, (t, dir) => {
+    const url = fileURL(dir, 'a.js')
+    const main = locking(dir)
+    byRoot?.(main, url)
+    t.assert.equal(JSON.parse(main.lockData).formats['a.js'], undefined, 'precondition: the root has no format for it')
+    const child = inChild(dir)
+    byChild(child, url)
+    const shard = child.shardSnapshot()
+    t.assert.equal(JSON.parse(shard).formats['a.js'], format, 'precondition: what the child recorded')
+
+    main.mergeShard(shard)
+    t.assert.equal(JSON.parse(main.lockData).formats['a.js'], format)
+    t.assert.ok(main.hashes.has('a.js'), 'the bytes are attested either way')
+  }))
+}
+
+// A worker's shard with the whole baseline in it could outgrow MAX_SHARD_BYTES, to be dropped, and would have the root
+// re-read every file of it.
+test('shardSnapshot forwards only this-session observations, not the seeded lockfile baseline', withProject({ 'baseline.js': FOO, 'childonly.js': FOO }, (t, dir) => {
+  const seed = locking(dir)
+  seed.addFile(fileURL(dir, 'baseline.js'), { format: 'module' })
+  seed.write()
+
+  const child = inChild(dir)
+  t.assert.ok(child.hashes.has('baseline.js'))
+  child.addFile(fileURL(dir, 'childonly.js'), { format: 'module' })
+  t.assert.deepStrictEqual(JSON.parse(child.shardSnapshot()).files, ['childonly.js'])
+}))
+
+test('shardSnapshot forwards imports/formats for observed files only, not a bundle-seeded baseline', withProject({ 'observed.js': FOO }, (t, dir) => {
+  const child = inChild(dir)
+  // As a bundle's load seeds them.
+  child.formats.set('baseline.js', 'module')
+  child.imports.set('*', new Map([['baseline.js', new Map([['./dep.js', 'dep.js']])]]))
+  const url = fileURL(dir, 'observed.js')
+  child.addFile(url, { format: 'module' })
+  child.addImport(url, './self.js', url)
+
+  const { formats, imports } = JSON.parse(child.shardSnapshot())
+  t.assert.deepStrictEqual(formats, { 'observed.js': 'module' })
+  t.assert.deepStrictEqual(imports, { '*': { 'observed.js': { './self.js': 'observed.js' } } })
+}))
+
+test('mergeShard refuses a shard it cannot trust to mean what it says', withProject({ 'a.js': FOO }, (t, dir) => {
+  // The channel is signed, so what is wrong is a version skew (two stasis-core copies in one build) or corruption, which
+  // taken loosely would reach the root's lockfile, for the next run to refuse once the good copy is gone.
+  const main = locking(dir)
+  const merging = (fields) => () => main.mergeShard(JSON.stringify({ version: SHARD_VERSION, scope: 'full', files: ['a.js'], formats: { 'a.js': 'module' }, imports: {}, ...fields }))
+  t.assert.doesNotThrow(merging({}), 'the well-formed shard is the control')
+  t.assert.throws(merging({ version: SHARD_VERSION + 1 }), /shard version/)
+  t.assert.throws(merging({ formats: { 'a.js': 'not-a-format' } }), /shard format/)
+  t.assert.throws(merging({ files: ['../outside.js'] }), /shard file/)
+  t.assert.throws(merging({ scope: 'nonsense' }), /shard scope/)
+}))
+
+test('mergeShard skips a shard key whose on-disk path escapes the root via a symlink', withTree({
+  'project/package.json': P,
+  'project/ok/a.txt': 'hi',
+  'external/SECRET.txt': 'secret',
+  'project/leak': { symlink: '../external' },
+}, (t, tmp) => {
+  // The root lists each directory of a shard anew, from its own disk: through this link, one outside it.
+  const main = locking(join(tmp, 'project'))
+  main.mergeShard(serializeShard({
+    scope: 'full',
+    files: ['ok', 'leak'],
+    formats: new Map([['ok', 'directory'], ['leak', 'directory']]),
+    imports: new Map(),
+  }))
+  t.assert.equal(main.formats.get('ok'), 'directory')
+  t.assert.ok(!main.hashes.has('leak'))
+  t.assert.equal(main.formats.get('leak'), undefined)
+}))
+
+// --- a bundle's `reason`: the files of each consumer (the run, a plugin) that recorded any, where there are several ---
+
+test('bundle records a `reason` map only when more than one consumer contributes', withProject({ 'a.js': '', 'b.js': '', 'c.js': '' }, (t, dir) => {
+  const state = bundling(dir)
+  record(state, dir, 'run', 'a.js')
+  t.assert.equal(reasonOf(state), undefined, 'a single-consumer bundle omits reason')
+
+  record(state, dir, 'metro', 'b.js', 'c.js')
+  const expected = { run: ['a.js'], metro: ['b.js', 'c.js'] }
+  t.assert.deepStrictEqual(reasonOf(state), expected)
+  t.assert.deepStrictEqual(Object.keys(reasonOf(state)), ['metro', 'run'], 'sorted, not in the order recorded')
+  t.assert.deepStrictEqual(Bundle.parse(state.sourceBundle.serialize()).reason, expected)
+}))
+
+test('bundle=add carries a loaded multi-consumer `reason` forward instead of dropping it', withProject({ 'a.js': '', 'b.js': '', 'c.js': '' }, (t, dir) => {
+  const seed = bundling(dir)
+  seed.addFile(fileURL(dir, 'a.js'), { format: 'module', isEntry: true })
+  record(seed, dir, 'webpack', 'b.js')
+  t.assert.deepStrictEqual(reasonOf(seed), { webpack: ['b.js'], run: ['a.js'] })
+  seed.write()
+
+  // A run with no plugin, which so records `run` alone.
+  const rerun = bundling(dir)
+  record(rerun, dir, 'run', 'a.js', 'c.js')
+  t.assert.deepStrictEqual(reasonOf(rerun), { webpack: ['b.js'], run: ['a.js', 'c.js'] })
+}))
+
+const RN_CLI = 'node_modules/react-native/cli.js'
+const RUN_ENTRIES = { 'tools/gen.js': { reason: 'build' }, 'tools/*.js': { reason: 'tool' }, 'app.js': {}, 'node_modules/x/cli.js': { reason: 'build' } }
+const withRunEntries = (entries, fn) => withProject({
+  'stasis.config.json': { entries },
+  'app.js': '',
+  'lib.js': '',
+  'tools/gen.js': '',
+  'tools/lint.js': '',
+  'node_modules/x/package.json': { name: 'x', version: '1.0.0' },
+  'node_modules/x/cli.js': '',
+  'node_modules/.bin/x': { symlink: '../x/cli.js' },
+  'node_modules/react-native/package.json': { name: 'react-native', version: '1.0.0' },
+  [RN_CLI]: '',
+}, fn)
+
+for (const [what, { entries = RUN_ENTRIES, main, entry = main, bundled }, reason] of [
+  ['a path is taken before a pattern', { main: 'tools/gen.js' }, { 'run:build': ['lib.js', 'tools/gen.js'] }],
+  ['a pattern', { main: 'tools/lint.js' }, { 'run:tool': ['lib.js', 'tools/lint.js'] }],
+  ['no reason, so a lone `run`, which is left out', { main: 'app.js' }, undefined],
+  ['a link is named by where it leads', { main: 'node_modules/.bin/x', entry: 'node_modules/x/cli.js' }, { 'run:build': ['lib.js', 'node_modules/x/cli.js'] }],
+  ["React Native's CLI is the build's beside a `metro: true` entry", { entries: { 'app.js': { metro: true }, [RN_CLI]: {} }, main: RN_CLI }, { 'run:build': ['lib.js', RN_CLI] }],
+  ["React Native's CLI has no reason beside no such entry", { entries: { 'app.js': {}, [RN_CLI]: {} }, main: RN_CLI }, undefined],
+  ["a plugin's consumer keeps its name", { main: 'tools/gen.js', bundled: 'app.js' }, { metro: ['app.js'], 'run:build': ['lib.js', 'tools/gen.js'] }],
+  ["a State given no main (a build's) records `run`", { entry: 'tools/gen.js', bundled: 'app.js' }, { metro: ['app.js'], run: ['lib.js', 'tools/gen.js'] }],
+]) {
+  test(`a run is named by its main script's entry reason in stasis.config.json: ${what}`, withRunEntries(entries, (t, dir) => {
+    const state = bundling(dir, { main: main && join(dir, main) })
+    state.addFile(fileURL(dir, entry), { format: 'commonjs', isEntry: true })
+    state.addFile(fileURL(dir, 'lib.js'), { format: 'commonjs' })
+    if (bundled) state.addFile(fileURL(dir, bundled), { format: 'commonjs', reason: 'metro' })
+    t.assert.deepStrictEqual(reasonOf(state), reason)
+  }))
+}
+
+test('the reason a bundle holds is kept by a run of another one adding to it', withRunEntries(RUN_ENTRIES, (t, dir) => {
+  const running = (main, bundleFile) => bundling(dir, { main: join(dir, main), bundleFile: join(dir, bundleFile), claim: false })
+  const write = (main, bundleFile) => {
+    const state = running(main, bundleFile)
+    state.addFile(fileURL(dir, main), { format: 'commonjs', isEntry: true })
+    state.write()
+    return state
   }
-})
+  write('tools/gen.js', 'reasoned.br')
+  t.assert.deepStrictEqual(reasonOf(running('app.js', 'reasoned.br')), { 'run:build': ['tools/gen.js'] })
+  // A bundle of no map is a lone `run`'s.
+  write('app.js', 'plain.br')
+  t.assert.deepStrictEqual(reasonOf(write('tools/lint.js', 'plain.br')), { run: ['app.js'], 'run:tool': ['tools/lint.js'] })
+}))
 
-test('shardSnapshot forwards only this-session observations, not the seeded lockfile baseline', (t) => {
-  // A forked child seeds the existing lockfile at construction; its shard must carry only what IT
-  // observed (child-only files), NOT re-ship the whole baseline -- which would bloat every worker's
-  // shard (toward MAX_SHARD_BYTES) and make the root re-read the entire lockfile from disk per
-  // worker at merge.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-shard-scope-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    writeFileSync(join(dir, 'baseline.js'), 'export const a = 1\n')
-    writeFileSync(join(dir, 'childonly.js'), 'export const b = 2\n')
+test('an entry\'s reason is one of build, tool and test', withRunEntries({ 'app.js': { reason: 'runtime' } }, (t, dir) => {
+  t.assert.throws(() => bundling(dir, { main: join(dir, 'app.js') }), {
+    message: 'stasis.config.json: entries "app.js": reason must be "build", "tool" or "test", got "runtime"',
+  })
+}))
 
-    // Prior capture: write a lockfile that already attests baseline.js.
-    const seed = new State(dir, { scope: 'full', lock: 'add' })
-    seed.addFile(pathToFileURL(join(dir, 'baseline.js')).toString(), { source: Buffer.from('export const a = 1\n'), format: 'module' })
-    writeFileSync(join(dir, 'stasis.lock.json'), seed.lockData)
+// Packages, each of an index.js.
+const depsOf = (...names) => Object.fromEntries(names.flatMap((name) => [
+  [`node_modules/${name}/package.json`, { name, version: '1.0.0' }],
+  [`node_modules/${name}/index.js`, ''],
+]))
 
-    // A child that SEEDS that lockfile (baseline.js) at construction, then observes only childonly.js.
-    const child = new State(dir, { scope: 'full', lock: 'add', childProcess: true })
-    child.addFile(pathToFileURL(join(dir, 'childonly.js')).toString(), { source: Buffer.from('export const b = 2\n'), format: 'module' })
-    const shard = JSON.parse(child.shardSnapshot())
+// webpack+babel under `stasis run --fs`: babel reads the app's source to transform it, which makes it no dependency of the
+// run's. A file is no claim of the run's where it only read it, after a plugin attached, and a plugin bundles it.
+test('bundle `reason`: run does not claim a file it only fs-reads AFTER a plugin attaches that the plugin bundles', withProject({ 'entry.js': '', 'early.js': '', 'app.js': '' }, (t, dir) => {
+  const state = bundling(dir)
+  record(state, dir, 'run', 'entry.js')
+  fsRead(state, dir, 'early.js')
+  state.markPluginAttached()
+  fsRead(state, dir, 'app.js')
+  record(state, dir, 'webpack', 'early.js', 'app.js')
+  t.assert.deepStrictEqual(reasonOf(state), { run: ['early.js', 'entry.js'], webpack: ['app.js', 'early.js'] })
+}))
 
-    t.assert.deepStrictEqual(shard.files, ['childonly.js'],
-      'shard carries only the observed child-only file, not the seeded baseline.js')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+test('bundle `reason`: `extra` naming a file run fs-read after a plugin attached is no plugin claim', withProject({
+  'stasis.config.json': { extra: ['app.js'] },
+  'entry.js': '',
+  'app.js': '',
+}, (t, dir) => {
+  const state = bundling(dir)
+  record(state, dir, 'run', 'entry.js')
+  state.markPluginAttached()
+  fsRead(state, dir, 'app.js')
+  state.includeExtra()
+  t.assert.deepStrictEqual(reasonOf(state), { run: ['app.js', 'entry.js'], extra: ['app.js', 'stasis.config.json'] })
+}))
 
-test('mergeShard carries a child format even when the root already recorded the file format-less', (t) => {
-  // The merge-skip (root already has the hash) must NOT drop a concrete format the child recorded.
-  // Here the root fs-READ shared.js (so it has the hash but addFsFile records NO format for a .js),
-  // and the child IMPORTED it as `module`. Dropping the format would leave the lockfile format-less
-  // and make a later frozen run -- loading it as a module -- reject the unattested format.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-shard-fmtskip-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    const src = 'export const x = 1\n'
-    writeFileSync(join(dir, 'shared.js'), src)
+// Metro's resolver reads each dependency's package.json, and Metro bundles the package's code alone.
+test('bundle `reason`: a package.json run only fs-reads AFTER a plugin attaches follows its package', withProject({
+  'stasis.config.json': { extra: ['node_modules/tool/index.js'] },
+  'entry.js': '',
+  'again.js': '',
+  ...depsOf('mdep', 'shared', 'early', 'again', 'tool'),
+}, (t, dir) => {
+  const state = bundling(dir)
+  record(state, dir, 'run', 'entry.js', 'node_modules/shared/index.js')
+  fsRead(state, dir, 'node_modules/early/package.json', 'node_modules/again/package.json', 'again.js')
+  state.markPluginAttached()
+  fsRead(state, dir, ...['mdep', 'shared', 'again', 'tool'].map((name) => `node_modules/${name}/package.json`), 'again.js', 'node_modules/tool/index.js')
+  record(state, dir, 'metro', ...['mdep', 'shared', 'early', 'again'].map((name) => `node_modules/${name}/index.js`), 'again.js')
+  state.includeExtra()
 
-    const rootState = new State(dir, { scope: 'full', lock: 'add' })
-    rootState.addFsFile(pathToFileURL(join(dir, 'shared.js')).toString(), Buffer.from(src)) // fs-read: hash, no format
-    t.assert.equal(JSON.parse(rootState.lockData).formats?.['shared.js'], undefined, 'precondition: root has the file with no format')
-
-    const child = new State(dir, { scope: 'full', lock: 'add', childProcess: true })
-    child.addFile(pathToFileURL(join(dir, 'shared.js')).toString(), { source: Buffer.from(src), format: 'module' }) // imported as module
-    rootState.mergeShard(child.shardSnapshot())
-
-    t.assert.equal(JSON.parse(rootState.lockData).formats?.['shared.js'], 'module',
-      'child-recorded module format carried through the hash-skip, not dropped')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('mergeShard refuses a shard it cannot trust to mean what it says', (t) => {
-  // The channel is signed, so these are skew/corruption cases, not attacks -- but a shard that parses
-  // LOOSELY is worse than one that fails: mergeShard forwards `format` verbatim (addFile does not
-  // check the vocabulary), so an out-of-universe format would be written into the root's lockfile and
-  // only refused by Lockfile.parse on the NEXT run, once the good copy is gone. Refuse it here, as
-  // Lockfile.parse and Bundle.parse do for the same field. A version mismatch is the skew case: two
-  // stasis-core copies in one build (hooks.js only propagates the shard dir + key, not a version).
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-shard-refuse-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    writeFileSync(join(dir, 'a.js'), 'export const a = 1\n')
-    const rootState = new State(dir, { scope: 'full', lock: 'add' })
-    const shard = (over) => JSON.stringify({
-      version: SHARD_VERSION, scope: 'full', files: ['a.js'], formats: { 'a.js': 'module' }, imports: {}, ...over,
-    })
-
-    t.assert.doesNotThrow(() => rootState.mergeShard(shard()), 'the well-formed shard is the control')
-    t.assert.throws(() => rootState.mergeShard(shard({ version: SHARD_VERSION + 1 })), /shard version/,
-      'a version-skewed copy is refused, not misread')
-    t.assert.throws(() => rootState.mergeShard(shard({ formats: { 'a.js': 'not-a-format' } })), /shard format/,
-      'a format outside KNOWN_FORMATS is refused before it can reach the lockfile')
-    t.assert.throws(() => rootState.mergeShard(shard({ files: ['../outside.js'] })), /shard file/,
-      'an escaping key is refused at parse, not just range-checked downstream')
-    t.assert.throws(() => rootState.mergeShard(shard({ scope: 'nonsense' })), /shard scope/,
-      'scope is a closed set, as in every other parser')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('mergeShard skips a shard key whose on-disk path escapes the root via a symlink', (t) => {
-  // A shard carries in-root KEYS, but the root re-reads listings/bytes from ITS OWN disk. An in-root
-  // directory key that is a symlink pointing OUTSIDE the root reads an external listing, which
-  // re-attesting would record under the in-root key. mergeShard must skip it (matching the stat
-  // replay + fs.js containment), while still attesting a legitimate in-root sibling.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-mergeshard-esc-'))
-  const external = mkdtempSync(join(tmpdir(), 'stasis-external-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    mkdirSync(join(dir, 'ok'))
-    writeFileSync(join(dir, 'ok', 'a.txt'), 'hi') // legit in-root directory
-    writeFileSync(join(external, 'SECRET.txt'), 'secret') // external content
-    symlinkSync(external, join(dir, 'leak'), 'dir') // in-root key 'leak' -> external dir
-
-    // Hand-built shard (see src/shard.js): keys + formats only -- a shard carries no hashes, since
-    // the root re-reads every listing/byte from its own disk.
-    const shard = serializeShard({
-      scope: 'full',
-      files: ['ok', 'leak'],
-      formats: new Map([['ok', 'directory'], ['leak', 'directory']]),
-      imports: new Map(),
-    })
-
-    const rootState = new State(dir, { scope: 'full', lock: 'add' })
-    rootState.mergeShard(shard)
-
-    t.assert.equal(rootState.formats.get('ok'), 'directory', 'a legitimate in-root directory listing is still attested')
-    t.assert.ok(!rootState.hashes.has('leak') && rootState.formats.get('leak') === undefined,
-      'a symlink-escaping directory key is NOT attested (external listing rejected)')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-    rmSync(external, { recursive: true, force: true })
-  }
-})
-
-test('shardSnapshot forwards imports/formats for observed files only, not a bundle-seeded baseline', (t) => {
-  // this.imports/this.formats are session-only for a lock=add run, but a bundle load seeds them
-  // wholesale (this.formats = bundle.formats; this.imports = bundle.imports). shardSnapshot must
-  // still forward ONLY what this process observed -- else every worker re-ships the whole app graph
-  // (and a big enough graph pushes the shard past MAX_SHARD_BYTES and is silently dropped at merge).
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-shard-bundleseed-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    const src = 'export const x = 1\n'
-    writeFileSync(join(dir, 'observed.js'), src)
-
-    const child = new State(dir, { scope: 'full', lock: 'add', childProcess: true })
-    // Simulate a bundle seed: a baseline format + edge for files this process never observed.
-    child.formats.set('baseline.js', 'module')
-    child.imports.set('*', new Map([['baseline.js', new Map([['./dep.js', 'dep.js']])]]))
-    // Now actually observe one file and one edge from it.
-    const observedUrl = pathToFileURL(join(dir, 'observed.js')).toString()
-    child.addFile(observedUrl, { source: Buffer.from(src), format: 'module' })
-    child.addImport(observedUrl, './self.js', observedUrl)
-
-    const shard = JSON.parse(child.shardSnapshot())
-    t.assert.equal(shard.formats?.['baseline.js'], undefined, 'bundle-seeded format (unobserved) NOT forwarded')
-    t.assert.equal(shard.formats?.['observed.js'], 'module', 'observed format forwarded')
-    t.assert.equal(shard.imports?.['*']?.['baseline.js'], undefined, 'bundle-seeded edge (unobserved parent) NOT forwarded')
-    t.assert.ok(shard.imports?.['*']?.['observed.js'], 'observed edge (observed parent) forwarded')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('addFile throws on a format flip in lock=add (attested format changed, bytes unchanged)', (t) => {
-  // lock=add must not silently absorb a format flip: same bytes (hash matches) but a different loader
-  // format (e.g. a package.json `type` change). A frozen run rejects it; lock=add now does too,
-  // pointing at --lock=replace to re-attest, instead of recording a half-update / surprising frozen.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-format-flip-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    const src = 'const x = 1\n'
-    writeFileSync(join(dir, 'mod.js'), src)
-
-    // Prior capture attests mod.js as commonjs.
-    const seed = new State(dir, { scope: 'full', lock: 'add' })
-    seed.addFile(pathToFileURL(join(dir, 'mod.js')).toString(), { source: Buffer.from(src), format: 'commonjs' })
-    writeFileSync(join(dir, 'stasis.lock.json'), seed.lockData)
-
-    // lock=add re-run observing the SAME bytes but a FLIPPED format must throw.
-    const rerun = new State(dir, { scope: 'full', lock: 'add' })
-    t.assert.throws(
-      () => rerun.addFile(pathToFileURL(join(dir, 'mod.js')).toString(), { source: Buffer.from(src), format: 'module' }),
-      /format flip for mod\.js/,
-    )
-
-    // Same bytes + SAME format is fine (no flip).
-    const ok = new State(dir, { scope: 'full', lock: 'add' })
-    ok.addFile(pathToFileURL(join(dir, 'mod.js')).toString(), { source: Buffer.from(src), format: 'commonjs' })
-    t.assert.equal(JSON.parse(ok.lockData).formats?.['mod.js'], 'commonjs', 'matching format re-attested without error')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('a lockfile missing imports and/or formats is refused at parse, in every lock mode', (t) => {
-  // Every stasis writer emits both facets; Lockfile.parse requires them, so a stripped facet can't
-  // make lock=add silently regenerate it from partial observations, and frozen never sees one.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-frozen-attest-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'fx', version: '0.0.0' }))
-    const lockPath = join(dir, 'stasis.lock.json')
-    const fullLock = {
-      version: 0,
-      config: { scope: 'full' },
-      entries: ['entry.js'],
-      sources: { '.': { name: 'fx', version: '0.0.0', files: { 'entry.js': 'sha512-AAAA' } } },
-      modules: {},
-      formats: { 'entry.js': 'module' },
-      imports: {},
-    }
-    const writeLock = (obj) => writeFileSync(lockPath, JSON.stringify(obj, undefined, 2) + '\n')
-    const frozen = () => new State(dir, { scope: 'full', lock: 'frozen', bundle: 'none' })
-    const add = () => new State(dir, { scope: 'full', lock: 'add', bundle: 'none' })
-
-    for (const strip of [['imports'], ['formats'], ['imports', 'formats']]) {
-      const lock = structuredClone(fullLock)
-      for (const key of strip) delete lock[key]
-      writeLock(lock)
-      t.assert.throws(frozen, /must attest imports and formats/, `frozen refuses without ${strip}`)
-      t.assert.throws(add, /must attest imports and formats/, `add refuses without ${strip}`)
-    }
-
-    writeLock(fullLock)
-    t.assert.doesNotThrow(frozen)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('addFile still verifies a caller-provided source against disk (integrity check preserved)', (t) => {
-  // The double-read was removed only for the disk-sourced path (where it was tautological). A
-  // CALLER-PROVIDED source must still be checked against the file on disk and reject a mismatch.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-srccheck-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    writeFileSync(join(dir, 'a.js'), 'export const a = 1\n')
-    const url = pathToFileURL(join(dir, 'a.js')).toString()
-
-    const s = new State(dir, { scope: 'full', lock: 'add' })
-    // Provided source that DIFFERS from disk -> still throws (loader serving bytes != the file).
-    t.assert.throws(() => s.addFile(url, { source: Buffer.from('export const a = 999\n'), format: 'module' }))
-
-    // No source -> reads disk itself, no spurious throw, records the file.
-    const s2 = new State(dir, { scope: 'full', lock: 'add' })
-    s2.addFile(url, { format: 'module' })
-    t.assert.ok(JSON.parse(s2.lockData).sources?.['.']?.files?.['a.js'], 'disk-read addFile records the file')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('bundle records a `reason` map only when more than one consumer contributes', (t) => {
-  // When a single bundle is fed by more than one consumer -- e.g. the loader (`run`) plus a plugin
-  // (metro/webpack/...) sharing the same bundleFile -- the bundle gets an informational
-  // `reason` map of consumer -> the files it recorded. A single-consumer bundle omits it entirely.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-bundle-reason-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    for (const f of ['a.js', 'b.js', 'c.js']) writeFileSync(join(dir, f), `export const x = '${f}'\n`)
-    const url = (f) => pathToFileURL(join(dir, f)).toString()
-    const src = (f) => Buffer.from(`export const x = '${f}'\n`)
-
-    // Single consumer (the loader, default reason 'run') -> NO reason field.
-    const solo = new State(dir, { scope: 'full', lock: 'none', bundle: 'add' })
-    solo.addFile(url('a.js'), { source: src('a.js'), format: 'module', isEntry: true })
-    t.assert.equal(JSON.parse(solo.sourceBundle.serialize()).reason, undefined, 'a single-consumer bundle omits reason')
-
-    // Two consumers sharing one bundle: the loader ('run') + a plugin ('metro').
-    const shared = new State(dir, { scope: 'full', lock: 'none', bundle: 'add' })
-    shared.addFile(url('a.js'), { source: src('a.js'), format: 'module', isEntry: true })        // run (default)
-    shared.addFile(url('b.js'), { source: src('b.js'), format: 'module', reason: 'metro' })
-    shared.addFile(url('c.js'), { source: src('c.js'), format: 'module', reason: 'metro' })
-    const expected = { run: ['a.js'], metro: ['b.js', 'c.js'] }
-    t.assert.deepStrictEqual(JSON.parse(shared.sourceBundle.serialize()).reason, expected,
-      'reason maps each consumer to the files it recorded (whichever are used)')
-    // Consumer keys are SORTED for reproducible output, not in record order (here 'run' is recorded
-    // first but sorts after 'metro') -- every other bundle map is sorted, so this must be too.
-    t.assert.deepStrictEqual(Object.keys(JSON.parse(shared.sourceBundle.serialize()).reason), ['metro', 'run'])
-    // Informational, preserved across a Bundle.parse round-trip.
-    t.assert.deepStrictEqual(Bundle.parse(shared.sourceBundle.serialize()).reason, expected)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('a run is named by its main script\'s entry reason in stasis.config.json: run:build, run:tool', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-run-reason-'))
-  try {
-    const files = {
-      'package.json': { name: 'p', version: '1.0.0' },
-      'app.js': '', 'tools/gen.js': '', 'tools/lint.js': '', 'lib.js': '',
-      'node_modules/x/package.json': { name: 'x', version: '1.0.0' }, 'node_modules/x/cli.js': '',
-      'node_modules/react-native/package.json': { name: 'react-native', version: '1.0.0' }, 'node_modules/react-native/cli.js': '',
-    }
-    for (const [rel, content] of Object.entries(files)) {
-      mkdirSync(dirname(join(dir, rel)), { recursive: true })
-      writeFileSync(join(dir, rel), typeof content === 'string' ? content : JSON.stringify(content))
-    }
-    mkdirSync(join(dir, 'node_modules', '.bin'))
-    symlinkSync('../x/cli.js', join(dir, 'node_modules', '.bin', 'x'))
-    const config = (entries) => writeFileSync(join(dir, 'stasis.config.json'), JSON.stringify({ entries }))
-    config({ 'tools/gen.js': { reason: 'build' }, 'tools/*.js': { reason: 'tool' }, 'app.js': {}, 'node_modules/x/cli.js': { reason: 'build' } })
-    const url = (rel) => pathToFileURL(join(dir, rel)).toString()
-    const reasonOf = (main, entry = main, more = () => {}) => {
-      const s = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', main: main && join(dir, main) })
-      s.addFile(url(entry), { format: 'commonjs', isEntry: true })
-      s.addFile(url('lib.js'), { format: 'commonjs' })
-      more(s)
-      return JSON.parse(s.sourceBundle.serialize()).reason
-    }
-    // A path before a pattern; a lone `run:build` is named, where a lone `run` is left out.
-    t.assert.deepStrictEqual(reasonOf('tools/gen.js'), { 'run:build': ['lib.js', 'tools/gen.js'] })
-    t.assert.deepStrictEqual(reasonOf('tools/lint.js'), { 'run:tool': ['lib.js', 'tools/lint.js'] })
-    t.assert.equal(reasonOf('app.js'), undefined)
-    // A link is named by where it leads.
-    t.assert.deepStrictEqual(reasonOf('node_modules/.bin/x', 'node_modules/x/cli.js'), { 'run:build': ['lib.js', 'node_modules/x/cli.js'] })
-    // React Native's CLI is the build's beside a `metro: true` entry, where no reason is set.
-    config({ 'app.js': { metro: true }, 'node_modules/react-native/cli.js': {} })
-    t.assert.deepStrictEqual(reasonOf('node_modules/react-native/cli.js'), { 'run:build': ['lib.js', 'node_modules/react-native/cli.js'] })
-    config({ 'app.js': {}, 'node_modules/react-native/cli.js': {} })
-    t.assert.equal(reasonOf('node_modules/react-native/cli.js'), undefined)
-    config({ 'tools/gen.js': { reason: 'build' }, 'tools/*.js': { reason: 'tool' }, 'app.js': {}, 'node_modules/x/cli.js': { reason: 'build' } })
-    // A plugin's consumer keeps its name.
-    t.assert.deepStrictEqual(reasonOf('tools/gen.js', 'tools/gen.js', (s) => s.addFile(url('app.js'), { format: 'commonjs', reason: 'metro' })), {
-      'metro': ['app.js'], 'run:build': ['lib.js', 'tools/gen.js'],
-    })
-    // A State given no main (a build's) records `run`.
-    t.assert.deepStrictEqual(Object.keys(reasonOf(undefined, 'tools/gen.js', (s) => s.addFile(url('app.js'), { format: 'commonjs', reason: 'metro' }))), ['metro', 'run'])
-    // A run of another reason adding nothing keeps the reason a bundle holds.
-    const bundleFile = join(dir, 'reasoned.br')
-    const gen = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', bundleFile, main: join(dir, 'tools/gen.js'), claim: false })
-    gen.addFile(url('tools/gen.js'), { format: 'commonjs', isEntry: true })
-    gen.write()
-    const app = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', bundleFile, main: join(dir, 'app.js'), claim: false })
-    t.assert.deepStrictEqual(JSON.parse(app.sourceBundle.serialize()).reason, { 'run:build': ['tools/gen.js'] })
-    // A bundle of no map is a lone `run`'s, and stays `run`'s beside a run of a reason.
-    const plainFile = join(dir, 'plain.br')
-    const plain = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', bundleFile: plainFile, main: join(dir, 'app.js'), claim: false })
-    plain.addFile(url('app.js'), { format: 'commonjs', isEntry: true })
-    plain.write()
-    const lint = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', bundleFile: plainFile, main: join(dir, 'tools/lint.js'), claim: false })
-    lint.addFile(url('tools/lint.js'), { format: 'commonjs', isEntry: true })
-    t.assert.deepStrictEqual(JSON.parse(lint.sourceBundle.serialize()).reason, { 'run': ['app.js'], 'run:tool': ['tools/lint.js'] })
-    config({ 'app.js': { reason: 'runtime' } })
-    t.assert.throws(() => new State(dir, { scope: 'full', lock: 'none', bundle: 'add', main: join(dir, 'app.js') }), {
-      message: 'stasis.config.json: entries "app.js": reason must be "build", "tool" or "test", got "runtime"',
-    })
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('--package-json manifests inherit the consumers of their bucket', (t) => {
-  // includePackageJson folds in manifests the run never read, so nothing observed them -- but an
-  // unattributed file can't be sorted by provenance downstream (app bundle vs bundler toolchain).
-  // Each folded manifest belongs to every consumer that recorded a file of its bucket.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-pkg-reason-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    writeFileSync(join(dir, 'entry.js'), 'export const e = 1\n')
-    for (const name of ['mdep', 'shared']) {
-      mkdirSync(join(dir, 'node_modules', name), { recursive: true })
-      writeFileSync(join(dir, 'node_modules', name, 'package.json'), JSON.stringify({ name, version: '1.0.0' }))
-      writeFileSync(join(dir, 'node_modules', name, 'index.js'), `export const x = '${name}'\n`)
-    }
-    const bundleFile = join(dir, 'snapshot.br')
-    const s = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', bundleFile, packageJSON: true })
-    const url = (rel) => pathToFileURL(join(dir, rel)).toString()
-    s.addFile(url('entry.js'), { format: 'module', isEntry: true }) // 'run' (default)
-    s.addFile(url('node_modules/mdep/index.js'), { format: 'module', reason: 'metro' })
-    s.addFile(url('node_modules/shared/index.js'), { format: 'module', reason: 'metro' })
-    s.addFile(url('node_modules/shared/index.js'), { format: 'module' }) // 'run' saw it too
-    s.write()
-
-    const bundle = JSON.parse(brotliDecompressSync(readFileSync(bundleFile)).toString())
-    t.assert.ok(bundle.modules['node_modules/mdep'].files['package.json'], 'the manifest is folded into the bundle')
-    t.assert.ok(bundle.reason.metro.includes('node_modules/mdep/package.json'),
-      "mdep's manifest belongs to metro, the consumer that bundled the bucket")
-    t.assert.ok(!bundle.reason.run.includes('node_modules/mdep/package.json'), 'run recorded nothing of mdep')
-    for (const who of ['metro', 'run']) {
-      t.assert.ok(bundle.reason[who].includes('node_modules/shared/package.json'),
-        `both consumers recorded shared, so its manifest is ${who}'s too`)
-    }
-    t.assert.ok(bundle.reason.run.includes('package.json'), "the workspace manifest follows the workspace bucket's consumer")
-    t.assert.ok(!bundle.reason.metro.includes('package.json'), 'metro recorded no workspace file')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('--package-json carries the nearest package.json of a bundled file, for the consumers below it', (t) => {
-  // A package's `{"type":"module"}` marker (`esm/package.json`) is the package.json Node and Metro's
-  // resolver read for the files below it, so the fold carries it too, and it belongs to every
-  // consumer that recorded one of those files.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-pkg-scope-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    writeFileSync(join(dir, 'entry.js'), 'export const e = 1\n')
-    const mdep = join(dir, 'node_modules', 'mdep')
-    for (const sub of ['esm', 'cjs']) mkdirSync(join(mdep, sub), { recursive: true })
-    writeFileSync(join(mdep, 'package.json'), JSON.stringify({ name: 'mdep', version: '1.0.0' }))
-    writeFileSync(join(mdep, 'index.js'), "export const x = 'mdep'\n")
-    writeFileSync(join(mdep, 'esm', 'package.json'), JSON.stringify({ type: 'module' }))
-    writeFileSync(join(mdep, 'esm', 'index.js'), "export const x = 'esm'\n")
-    writeFileSync(join(mdep, 'cjs', 'package.json'), JSON.stringify({ type: 'commonjs' }))
-    writeFileSync(join(mdep, 'cjs', 'index.js'), "exports.x = 'cjs'\n")
-    const bundleFile = join(dir, 'snapshot.br')
-    const s = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', bundleFile, packageJSON: true })
-    const url = (rel) => pathToFileURL(join(dir, rel)).toString()
-    s.addFile(url('entry.js'), { format: 'module', isEntry: true })
-    s.addFile(url('node_modules/mdep/index.js'), { format: 'module' }) // 'run'
-    s.addFile(url('node_modules/mdep/esm/index.js'), { format: 'module', reason: 'metro' })
-    s.write()
-
-    const bundle = JSON.parse(brotliDecompressSync(readFileSync(bundleFile)).toString())
-    const files = bundle.modules['node_modules/mdep'].files
-    t.assert.ok(files['esm/package.json'], 'the marker above a bundled file is folded into its package')
-    t.assert.ok(!files['cjs/package.json'], 'not the marker above no bundled file')
-    // The marker is metro's alone (only metro recorded a file below it); the package's own manifest
-    // is both consumers', as before.
-    t.assert.ok(bundle.reason.metro.includes('node_modules/mdep/esm/package.json'))
-    t.assert.ok(!bundle.reason.run.includes('node_modules/mdep/esm/package.json'))
-    for (const who of ['metro', 'run']) t.assert.ok(bundle.reason[who].includes('node_modules/mdep/package.json'), who)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('bundle `reason`: run does not claim a file it only fs-reads AFTER a plugin attaches that the plugin bundles', (t) => {
-  // webpack+babel under `stasis run`: babel reads app source through --fs to transform it, so the
-  // loader's --fs hook records those files as 'run' -- but they are the plugin's bundled modules,
-  // not run dependencies. Such a file is dropped from 'run' iff it was (1) only fs-READ (never
-  // imported by run), (2) read AFTER a plugin attached, and (3) bundled by a plugin.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-reason-fs-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    for (const f of ['entry.js', 'early.js', 'app.js']) writeFileSync(join(dir, f), `export const x = '${f}'\n`)
-    const url = (f) => pathToFileURL(join(dir, f)).toString()
-    const src = (f) => Buffer.from(`export const x = '${f}'\n`)
-
-    const s = new State(dir, { scope: 'full', lock: 'none', bundle: 'add' })
-    s.addFile(url('entry.js'), { source: src('entry.js'), format: 'module', isEntry: true })         // run IMPORTS (module)
-    s.addFsFile(url('early.js'), src('early.js'))                                                      // run fs-reads BEFORE any plugin
-    s.addFile(url('early.js'), { source: src('early.js'), format: 'module', reason: 'webpack' }) // ...and a plugin bundles it
-
-    s.markPluginAttached()                                                                             // a plugin instance is created
-    s.addFsFile(url('app.js'), src('app.js'))                                                          // run fs-reads AFTER (babel transform)
-    s.addFile(url('app.js'), { source: src('app.js'), format: 'module', reason: 'webpack' })     // ...and the plugin bundles it
-
-    const reason = JSON.parse(s.sourceBundle.serialize()).reason
-    // app.js is dropped from run (fs-only, post-plugin, bundled); early.js stays (fs-read BEFORE the
-    // plugin); entry.js stays (a genuine run import). The plugin keeps everything it bundled.
-    t.assert.deepStrictEqual(reason.run, ['early.js', 'entry.js'])
-    t.assert.deepStrictEqual(reason.webpack, ['app.js', 'early.js'])
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('bundle `reason`: `extra` naming a file run fs-read after a plugin attached is no plugin claim', (t) => {
-  // `extra` adds its consumer to a file the run captured itself, but bundles nothing: run's claim on
-  // a post-plugin fs read stands unless a plugin bundles the file.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-reason-extra-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    writeFileSync(join(dir, 'stasis.config.json'), JSON.stringify({ extra: ['app.js'] }))
-    for (const f of ['entry.js', 'app.js']) writeFileSync(join(dir, f), `export const x = '${f}'\n`)
-    const url = (f) => pathToFileURL(join(dir, f)).toString()
-    const src = (f) => Buffer.from(`export const x = '${f}'\n`)
-
-    const s = new State(dir, { scope: 'full', lock: 'none', bundle: 'add' })
-    s.addFile(url('entry.js'), { source: src('entry.js'), format: 'module', isEntry: true })
-    s.markPluginAttached()
-    s.addFsFile(url('app.js'), src('app.js'))
-    s.includeExtra()
-
-    const reason = JSON.parse(s.sourceBundle.serialize()).reason
-    t.assert.deepStrictEqual(reason.run, ['app.js', 'entry.js'])
-    t.assert.deepStrictEqual(reason.extra, ['app.js', 'stasis.config.json'])
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('bundle `reason`: a package.json run only fs-reads AFTER a plugin attaches follows its package', (t) => {
-  // metro under `stasis run --fs`: Metro's resolver reads each dependency's package.json through fs,
-  // so the --fs hook records it as 'run', but Metro bundles only the package's code, never the
-  // manifest. Such a manifest goes to whoever claims the package's other files -- not to run alone.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-reason-manifest-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    writeFileSync(join(dir, 'entry.js'), 'export const e = 1\n')
-    writeFileSync(join(dir, 'stasis.config.json'), JSON.stringify({ extra: ['node_modules/tool/index.js'] }))
-    writeFileSync(join(dir, 'again.js'), 'export const a = 1\n')
-    for (const name of ['mdep', 'shared', 'early', 'again', 'tool']) {
-      mkdirSync(join(dir, 'node_modules', name), { recursive: true })
-      writeFileSync(join(dir, 'node_modules', name, 'package.json'), JSON.stringify({ name, version: '1.0.0' }))
-      writeFileSync(join(dir, 'node_modules', name, 'index.js'), `export const x = '${name}'\n`)
-    }
-    const url = (rel) => pathToFileURL(join(dir, rel)).toString()
-    const disk = (rel) => readFileSync(join(dir, rel))
-
-    const s = new State(dir, { scope: 'full', lock: 'none', bundle: 'add' })
-    s.addFile(url('entry.js'), { format: 'module', isEntry: true })
-    s.addFile(url('node_modules/shared/index.js'), { format: 'module' }) // run IMPORTS shared
-    s.addFsFile(url('node_modules/early/package.json'), disk('node_modules/early/package.json')) // read BEFORE any plugin
-    s.addFsFile(url('node_modules/again/package.json'), disk('node_modules/again/package.json')) // read BEFORE any plugin...
-    s.addFsFile(url('again.js'), disk('again.js'))
-    s.markPluginAttached()
-    for (const name of ['mdep', 'shared', 'again', 'tool']) s.addFsFile(url(`node_modules/${name}/package.json`), disk(`node_modules/${name}/package.json`)) // ...and again AFTER
-    s.addFsFile(url('again.js'), disk('again.js'))
-    s.addFsFile(url('node_modules/tool/index.js'), disk('node_modules/tool/index.js')) // fs-read, but no plugin bundles tool
-    for (const name of ['mdep', 'shared', 'early', 'again']) s.addFile(url(`node_modules/${name}/index.js`), { format: 'module', reason: 'metro' })
-    s.addFile(url('again.js'), { format: 'module', reason: 'metro' })
-    s.includeExtra() // `extra` names tool's code: no plugin, so it neither takes nor moves tool's manifest
-
-    const reason = JSON.parse(s.sourceBundle.serialize()).reason
-    // mdep's manifest is metro's alone (run claims no other file of mdep); shared's is both
-    // consumers' (run imports shared too); early's stays run's (read before the plugin); again's
-    // is both (run read it before the plugin too, as it did again.js, which so stays run's as well);
-    // tool's stays run's (no plugin bundles tool, and `extra` is none).
-    t.assert.deepStrictEqual(reason.metro, [
+  t.assert.deepStrictEqual(reasonOf(state), {
+    metro: [
       'again.js',
       'node_modules/again/index.js',
       'node_modules/again/package.json',
@@ -1288,8 +736,10 @@ test('bundle `reason`: a package.json run only fs-reads AFTER a plugin attaches 
       'node_modules/mdep/package.json',
       'node_modules/shared/index.js',
       'node_modules/shared/package.json',
-    ])
-    t.assert.deepStrictEqual(reason.run, [
+    ],
+    // Not mdep's, of which the run has no other file. It read early's and again's before the plugin too, and tool is no
+    // plugin's, as `extra` is none.
+    run: [
       'again.js',
       'entry.js',
       'node_modules/again/package.json',
@@ -1298,71 +748,62 @@ test('bundle `reason`: a package.json run only fs-reads AFTER a plugin attaches 
       'node_modules/shared/package.json',
       'node_modules/tool/index.js',
       'node_modules/tool/package.json',
-    ])
-    t.assert.deepStrictEqual(reason.extra, ['stasis.config.json', 'node_modules/tool/index.js'])
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+    ],
+    extra: ['stasis.config.json', 'node_modules/tool/index.js'],
+  })
+}))
 
-test('--package-json manifests do not inherit run from files it only fs-read for a plugin', (t) => {
-  // A bucket whose code run only fs-read AFTER a plugin attached, for the plugin that bundles it, is
-  // not run's (see above), so the manifest the fold adds for it is the plugin's alone.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-pkg-reason-fs-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    writeFileSync(join(dir, 'entry.js'), 'export const e = 1\n')
-    mkdirSync(join(dir, 'node_modules', 'mdep'), { recursive: true })
-    writeFileSync(join(dir, 'node_modules', 'mdep', 'package.json'), JSON.stringify({ name: 'mdep', version: '1.0.0' }))
-    writeFileSync(join(dir, 'node_modules', 'mdep', 'index.js'), "export const x = 'mdep'\n")
-    const bundleFile = join(dir, 'snapshot.br')
-    const s = new State(dir, { scope: 'full', lock: 'none', bundle: 'add', bundleFile, packageJSON: true })
-    const url = (rel) => pathToFileURL(join(dir, rel)).toString()
-    s.addFile(url('entry.js'), { format: 'module', isEntry: true })
-    s.markPluginAttached()
-    s.addFsFile(url('node_modules/mdep/index.js'), readFileSync(join(dir, 'node_modules/mdep/index.js')))
-    s.addFile(url('node_modules/mdep/index.js'), { format: 'module', reason: 'metro' })
-    s.write()
+// --package-json adds manifests that nothing read, each for the consumers of the files it serves: downstream, files are
+// sorted by consumer (the app's bundle, the toolchain).
+const packageJSONBundle = (dir, capture) => {
+  const bundleFile = join(dir, 'snapshot.br')
+  const state = bundling(dir, { bundleFile, packageJSON: true })
+  capture(state)
+  state.write()
+  return readBundleJson(bundleFile)
+}
 
-    const bundle = JSON.parse(brotliDecompressSync(readFileSync(bundleFile)).toString())
-    t.assert.deepStrictEqual(bundle.reason.metro, ['node_modules/mdep/index.js', 'node_modules/mdep/package.json'])
-    t.assert.deepStrictEqual(bundle.reason.run, ['entry.js', 'package.json'])
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+test('--package-json manifests inherit the consumers of their bucket', withProject({ 'entry.js': '', ...depsOf('mdep', 'shared') }, (t, dir) => {
+  const { modules, reason } = packageJSONBundle(dir, (state) => {
+    record(state, dir, 'run', 'entry.js', 'node_modules/shared/index.js')
+    record(state, dir, 'metro', 'node_modules/mdep/index.js', 'node_modules/shared/index.js')
+  })
+  t.assert.deepStrictEqual(Object.keys(modules['node_modules/mdep'].files), ['index.js', 'package.json'])
+  t.assert.deepStrictEqual(reason, {
+    metro: ['node_modules/mdep/index.js', 'node_modules/mdep/package.json', 'node_modules/shared/index.js', 'node_modules/shared/package.json'],
+    run: ['entry.js', 'package.json', 'node_modules/shared/index.js', 'node_modules/shared/package.json'],
+  })
+}))
 
-test('bundle=add carries a loaded multi-consumer `reason` forward instead of dropping it', (t) => {
-  // Regression: `stasis-core run --bundle=add` absorbs the on-disk bundle, then re-emits it.
-  // The absorb path copies sources/formats/imports but used to ignore the loaded `reason`, so
-  // #bundleReason rebuilt the map from THIS run's observations alone (all 'run'), collapsed to a
-  // single consumer, and emitted `undefined` -- silently destroying every other consumer's
-  // attribution the bundle carried. The loaded provenance must survive, unioned with this run.
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-reason-add-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0' }))
-    for (const f of ['a.js', 'b.js', 'c.js']) writeFileSync(join(dir, f), `export const x = '${f}'\n`)
-    const url = (f) => pathToFileURL(join(dir, f)).toString()
-    const src = (f) => Buffer.from(`export const x = '${f}'\n`)
+test('--package-json carries the nearest package.json of a bundled file, for the consumers below it', withProject({
+  'entry.js': '',
+  ...depsOf('mdep'),
+  // The package.json by which Node, and Metro's resolver, take the files below it.
+  'node_modules/mdep/esm/package.json': { type: 'module' },
+  'node_modules/mdep/esm/index.js': '',
+  'node_modules/mdep/cjs/package.json': { type: 'commonjs' },
+  'node_modules/mdep/cjs/index.js': '',
+}, (t, dir) => {
+  const { modules, reason } = packageJSONBundle(dir, (state) => {
+    record(state, dir, 'run', 'entry.js', 'node_modules/mdep/index.js')
+    record(state, dir, 'metro', 'node_modules/mdep/esm/index.js')
+  })
+  t.assert.deepStrictEqual(Object.keys(modules['node_modules/mdep'].files), ['index.js', 'package.json', 'esm/index.js', 'esm/package.json'])
+  t.assert.deepStrictEqual(reason, {
+    metro: ['node_modules/mdep/package.json', 'node_modules/mdep/esm/index.js', 'node_modules/mdep/esm/package.json'],
+    run: ['entry.js', 'package.json', 'node_modules/mdep/index.js', 'node_modules/mdep/package.json'],
+  })
+}))
 
-    // Seed an on-disk bundle fed by two consumers: the loader ('run') + a plugin ('webpack').
-    const seed = new State(dir, { scope: 'full', lock: 'none', bundle: 'add' })
-    seed.addFile(url('a.js'), { source: src('a.js'), format: 'module', isEntry: true }) // run (default)
-    seed.addFile(url('b.js'), { source: src('b.js'), format: 'module', reason: 'webpack' })
-    t.assert.deepStrictEqual(JSON.parse(seed.sourceBundle.serialize()).reason, { webpack: ['b.js'], run: ['a.js'] })
-    writeFileSync(join(dir, 'stasis.code.br'), brotliCompressSync(seed.sourceBundle.serialize()))
-
-    // Re-run under bundle=add: absorb the bundle, then observe files the way a real run does --
-    // this process only ever records 'run', with no plugin attached.
-    const rerun = new State(dir, { scope: 'full', lock: 'none', bundle: 'add' })
-    rerun.addFile(url('a.js'), { source: src('a.js'), format: 'module', isEntry: true }) // re-import the entry
-    rerun.addFile(url('c.js'), { source: src('c.js'), format: 'module' })                // a NEW run dependency
-
-    // webpack's attribution survives even though this run never recorded it, and the new
-    // 'run' file is unioned onto the loaded 'run' entry -- no consumer is lost.
-    t.assert.deepStrictEqual(JSON.parse(rerun.sourceBundle.serialize()).reason,
-      { webpack: ['b.js'], run: ['a.js', 'c.js'] })
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+test('--package-json manifests do not inherit run from files it only fs-read for a plugin', withProject({ 'entry.js': '', ...depsOf('mdep') }, (t, dir) => {
+  const { reason } = packageJSONBundle(dir, (state) => {
+    record(state, dir, 'run', 'entry.js')
+    state.markPluginAttached()
+    fsRead(state, dir, 'node_modules/mdep/index.js')
+    record(state, dir, 'metro', 'node_modules/mdep/index.js')
+  })
+  t.assert.deepStrictEqual(reason, {
+    metro: ['node_modules/mdep/index.js', 'node_modules/mdep/package.json'],
+    run: ['entry.js', 'package.json'],
+  })
+}))
