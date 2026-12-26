@@ -1350,7 +1350,9 @@ const onlyValues = (root, at, name, ctx) => {
 }
 
 // Null when the lead doesn't anchor the path in `root`'s crate; a segment nothing provides is the module's item.
-function walkPath(segments, root, from, ctx, options = {}) {
+// `following`: the alternatives being followed, each with how much of the path was left after it. `walked`: what those
+// already followed led to, for the branches that ask for the same again.
+function walkPath(segments, root, from, ctx, options = {}, following = [], walked = null) {
   const branches = []
   const r = walkOnce(segments, root, from, ctx, options, branches)
   if (branches.length === 0 || r === null || r === VALUE_ONLY || r.file === undefined) return r
@@ -1361,11 +1363,18 @@ function walkPath(segments, root, from, ctx, options = {}) {
     }
   }
   note([...branches[0].keyed.keys()][0], r)
+  walked ??= new Map()
   for (const { keyed, rest } of branches) {
+    // Met again on its own way from the crate root (a glob's `util::util` beside `mod util`), before any of what was
+    // left after it is walked, an alternative only leads back to itself. Past that, it is asked for something else.
+    const under = following.filter((f) => f.left <= rest.length)
     for (const [key, answer] of [...keyed].slice(1)) {
       if (answer.kind !== 'module') note(key, answer)
-      else {
-        const there = walkPath(['crate', ...answer.modulePath.split('::').slice(1), ...rest], root, from, ctx, options)
+      else if (!under.some((f) => f.modulePath === answer.modulePath)) {
+        const path = ['crate', ...answer.modulePath.split('::').slice(1), ...rest]
+        const now = [...under, { modulePath: answer.modulePath, left: rest.length }]
+        const asked = [path.join('::'), ...now.map((f) => `${f.modulePath} ${f.left}`).toSorted()].join('\0')
+        const there = upsert(walked, asked, () => walkPath(path, root, from, ctx, options, now, walked))
         if (there !== null && there !== VALUE_ONLY) note(key, there)
       }
     }

@@ -1432,6 +1432,51 @@ test('buildRustTree follows a path through every module a segment may name: alia
   t.assert.deepStrictEqual(candidates(beside.edges('src/lib.rs')['sys::X::f']), ['src/fallback.rs', 'src/sys.rs'])
 })
 
+test('buildRustTree stops at a module alternative it is already following: a glob bringing up `util::util` beside a cfg-gated `mod util`', (t) => {
+  const inMac = (use, inner, cfg = '#[cfg(not(windows))]\n') => treeOf({
+    'src/main.rs': 'mod mac;\nfn main() { mac::util::util::helper() }\n',
+    'src/mac/mod.rs': `${cfg}mod util;\npub use ${use}::*;\n`,
+    'src/mac/util.rs': `${inner} mod util;\n`,
+    'src/mac/util/util.rs': 'pub fn helper() {}\n',
+  }, { roots: ['src/main.rs'] })
+  for (const { edges, missing } of [inMac('util', 'pub'), inMac('self::util', 'pub'), inMac('util', 'pub(crate)'), inMac('util', 'pub', '')]) {
+    t.assert.deepStrictEqual(missing, [])
+    t.assert.equal(edges('src/main.rs')['mod mac'], 'src/mac/mod.rs')
+    t.assert.equal(edges('src/mac/mod.rs')['mod util'], 'src/mac/util.rs')
+    t.assert.equal(edges('src/mac/util.rs')['mod util'], 'src/mac/util/util.rs')
+    t.assert.ok(candidates(edges('src/main.rs')['mac::util::util::helper']).includes('src/mac/util/util.rs'))
+  }
+  // Each of two modules is the other's alternative: unix takes `a` and its `a::b`, windows `b` and its `b::a`.
+  const user = treeOf({
+    'src/lib.rs': '#[cfg(unix)]\nmod a;\n#[cfg(windows)]\nmod b;\n#[cfg(unix)]\npub use a::*;\n#[cfg(windows)]\npub use b::*;\nmod user;\n',
+    'src/a.rs': 'pub mod b;\npub struct X;\n',
+    'src/a/b.rs': 'pub struct X;\n',
+    'src/b.rs': 'pub mod a;\npub struct X;\n',
+    'src/b/a.rs': 'pub struct X;\n',
+    'src/user.rs': 'fn f(_: crate::a::X, _: crate::b::X) {}\n',
+  }).edges('src/user.rs')
+  for (const [spec, files] of [['crate::a::X', ['src/a.rs', 'src/b/a.rs']], ['crate::b::X', ['src/a/b.rs', 'src/b.rs']]]) {
+    const got = candidates(user[spec])
+    t.assert.deepStrictEqual(files.filter((file) => !got.includes(file)), [], `${spec}: ${got}`)
+  }
+})
+
+test('buildRustTree follows a module alternative again once the path has moved on from it', (t) => {
+  // Neither unix nor `q`: q is sys::foo, sys is other, other::foo is sys::imp, and sys is other again: other::imp.
+  const { edges } = treeOf({
+    'src/lib.rs': '#[cfg(feature = "q")]\nmod q;\n#[cfg(not(feature = "q"))]\nuse sys::foo as q;\n#[cfg(unix)]\nmod sys;\n#[cfg(not(unix))]\nuse other as sys;\nmod other;\nmod user;\n',
+    'src/q.rs': 'pub struct X;\n',
+    'src/sys.rs': 'pub mod foo;\npub mod imp;\n',
+    'src/sys/foo.rs': 'pub struct X;\n',
+    'src/sys/imp.rs': 'pub struct X;\n',
+    'src/other.rs': '#[cfg(feature = "foo")]\npub mod foo;\n#[cfg(not(feature = "foo"))]\npub use crate::sys::imp as foo;\npub mod imp;\n',
+    'src/other/foo.rs': 'pub struct X;\n',
+    'src/other/imp.rs': 'pub struct X;\n',
+    'src/user.rs': 'fn f(_: crate::q::X) {}\n',
+  })
+  t.assert.deepStrictEqual(candidates(edges('src/user.rs')['crate::q::X']), ['src/other/foo.rs', 'src/other/imp.rs', 'src/q.rs', 'src/sys/foo.rs', 'src/sys/imp.rs'])
+})
+
 test('buildRustTree answers through an import cycle the same whichever side is asked first', (t) => {
   // Asking b for X walks b → a → (b again: cut) → a's `X`; the a-closure settled while b was still open must not be
   // saved short of b, or the later `a::Y`, found only through b, would miss.
