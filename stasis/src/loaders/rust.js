@@ -1011,67 +1011,135 @@ function commonDepth(a, b) {
   return depth
 }
 
-function pick(candidates, root, ctx, asker, ns = null) {
+// `brief`: the first answer will do, without what else the name may be.
+function pick(candidates, root, ctx, asker, ns = null, brief = false) {
   const maybes = []
   let doubted = null
   let lastResort = null
   let valueOnly = false
+  let ownValue = false
+  const answerOf = (c, briefly) => {
+    if (c.import === undefined) return { ...c.answer, through: c.through }
+    const im = c.import
+    // Met again while being followed (`use log;` asks its own module for `log`).
+    if (im.following !== undefined) {
+      ctx.hits.add(im.following)
+      return null
+    }
+    const r = follow(im, root, ctx, asker, ns, briefly)
+    if (r === VALUE_ONLY) valueOnly = true
+    if (bindsNothing(im, r, ns, ctx)) return null
+    // One leading out of the bundle binds the name as an item of its file; `use serde;` is the lead's to report.
+    return { ...(r ?? { kind: 'item', file: im.file }), through: c.through }
+  }
+  // When settling a cycle, those less than sure wait: one that is sure makes them moot, unfollowed.
+  const waiting = { maybe: [], doubt: [], dead: [] }
   for (const c of candidates) {
     if (!compatible(asker, c.leaves)) continue
     if (ns === 'type' && c.ns === 'value') {
       valueOnly = true
+      ownValue = true
       continue
     }
     if (ns === 'macro' ? (c.ns !== undefined && c.ns !== 'macro') || c.answer?.kind === 'module' : c.ns === 'macro') continue
     const dead = deadFor(asker, c.leaves)
     const doubt = !dead && doubtful(asker, c.leaves)
     const sure = !dead && !doubt && entailed(asker, c.leaves)
+    if (ctx.settling && !sure) {
+      waiting[dead ? 'dead' : (doubt ? 'doubt' : 'maybe')].push(c)
+      continue
+    }
     if ((doubt || dead) && (maybes.length > 0 || doubted !== null)) continue
     if (dead && lastResort !== null) continue
-    let r = c.answer
-    if (c.import !== undefined) {
-      const im = c.import
-      // Met again while being followed (`use log;` asks its own module for `log`).
-      if (im.following !== undefined) {
-        ctx.hits.add(im.following)
-        continue
-      }
-      const key = `${asker?.set.key ?? ''}\0${ns}`
-      r = im.answers?.get(key)
-      if (r === undefined) {
-        const depth = ctx.walking++
-        im.following = depth
-        r = followImport(im, root, ctx, asker, ns)
-        // A macro is defined under the import's name for it (`use dep::mac as m;`).
-        if (ns === 'macro' && r?.kind === 'item' && r.macroName === undefined && im.segments.length > 0) r = { ...r, macroName: im.segments.at(-1) }
-        im.following = undefined
-        ctx.walking--
-        ctx.hits.delete(depth)
-        if (minHit(ctx) > depth) (im.answers ??= new Map()).set(key, r)
-      }
-      // `pub use util::helper;` of a `fn helper` binds no macro.
-      if (ns === 'macro' && r?.kind === 'item' && !definesMacro(ctx, r.file, r.macroName)) continue
-      // One leading out of the bundle binds the name as an item of its file; `use serde;` is the lead's to report.
-      if (r === null) {
-        if (im.segments.length === 1) continue
-        r = { kind: 'item', file: im.file }
-      }
-      if (r === VALUE_ONLY) {
-        valueOnly = true
-        continue
-      }
-      if (ns === 'macro' && (r.kind === 'module' || r.kind === 'crate')) continue
-    }
-    const answer = { ...r, through: c.through }
+    const answer = answerOf(c, brief)
+    if (answer === null) continue
     if (sure) return answer
     if (dead) lastResort = answer
     else if (doubt) doubted = answer
     else maybes.push({ answer, leaves: c.leaves })
   }
+  for (const c of waiting.maybe) {
+    const answer = answerOf(c, true)
+    if (answer === null) continue
+    if (brief) return answer
+    maybes.push({ answer, leaves: c.leaves, inFull: () => answerOf(c, false) })
+  }
   if (maybes.length > 0) return withAlternatives(maybes, asker)
+  for (const c of [...waiting.doubt, ...waiting.dead]) {
+    const answer = answerOf(c, brief)
+    if (answer !== null) return answer
+  }
   if (doubted !== null) return doubted
   if (lastResort !== null) return lastResort
+  // Known through imports alone, which count for nothing while they are being followed.
+  if (valueOnly && !ownValue) ctx.unsettled++
   return valueOnly ? VALUE_ONLY : null
+}
+
+// `pub use util::helper;` of a `fn helper` binds no macro.
+const bindsNothing = (im, r, ns, ctx) => r === VALUE_ONLY || (r === null ? im.segments.length === 1 : ns === 'macro' && (r.kind !== 'item' || !definesMacro(ctx, r.file, r.macroName)))
+
+// An answer that rests on an import still being followed isn't kept, so the imports of a cycle are walked again from one
+// another, along every path through it: exponentially many. Past REWALKS of those in a tree, each is walked once until
+// the import that led into the cycle is done, to keep what they reach outside of it. That one is then followed anew to
+// settle its answer, at no more cost than it takes: in brief where only the first answer counts, never twice to nowhere.
+const REWALKS = 5000
+function follow(im, root, ctx, asker, ns, brief) {
+  const key = `${asker?.set.key ?? ''}\0${ns}`
+  const kept = im.answers?.get(key)
+  if (kept !== undefined) return kept
+  if (ctx.settling) {
+    const nowhere = ctx.nowhere.get(im)?.get(key)
+    if (nowhere !== undefined) return nowhere
+  } else {
+    const open = im.open?.get(key)
+    if (open !== undefined && ++ctx.rewalks > REWALKS) {
+      ctx.reused++
+      ctx.hits.add(open.low)
+      return open.r
+    }
+  }
+  const depth = ctx.walking++
+  const { reused, unsettled } = ctx
+  const since = ctx.open.length
+  const walk = () => {
+    im.following = depth
+    ctx.followed[depth] = im
+    const r = followImport(im, root, ctx, asker, ns, brief)
+    im.following = undefined
+    ctx.hits.delete(depth)
+    // A macro is defined under the import's name for it (`use dep::mac as m;`).
+    return ns === 'macro' && r?.kind === 'item' && r.macroName === undefined && im.segments.length > 0 ? { ...r, macroName: im.segments.at(-1) } : r
+  }
+  let r = walk()
+  if (ctx.settling) {
+    // What led nowhere still does as long as nothing has led anywhere: neither did the imports it met being followed.
+    if (ctx.unsettled === unsettled && bindsNothing(im, r, ns, ctx)) nestedMap(ctx.nowhere, im).set(key, r)
+    else {
+      ctx.unsettled++
+      ctx.nowhere.clear()
+    }
+  } else {
+    const low = minHit(ctx)
+    if (low > depth) {
+      if (ctx.reused !== reused) {
+        ctx.settling = true
+        r = walk()
+        ctx.settling = false
+        ctx.nowhere.clear()
+      }
+      ;(im.answers ??= new Map()).set(key, r)
+    }
+    // Open until the import at `low` is done; a closure or list there instead drops what it is met by.
+    if (low < depth && ctx.followed[low]?.following === low) {
+      for (const o of ctx.open.slice(since)) o.low = low
+      const o = { im, key, r, low }
+      ctx.open.push(o)
+      ;(im.open ??= new Map()).set(key, o)
+    } else for (const o of ctx.open.splice(since)) o.im.open.delete(o.key)
+  }
+  ctx.walking--
+  return r
 }
 
 const leafText = (l) => {
@@ -1096,15 +1164,17 @@ function cfgTextOf(leaves) {
 function withAlternatives(found, asker) {
   const [first] = found
   const idOf = (answer) => (answer.kind === 'module' ? `mod ${answer.modulePath}` : answer.file)
-  if (found.length === 1 || new Set(found.map((f) => idOf(f.answer)).filter((id) => id !== undefined)).size < 2) return first.answer
+  if (found.length === 1 || new Set(found.map((f) => idOf(f.answer)).filter((id) => id !== undefined)).size < 2) return first.inFull?.() ?? first.answer
   const keyed = new Map()
   const seen = new Set()
-  for (const { answer, leaves } of found) {
+  for (const { answer, leaves, inFull } of found) {
     const id = idOf(answer)
     if (id === undefined || seen.has(id)) continue
     seen.add(id)
+    // Beside a module, an item's own alternatives count too (walkPath).
+    const whole = (first.answer.kind === 'module' && answer.kind !== 'module' ? inFull?.() : undefined) ?? answer
     const textOf = () => cfgTextOf(leaves.leaves.filter((l) => asker === undefined || !asker.keys.has(leafKey(l))))
-    keyed.set(freshKey(keyed, cfgKey(asker === undefined ? textOf() : upsert(asker.texts, leaves.key, textOf))), answer)
+    keyed.set(freshKey(keyed, cfgKey(asker === undefined ? textOf() : upsert(asker.texts, leaves.key, textOf))), whole)
   }
   if (first.answer.kind === 'module') return { ...first.answer, branches: keyed }
   return { ...first.answer, alternatives: new Map([...keyed].filter(([, answer]) => answer.file !== undefined).map(([key, answer]) => [key, answer.file])) }
@@ -1152,6 +1222,7 @@ class Lazy {
   get(i) {
     if (this.running !== -1) {
       this.ctx.hits.add(this.running)
+      this.ctx.unsettled++
       return undefined
     }
     while (i >= this.out.length) {
@@ -1205,11 +1276,11 @@ function definedIn(root, at, name, ctx, asker, ns = null) {
 }
 
 // For a module spread over cfg variant files (`#[cfg_attr(unix, path = …)]`): the asking file's own `use`s first.
-function providedFrom(root, at, name, ctx, file, asker, ns = null) {
+function providedFrom(root, at, name, ctx, file, asker, ns = null, brief = false) {
   const of = ctx.imports.get(root)?.get(at)
   const files = of === undefined ? null : (of.files ??= new Set(importsIn(of).map((im) => im.file)))
   const seeing = at.split('::').length
-  if (files === null || files.size === (files.has(file) ? 1 : 0)) return pick(providedAll(root, at, name, seeing, ctx), root, ctx, asker, ns)
+  if (files === null || files.size === (files.has(file) ? 1 : 0)) return pick(providedAll(root, at, name, seeing, ctx), root, ctx, asker, ns, brief)
   const memo = nestedMap(ctx.provided, root)
   const key = `${at}\0${name}\0@${file}`
   let list = memo.get(key)
@@ -1233,9 +1304,10 @@ function providedFrom(root, at, name, ctx, file, asker, ns = null) {
     else memo.delete(key)
   } else if (list.depth !== undefined) {
     ctx.hits.add(list.depth)
+    ctx.unsettled++
     return null
   }
-  return pick(list, root, ctx, asker, ns)
+  return pick(list, root, ctx, asker, ns, brief)
 }
 
 function importsOf(root, at, name, seeing, ctx, onlyFile) {
@@ -1251,6 +1323,7 @@ function globClosure(root, at, seeing, ctx) {
   // A cycle: empty for now, and the entry in progress is marked hit, as in globSource, pick and Lazy.
   if (hit?.depth !== undefined) {
     ctx.hits.add(hit.depth)
+    ctx.unsettled++
     return []
   }
   if (hit !== undefined) return hit.value
@@ -1313,9 +1386,9 @@ function globSource(im, root, ctx) {
 }
 
 // A sysroot crate is an item, living here as far as the bundle knows.
-function followImport(im, root, ctx, asker, ns = null) {
+function followImport(im, root, ctx, asker, ns = null, brief = false) {
   if (!im.absolute) {
-    const r = walkPath(im.segments, root, im.module, ctx, { file: im.file, asker, ns })
+    const r = walkPath(im.segments, root, im.module, ctx, { file: im.file, asker, ns, brief })
     if (r !== null && ns === 'macro' && r.kind === 'crate' && r.rest?.length > 0) return macroOfCrate(r.file, r.rest, ctx) ?? r
     if (r !== null) return r
   }
@@ -1353,7 +1426,7 @@ const onlyValues = (root, at, name, ctx) => {
 function walkPath(segments, root, from, ctx, options = {}) {
   const branches = []
   const r = walkOnce(segments, root, from, ctx, options, branches)
-  if (branches.length === 0 || r === null || r === VALUE_ONLY || r.file === undefined) return r
+  if (options.brief || branches.length === 0 || r === null || r === VALUE_ONLY || r.file === undefined) return r
   const alternatives = new Map()
   const note = (key, answer) => {
     for (const [k, f] of answer.alternatives ?? [[null, answer.file]]) {
@@ -1372,14 +1445,14 @@ function walkPath(segments, root, from, ctx, options = {}) {
   }
   return alternatives.size > 1 ? { ...r, alternatives } : r
 }
-function walkOnce(segments, root, from, ctx, { ns = null, file, asker } = {}, branches) {
+function walkOnce(segments, root, from, ctx, { ns = null, file, asker, brief = false } = {}, branches) {
   const tree = ctx.trees.get(root)
   const head = segments[0]
   // A segment with more after it names a module or type: a `fn log` doesn't lead `log::info!`.
   const nsOf = (last) => (last ? ns : 'type')
   const isModule = (path, last) => tree.has(path) && !(last && ns === 'macro') // a `mod m` is no `m!`
   // Scopes are ancestors of `at`, so `from` sees as deep as it shares with `at`.
-  const lookup = (at, name, want) => (at === from && file !== undefined ? providedFrom(root, at, name, ctx, file, asker, want) : pick(providedAll(root, at, name, commonDepth(from, at), ctx), root, ctx, asker, want))
+  const lookup = (at, name, want) => (at === from && file !== undefined ? providedFrom(root, at, name, ctx, file, asker, want, brief) : pick(providedAll(root, at, name, commonDepth(from, at), ctx), root, ctx, asker, want, brief))
   let cur = head === 'crate' ? ['crate'] : from.split('::')
   let i = head === 'crate' || head === 'self' ? 1 : 0
   let via
@@ -1426,7 +1499,7 @@ function walkOnce(segments, root, from, ctx, { ns = null, file, asker } = {}, br
       p = away ? lookup(at, name, want) : null
       if (p === null || p === VALUE_ONLY) {
         // Under cfgs the asker doesn't hold (`#[cfg(not(unix))] mod sys;`), what else binds the name is a branch too.
-        if (!away && sets.length === 1 && !entailed(asker, sets[0]) && !hasCustom(sets[0].leaves, customKey)) {
+        if (!brief && !away && sets.length === 1 && !entailed(asker, sets[0]) && !hasCustom(sets[0].leaves, customKey)) {
           const other = lookup(at, name, want)
           if (other !== null && other !== VALUE_ONLY && !(other.kind === 'module' && other.modulePath === child)) branches.push({ keyed: new Map([[cfgKey(cfgTextOf(sets[0].leaves)), { kind: 'module', modulePath: child, file: tree.get(child) }], ['*', other]]), rest: segments.slice(i + 1) })
         }
@@ -1880,7 +1953,7 @@ export function buildRustTree(sources, { roots = [], baseDir = null, cargo = nul
   for (const [root, byName] of exportedMacros) for (const name of byName.keys()) note(having, root, name, 'crate')
   const declaresCrate = (name, from) => ctx?.declaresCrate?.(name, from) === true
   const exportedMacro = (root, name) => exportedMacros.get(root)?.get(name)?.[0].file
-  const pathCtx = { trees, moduleFiles, files, crateOf, declaresCrate, imports, defined, modScope, exportedMacro, exportedMacros, fileMacros, externPrelude, leafSets, having, provided: new Map(), closures: new Map(), opaque: new Map(), opaqueGlobs: new Map(), walking: 0, hits: new Set() }
+  const pathCtx = { trees, moduleFiles, files, crateOf, declaresCrate, imports, defined, modScope, exportedMacro, exportedMacros, fileMacros, externPrelude, leafSets, having, provided: new Map(), closures: new Map(), opaque: new Map(), opaqueGlobs: new Map(), walking: 0, hits: new Set(), followed: [], open: [], rewalks: 0, reused: 0, settling: false, nowhere: new Map(), unsettled: 0 }
   const resolveAll = () => {
     const out = new Map()
     const unresolved = new Set()
