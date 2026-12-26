@@ -1547,6 +1547,48 @@ test('buildRustTree resolves through a dense cycle of cfg-gated globs in time: e
   t.assert.equal(edges('src/lib.rs')['crate::m0::item0'], 'src/m0.rs')
 })
 
+// `count` modules, each importing X from the `from` after it under a cfg of its own, beside an own `X`; `main` uses it.
+const importCycle = (count, from, { main = 'fn f(_: crate::m0::X) {}', own = () => 'pub struct X;' } = {}) => {
+  const modules = Array.from({ length: count }, (_, k) => k)
+  const sources = { 'src/lib.rs': `${modules.map((k) => `mod m${k};\n`).join('')}${main}\n` }
+  for (const k of modules) {
+    const others = modules.slice(1, from + 1).map((n) => (k + n) % count)
+    sources[`src/m${k}.rs`] = `${others.map((j) => `#[cfg(feature = "f${k}_${j}")]\npub use crate::m${j}::X;\n`).join('')}#[cfg(feature = "own${k}")]\n${own(k)}\n`
+  }
+  const started = performance.now()
+  const { edges } = treeOf(sources)
+  return { edges, ms: Math.round(performance.now() - started) }
+}
+
+test('buildRustTree resolves through a dense cycle of cfg-gated named imports in time, to what a small one resolves to', (t) => {
+  const small = importCycle(4, 3)
+  const expected = { 'feature = "f1_2"': 'src/m0.rs', 'feature = "own1"': 'src/m1.rs' }
+  t.assert.deepStrictEqual(small.edges('src/lib.rs')['crate::m0::X'], expected)
+  // The sparser one first: walked along every path it takes seconds, to fail by; the full one is not done in a minute.
+  for (const [count, from] of [[8, 3], [9, 8]]) {
+    const { edges, ms } = importCycle(count, from)
+    t.assert.ok(ms < 3000, `${count} modules, each importing from ${from}: ${ms} ms`)
+    t.assert.deepStrictEqual(edges('src/lib.rs')['crate::m0::X'], expected)
+  }
+})
+
+test('buildRustTree looks through a dense import cycle in time for what little of it answers: a macro, or a type beside fns', (t) => {
+  const inTime = ({ edges, ms }) => {
+    t.assert.ok(ms < 3000, `${ms} ms`)
+    return edges('src/lib.rs')
+  }
+  // All imports but those of the last module lead to types, which are no `X!`; without that one, all of them.
+  const macroIn = (last) => ({ main: 'fn f() { crate::m0::X!(); }', own: (k) => (k === last ? 'macro_rules! X { () => {} }\npub(crate) use X;' : 'pub struct X;') })
+  for (const [count, from] of [[8, 3], [9, 8]]) {
+    inTime(importCycle(count, from, macroIn(null)))
+    t.assert.equal(inTime(importCycle(count, from, macroIn(count - 1)))['crate::m0::X!'], `src/m${count - 1}.rs`)
+    // `X::new` is of a type: a `fn X` doesn't lead it.
+    const typeIn = (last) => ({ main: 'fn f() { crate::m0::X::new(); }', own: (k) => (k === last ? 'pub struct X;' : 'pub fn X() {}') })
+    inTime(importCycle(count, from, typeIn(null)))
+    t.assert.ok(candidates(inTime(importCycle(count, from, typeIn(count - 1)))['crate::m0::X::new']).includes(`src/m${count - 1}.rs`))
+  }
+})
+
 // --- tree: which of several candidates, by their cfgs ---
 
 test('buildRustTree keeps a path under one platform out of the other platforms\' files', (t) => {
