@@ -2,143 +2,357 @@ import { test } from 'node:test'
 
 import { Config } from '@exodus/stasis-core/config'
 import { assertOptionsMatchConfig, validatePluginOptions } from '../stasis-plugins/src/plugins.js'
+import { cleanEnv } from './spawn.helper.js'
 
-// Save/restore EXODUS_STASIS_* across tests so env-driven tests don't leak.
-const ENV_KEYS = [
-  'EXODUS_STASIS_SCOPE',
-  'EXODUS_STASIS_LOCK',
-  'EXODUS_STASIS_LOCK_FILE',
-  'EXODUS_STASIS_BUNDLE',
-  'EXODUS_STASIS_BUNDLE_FILE',
-  'EXODUS_STASIS_RESOURCES_BUNDLE_FILE',
-  'EXODUS_STASIS_RESOURCES',
-  'EXODUS_STASIS_DEBUG',
-  'EXODUS_STASIS_CHILD_PROCESS',
-  'EXODUS_STASIS_PACKAGE_JSON',
-  'EXODUS_STASIS_SHARD_SIGNAL_FLUSH',
-  'EXODUS_STASIS_FS',
-  'EXODUS_STASIS_BROTLI_QUALITY',
-  'EXODUS_STASIS_FORMAT',
-]
-const withEnv = (vars, fn) => (t) => {
-  const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]))
-  for (const k of ENV_KEYS) delete process.env[k]
-  for (const [k, v] of Object.entries(vars)) process.env[k] = v
+// A Config of `options`, constructed (which is when it reads process.env) with `vars` as its only EXODUS_STASIS_*.
+const configOf = (options, vars) => {
+  const { env } = process
+  process.env = { ...cleanEnv, ...vars }
   try {
-    return fn(t)
+    return new Config(options)
   } finally {
-    for (const k of ENV_KEYS) {
-      if (saved[k] === undefined) delete process.env[k]
-      else process.env[k] = saved[k]
-    }
+    process.env = env
   }
 }
 
-const json = (obj) => JSON.stringify(obj)
+// The same, with `file` loaded as its stasis.config.json.
+const loaded = (file, options, vars) => {
+  const c = configOf(options, vars)
+  c.loadConfig(JSON.stringify(file))
+  return c
+}
 
-test('Config defaults', (t) => {
-  const c = new Config()
-  t.assert.equal(c.scope, 'full')
-  t.assert.equal(c.full, true)
-  t.assert.equal(c.frozen, false)
-  t.assert.equal(c.debug, false)
-  t.assert.equal(c.bundle, false)
-  t.assert.equal(c.ignoreBundle, false)
-  t.assert.equal(c.writeBundle, false)
-  t.assert.equal(c.replaceBundle, false)
-  t.assert.equal(c.loadBundle, false)
-  t.assert.equal(c.lock, 'add')
-  t.assert.equal(c.writeLockfile, true)
-  t.assert.equal(c.replaceLockfile, false)
-  t.assert.deepStrictEqual(c.values, { scope: 'full' })
+const ENV_CONFLICT = /Config options can not override stasis env/
+const FILE_CONFLICT = /Flags\/env can not override stasis\.config\.json/
+
+// --- What every option does --------------------------------------------------------
+
+// Each option's variable, the value it has where unset, two it takes, what it `needs` set beside it, and the values it
+// refuses, as `error` says. `resources`, a Set, has tests of its own.
+const OPTIONS = {
+  scope: { env: 'SCOPE', unset: 'full', value: 'node_modules', other: 'full', refused: ['bogus'], error: /Invalid scope: bogus/ },
+  lock: { env: 'LOCK', unset: 'add', value: 'frozen', other: 'add', refused: ['bogus'], error: /Invalid lock: bogus/ },
+  lockFile: { env: 'LOCK_FILE', value: '/a/my.lock.json', other: '/b/my.lock.json', refused: [42], error: /lockFile must be a string/ },
+  bundle: { env: 'BUNDLE', unset: 'none', value: 'add', other: 'replace', refused: ['bogus'], error: /Invalid bundle: bogus/ },
+  bundleFile: { env: 'BUNDLE_FILE', value: '/a/code.br', other: '/b/code.br', refused: [42], error: /bundleFile must be a string/ },
+  resourcesBundleFile: { env: 'RESOURCES_BUNDLE_FILE', value: '/a/res.br', other: '/b/res.br', needs: { bundle: 'add', bundleFile: '/a/code.br' }, refused: [42], error: /resourcesBundleFile must be a string/ },
+  format: { env: 'FORMAT', value: 'tgz', other: 'br', refused: ['zip'], error: /Invalid format: zip/ },
+  debug: { env: 'DEBUG', unset: false, value: true, other: false, refused: [1, 'true', 'yes'], error: /debug must be a boolean/ },
+  childProcess: { env: 'CHILD_PROCESS', unset: false, value: true, other: false, refused: [1, 'true', 'yes'], error: /childProcess must be a boolean/ },
+  packageJSON: { env: 'PACKAGE_JSON', unset: false, value: true, other: false, refused: [1, 'true', 'yes'], error: /packageJSON must be a boolean/ },
+  fs: { env: 'FS', value: 'sync', other: 'async', needs: { bundle: 'add' }, refused: ['maybe'], error: /Invalid fs: maybe/ },
+  brotliQuality: { env: 'BROTLI_QUALITY', value: 4, other: 5, refused: [-1, 12, 5.5, '5', true, null, Number.NaN], error: /brotliQuality must be an integer 0\.\.11/ },
+}
+const NOT_IN_THE_FILE = new Set(['lockFile', 'bundle'])
+// The lockfile is the whole process's, as are its fs readers and how it writes a bundle.
+const NOT_FOR_A_PLUGIN = new Set(['lockFile', 'format', 'fs', 'brotliQuality'])
+
+for (const [option, { env, unset, value, other, needs, refused, error }] of Object.entries(OPTIONS)) {
+  const getter = option === 'bundle' ? 'bundleMode' : option
+  const variable = `EXODUS_STASIS_${env}`
+  const varsOf = (set) => ({ [variable]: String(set) })
+  const file = { [option]: value }
+
+  test(`Config ${option}: ${unset} by default, or as an option or ${variable} sets it, which must agree`, (t) => {
+    const read = (options, vars) => configOf({ ...needs, ...options }, vars)[getter]
+    t.assert.equal(read(), unset)
+    t.assert.equal(read({ [option]: value }), value)
+    t.assert.equal(read({ [option]: other }), other)
+    t.assert.equal(read({}, varsOf(value)), value)
+    t.assert.equal(read({ [option]: value }, varsOf(value)), value)
+    for (const [set, given] of [[value, other], [other, value]]) t.assert.throws(() => read({ [option]: given }, varsOf(set)), ENV_CONFLICT, `${given}`)
+    for (const bad of refused) t.assert.throws(() => read({ [option]: bad }), error, `${bad}`)
+  })
+
+  if (!NOT_IN_THE_FILE.has(option)) {
+    test(`loadConfig ${option}: as stasis.config.json sets it, which must agree with an option and ${variable}, or as it was`, (t) => {
+      const read = (json, options, vars) => loaded(json, { ...needs, ...options }, vars)[getter]
+      t.assert.equal(read({}), unset)
+      t.assert.equal(read(file), value)
+      for (const set of [[{ [option]: value }], [{}, varsOf(value)]]) {
+        t.assert.equal(read(file, ...set), value)
+        t.assert.equal(read({}, ...set), value, 'a file without the key keeps it')
+      }
+      t.assert.throws(() => read(file, { [option]: other }), FILE_CONFLICT)
+      t.assert.throws(() => read(file, {}, varsOf(other)), FILE_CONFLICT)
+      // The file's lock can only be frozen: it refuses the others as such, below.
+      if (option === 'lock') return
+      t.assert.throws(() => read({ [option]: other }, { [option]: value }), FILE_CONFLICT)
+      t.assert.throws(() => read({ [option]: other }, {}, varsOf(value)), FILE_CONFLICT)
+      for (const bad of refused) t.assert.throws(() => read({ [option]: bad }), error, `${bad}`)
+    })
+  }
+
+  if (NOT_FOR_A_PLUGIN.has(option)) {
+    test(`validatePluginOptions rejects ${option}, which is no plugin option, whatever its value`, (t) => {
+      for (const given of [value, ...refused]) {
+        t.assert.throws(() => validatePluginOptions('Plug', { [option]: given }), new RegExp(`Unknown Plug options: ${option}`, 'u'), `${given}`)
+      }
+    })
+  } else {
+    test(`a plugin's ${option} is validated as Config's, and must be the active Config's`, (t) => {
+      validatePluginOptions('Plug', { [option]: value })
+      for (const bad of refused) t.assert.throws(() => validatePluginOptions('Plug', { [option]: bad }), error, `${bad}`)
+      for (const [active, conflicting] of [[value, other], [other, value]]) {
+        const c = configOf({ ...needs, [option]: active })
+        assertOptionsMatchConfig(c, { [option]: active })
+        t.assert.throws(() => assertOptionsMatchConfig(c, { [option]: conflicting }), /Plugin options conflict with active stasis state/)
+      }
+    })
+  }
+}
+
+test('a plugin may set no option, or several', () => {
+  const options = { scope: 'node_modules', lock: 'frozen', bundle: 'load', bundleFile: '/tmp/x.br', debug: true }
+  for (const given of [{}, options, { bundle: 'load' }]) {
+    validatePluginOptions('Plug', given)
+    assertOptionsMatchConfig(configOf(options), given)
+  }
+  validatePluginOptions('Plug', { bundle: 'frozen' })
 })
 
-test('Config json output has trailing newline and stable shape', (t) => {
-  const c = new Config()
-  const out = c.json
-  t.assert.equal(out.at(-1), '\n')
-  t.assert.deepStrictEqual(JSON.parse(out), { scope: 'full' })
+test('Config, loadConfig and validatePluginOptions reject an unknown key', (t) => {
+  t.assert.throws(() => configOf({ bogus: 'x' }), /Unknown Config options: bogus/)
+  t.assert.throws(() => loaded({ bogus: 'x' }), { code: 'ERR_ASSERTION' })
+  t.assert.throws(() => validatePluginOptions('StasisFoo', { bogus: 1 }), /Unknown StasisFoo options: bogus/)
 })
 
-test('loadConfig accepts empty object and keeps defaults', (t) => {
-  const c = new Config()
-  c.loadConfig('{}')
-  t.assert.equal(c.scope, 'full')
-  t.assert.equal(c.frozen, false)
-  t.assert.equal(c.bundle, false)
+test('loadConfig rejects malformed JSON', (t) => {
+  t.assert.throws(() => configOf().loadConfig('not json'), { name: 'SyntaxError' })
 })
 
-test('loadConfig with scope=node_modules', (t) => {
-  const c = new Config()
-  c.loadConfig(json({ scope: 'node_modules' }))
+test('loadConfig can be called twice and applies the latest values', (t) => {
+  const c = loaded({ scope: 'node_modules' })
   t.assert.equal(c.scope, 'node_modules')
-  t.assert.equal(c.full, false)
-  t.assert.deepStrictEqual(c.values, { scope: 'node_modules' })
+  c.loadConfig('{"scope":"full"}')
+  t.assert.equal(c.scope, 'full')
 })
 
-test('Config resources: option parses to a Set of extensions/filenames', (t) => {
-  const c = new Config({ resources: ['.PNG', 'svg', 'LICENSE'] })
-  t.assert.ok(c.resources instanceof Set)
-  t.assert.deepStrictEqual([...c.resources].toSorted(), ['license', 'png', 'svg'])
+test('Config treats an empty-string path/mode option as unset, so loadConfig sees no phantom override', (t) => {
+  const c = configOf({ scope: '', bundleFile: '' })
+  t.assert.equal(c.scope, 'full')
+  t.assert.equal(c.bundleFile, undefined)
+  c.loadConfig('{"scope":"node_modules","bundleFile":"dist/code.br"}')
+  t.assert.equal(c.scope, 'node_modules')
+  t.assert.equal(c.bundleFile, 'dist/code.br')
 })
 
-test('Config resources: empty by default and omitted from json', (t) => {
-  const c = new Config()
-  t.assert.equal(c.resources.size, 0)
-  t.assert.equal(JSON.parse(c.json).resources, undefined, 'no resources key when empty')
+// A truthiness parse would turn a toggle on by 'no' or 'off', or by '0'. shardSignalFlush, by which StasisMetro has its
+// build's children flush on SIGTERM, is the env's alone.
+for (const [toggle, env] of [...['debug', 'childProcess', 'packageJSON'].map((key) => [key, OPTIONS[key].env]), ['shardSignalFlush', 'SHARD_SIGNAL_FLUSH']]) {
+  const variable = `EXODUS_STASIS_${env}`
+  test(`Config ${toggle} is set by ${variable} '1' or 'true', unset by '0', 'false', '' or none, and refuses another`, (t) => {
+    t.assert.equal(configOf()[toggle], false)
+    for (const [text, expected] of [['1', true], ['true', true], ['0', false], ['false', false], ['', false]]) {
+      t.assert.equal(configOf({}, { [variable]: text })[toggle], expected, `'${text}'`)
+    }
+    for (const text of ['yes', 'no']) {
+      t.assert.throws(() => configOf({}, { [variable]: text }), { name: 'RangeError', message: `${variable} must be ''/'0'/'false' or '1'/'true' (got '${text}')` })
+    }
+  })
+}
+
+test('Config takes no shardSignalFlush option, and loadConfig no such key', (t) => {
+  t.assert.throws(() => configOf({ shardSignalFlush: true }), /Unknown Config options: shardSignalFlush/)
+  t.assert.throws(() => loaded({ shardSignalFlush: true }), { code: 'ERR_ASSERTION' })
 })
 
-test('Config resources: round-trips through json (sorted) and back via loadConfig', (t) => {
-  const c = new Config({ resources: ['svg', 'png', 'LICENSE'] })
-  t.assert.deepStrictEqual(JSON.parse(c.json).resources, ['license', 'png', 'svg'])
-  const c2 = new Config()
-  c2.loadConfig(c.json)
-  t.assert.deepStrictEqual([...c2.resources].toSorted(), ['license', 'png', 'svg'])
+// --- Modes ------------------------------------------------------------------------
+
+// The flags each mode sets; the others are false.
+const LOCKS = {
+  none: [],
+  ignore: ['ignoreLockfile'],
+  add: ['useLockfile', 'writeLockfile'],
+  replace: ['useLockfile', 'writeLockfile', 'replaceLockfile'],
+  frozen: ['useLockfile', 'frozen'],
+}
+// `bundle`: content is in play. frozen verifies what it reads from disk, so neither loads nor writes the bundle.
+const BUNDLES = {
+  none: [],
+  ignore: ['ignoreBundle'],
+  add: ['bundle', 'writeBundle'],
+  replace: ['bundle', 'writeBundle', 'replaceBundle'],
+  load: ['bundle', 'loadBundle'],
+  frozen: ['bundle', 'frozenBundle'],
+}
+const FLAGS = [...new Set([LOCKS, BUNDLES].flatMap((modes) => Object.values(modes).flat()))]
+
+for (const [lock, lockFlags] of Object.entries(LOCKS)) {
+  test(`Config lock=${lock} sets its flags alone beside those of each bundle mode it goes with`, (t) => {
+    for (const [bundle, bundleFlags] of Object.entries(BUNDLES)) {
+      if (lock === 'none' && bundle === 'none') {
+        t.assert.throws(() => configOf({ lock, bundle }), { name: 'RangeError', message: /needs a lockfile or a bundle/ })
+      } else if (bundle === 'load' && lockFlags.includes('writeLockfile')) {
+        t.assert.throws(() => configOf({ lock, bundle }), { name: 'RangeError', message: /bundle=load is incompatible with lock/ })
+      } else {
+        const c = configOf({ lock, bundle })
+        const set = new Set([...lockFlags, ...bundleFlags])
+        t.assert.deepStrictEqual([c.lock, c.bundleMode], [lock, bundle])
+        t.assert.deepStrictEqual(FLAGS.map((flag) => [flag, c[flag]]), FLAGS.map((flag) => [flag, set.has(flag)]), `bundle=${bundle}`)
+      }
+    }
+  })
+}
+
+test('Config refuses lock=none, or bundle=load, beside the default of the other', (t) => {
+  t.assert.throws(() => configOf({ lock: 'none' }), { name: 'RangeError', message: /needs a lockfile or a bundle/ })
+  t.assert.throws(() => configOf({ bundle: 'load' }), { name: 'RangeError', message: /bundle=load is incompatible with lock/ })
 })
 
-test('Config resources: env var parses (comma-separated) and a matching option agrees', withEnv({ EXODUS_STASIS_RESOURCES: 'png, svg' }, (t) => {
-  t.assert.deepStrictEqual([...new Config().resources].toSorted(), ['png', 'svg'])
-  t.assert.deepStrictEqual([...new Config({ resources: ['svg', 'png'] }).resources].toSorted(), ['png', 'svg'])
-}))
-
-test('Config resources: an option conflicting with the env var throws', withEnv({ EXODUS_STASIS_RESOURCES: 'png' }, (t) => {
-  t.assert.throws(() => new Config({ resources: ['png', 'svg'] }), /can not override stasis env/)
-}))
-
-test('Config resources: stasis.config.json conflicting with the env var throws', withEnv({ EXODUS_STASIS_RESOURCES: 'png' }, (t) => {
-  const c = new Config()
-  t.assert.throws(() => c.loadConfig(json({ resources: ['svg'] })), /can not override stasis\.config\.json/)
-}))
-
-test('Config resources: rejects a code extension', (t) => {
-  t.assert.throws(() => new Config({ resources: ['js'] }), /is a code extension/)
+test('Config scope=full sets `full`, and `values` hold the scope alone', (t) => {
+  for (const [c, scope] of [[configOf(), 'full'], [configOf({ packageJSON: true }), 'full'], [configOf({ scope: 'node_modules' }), 'node_modules'], [loaded({ scope: 'node_modules' }), 'node_modules']]) {
+    t.assert.equal(c.full, scope === 'full')
+    t.assert.deepStrictEqual(c.values, { scope })
+  }
 })
+
+// A stasis.config.json can pin a run's lockfile frozen, and set no other mode: a run that writes,
+// loads or ignores is given its modes explicitly (flags, env, options).
+test('loadConfig refuses any lock but frozen, and any bundle', (t) => {
+  for (const lock of ['none', 'ignore', 'add', 'replace', 'thawed', '']) {
+    t.assert.throws(() => loaded({ lock }), /^Error: stasis\.config\.json: lock can only be 'frozen'/, JSON.stringify(lock))
+  }
+  for (const bundle of ['none', 'ignore', 'add', 'replace', 'load', 'frozen', 'maybe']) {
+    t.assert.throws(() => loaded({ bundle }, { bundle: 'add' }), /^Error: stasis\.config\.json: bundle can not be set here/, bundle)
+  }
+})
+
+test('loadConfig lock=frozen composes with an explicit bundle mode', (t) => {
+  const add = loaded({ lock: 'frozen' }, { bundle: 'add' })
+  t.assert.deepStrictEqual([add.frozen, add.useLockfile, add.writeLockfile, add.writeBundle], [true, true, false, true])
+  t.assert.equal(loaded({ lock: 'frozen' }, { lock: 'frozen', bundle: 'load' }).loadBundle, true)
+})
+
+// --- What an option needs beside it ------------------------------------------------
+
+test('resourcesBundleFile requires an active bundle mode, which bundleFile does not', (t) => {
+  const error = /resourcesBundleFile requires an active bundle mode/
+  for (const bundle of [undefined, 'ignore']) {
+    t.assert.throws(() => configOf({ bundle, resourcesBundleFile: '/tmp/res.br' }), error, bundle)
+    t.assert.throws(() => loaded({ resourcesBundleFile: '/tmp/res.br' }, { bundle }), error, bundle)
+    t.assert.equal(loaded({ bundleFile: 'bundle.br' }, { bundle }).bundleFile, 'bundle.br', bundle)
+  }
+  // It needs no bundleFile beside it.
+  t.assert.equal(loaded({ resourcesBundleFile: 'res.br' }, { bundle: 'add' }).resourcesBundleFile, 'res.br')
+  t.assert.equal(configOf({ bundle: 'add', resourcesBundleFile: '/tmp/res.br' }).resourcesBundleFile, '/tmp/res.br')
+})
+
+test('lockFile requires an active lock mode', (t) => {
+  for (const modes of [{ lock: 'none', bundle: 'load', bundleFile: '/tmp/x.br' }, { lock: 'ignore' }]) {
+    t.assert.throws(() => configOf({ ...modes, lockFile: '/tmp/my.lock.json' }), /lockFile requires an active lock mode/, modes.lock)
+  }
+})
+
+test('fs requires bundle=(add|replace|load)', (t) => {
+  for (const bundle of ['add', 'replace', 'load']) {
+    for (const fs of ['sync', 'async']) {
+      t.assert.equal(configOf({ lock: 'frozen', bundle, fs }).fs, fs, bundle)
+      t.assert.equal(loaded({ lock: 'frozen', fs }, { lock: 'frozen', bundle }).fs, fs, bundle)
+    }
+  }
+  // Nothing to capture into, or to serve from.
+  for (const bundle of [undefined, 'none', 'ignore', 'frozen']) {
+    t.assert.throws(() => configOf({ bundle, fs: 'sync' }), /fs requires bundle=\(add\|replace\|load\)/, bundle)
+    t.assert.throws(() => loaded({ fs: 'sync' }, { bundle }), /fs requires bundle=\(add\|replace\|load\)/, bundle)
+  }
+})
+
+// The bundle, written after the lockfile, would silently clobber it.
+test('lockFile, bundleFile and resourcesBundleFile must each be another file, however its path is spelled', (t) => {
+  for (const [paths, error] of [
+    [{ bundleFile: '/tmp/x.br', resourcesBundleFile: '/tmp/x.br' }, /resourcesBundleFile '\/tmp\/x\.br' targets the same file as bundleFile/],
+    [{ bundleFile: '/tmp/sub/x.br', resourcesBundleFile: '/tmp/sub/./x.br' }, /targets the same file as bundleFile/],
+    [{ lockFile: '/tmp/x.br', bundleFile: '/tmp/x.br' }, /bundleFile '\/tmp\/x\.br' targets the same file as lockFile/],
+    [{ lockFile: '/tmp/x.br', bundleFile: '/tmp/y.br', resourcesBundleFile: '/tmp/x.br' }, /resourcesBundleFile '\/tmp\/x\.br' targets the same file as lockFile/],
+  ]) {
+    t.assert.throws(() => configOf({ lock: 'add', bundle: 'add', ...paths }), error)
+  }
+})
+
+test('Config format must agree with bundleFile', (t) => {
+  const modes = { bundle: 'load', lock: 'none' }
+  t.assert.equal(configOf({ ...modes, format: 'tgz', bundleFile: 'dist/app.stasis.tgz' }).format, 'tgz')
+  // A State that writes refuses a .stasis.tgz (run-tgz.test.js), not Config: a build's State writes nothing.
+  t.assert.equal(configOf({ bundle: 'replace', lock: 'none', format: 'tgz', bundleFile: 'app.stasis.tgz' }).format, 'tgz')
+  const notTgz = { message: "format=tgz, but 'app.br' isn't a .stasis.tgz" }
+  t.assert.throws(() => configOf({ ...modes, format: 'tgz', bundleFile: 'app.br' }), notTgz)
+  t.assert.throws(() => loaded({ format: 'tgz', bundleFile: 'app.br' }, modes), notTgz)
+  t.assert.throws(() => configOf({ ...modes, format: 'br', bundleFile: 'app.stasis.tgz' }), { message: "format=br, but 'app.stasis.tgz' is a .stasis.tgz" })
+})
+
+// --- brotliQuality ----------------------------------------------------------------
+
+test('Config brotliQuality takes the edges of its range, 0 and 11', (t) => {
+  // 0 is falsy: no truthiness shortcut may drop it.
+  for (const brotliQuality of [0, 11]) t.assert.equal(configOf({ brotliQuality }).brotliQuality, brotliQuality)
+})
+
+test('Config brotliQuality env takes a canonical integer 0..11 alone, and "" as unset', (t) => {
+  const read = (text) => configOf({}, { EXODUS_STASIS_BROTLI_QUALITY: text }).brotliQuality
+  t.assert.equal(read(''), undefined)
+  // Number() takes all but 'max', and '   ' as 0.
+  for (const text of ['max', '12', '5.0', '05', '   ', ' 5 ', '0x5', '5e0', '+5']) {
+    t.assert.throws(() => read(text), { name: 'RangeError', message: `EXODUS_STASIS_BROTLI_QUALITY must be an integer 0..11 (got '${text}')` })
+  }
+})
+
+// --- resources --------------------------------------------------------------------
+
+test('Config resources: a Set of extensions and filenames, empty by default, that rejects a code extension', (t) => {
+  t.assert.deepStrictEqual(configOf().resources, new Set())
+  t.assert.deepStrictEqual(configOf({ resources: ['.PNG', 'svg', 'LICENSE'] }).resources, new Set(['png', 'svg', 'license']))
+  t.assert.throws(() => configOf({ resources: ['js'] }), /is a code extension/)
+})
+
+test('Config resources: the env var, comma-separated, is held to agree with an option or stasis.config.json in any order', (t) => {
+  const vars = { EXODUS_STASIS_RESOURCES: 'png, svg' }
+  for (const options of [{}, { resources: ['svg', 'png'] }]) t.assert.deepStrictEqual(configOf(options, vars).resources, new Set(['png', 'svg']))
+  t.assert.throws(() => configOf({ resources: ['png'] }, vars), ENV_CONFLICT)
+  t.assert.throws(() => loaded({ resources: ['svg'] }, {}, vars), FILE_CONFLICT)
+})
+
+// --- What json holds --------------------------------------------------------------
+
+test('json is a stasis.config.json of the scope, a frozen lock and the resources alone, as loadConfig reads back', (t) => {
+  const jsonOf = (options) => configOf(options).json
+  const SCOPE_ALONE = '{\n  "scope": "full"\n}\n'
+  t.assert.equal(jsonOf(), SCOPE_ALONE)
+  for (const [option, { value, needs }] of Object.entries(OPTIONS)) {
+    if (option !== 'scope' && option !== 'lock') t.assert.equal(jsonOf({ ...needs, [option]: value }), SCOPE_ALONE, option)
+  }
+  t.assert.equal(jsonOf({ lock: 'none', bundle: 'frozen' }), SCOPE_ALONE)
+  t.assert.equal(jsonOf({ lock: 'replace', bundle: 'replace' }), SCOPE_ALONE)
+  t.assert.deepStrictEqual(JSON.parse(jsonOf({ lock: 'frozen', bundle: 'load' })), { scope: 'full', lock: 'frozen' })
+
+  const { json } = loaded({ scope: 'node_modules', lock: 'frozen', resources: ['svg', 'png', 'LICENSE'] }, { bundle: 'load', lock: 'frozen' })
+  t.assert.deepStrictEqual(JSON.parse(json), { scope: 'node_modules', lock: 'frozen', resources: ['license', 'png', 'svg'] })
+  const c = loaded(JSON.parse(json))
+  t.assert.deepStrictEqual([c.scope, c.frozen, c.resources], ['node_modules', true, new Set(['license', 'png', 'svg'])])
+})
+
+// --- What stasis.config.json alone sets -------------------------------------------
+
+const extraOf = (extra) => loaded({ extra }).extra
 
 test('Config extra: empty by default, set by stasis.config.json alone, and never serialized', (t) => {
-  const c = new Config()
-  t.assert.deepStrictEqual(c.extra, [])
-  c.loadConfig(json({ extra: ['a.js', 'b/', 'c/*.png'] }))
+  t.assert.deepStrictEqual(configOf().extra, [])
+  t.assert.deepStrictEqual(loaded({ scope: 'full' }).extra, [])
+  const c = loaded({ extra: ['a.js', 'b/', 'c/*.png'] })
   t.assert.deepStrictEqual(c.extra, ['a.js', 'b/', 'c/*.png', 'stasis.config.json'])
-  t.assert.equal(JSON.parse(c.json).extra, undefined)
-  // Config-file only: no option (or env var) sets it.
-  t.assert.throws(() => new Config({ extra: ['a.js'] }), /Unknown Config options: extra/)
+  t.assert.deepStrictEqual(JSON.parse(c.json), { scope: 'full' })
+  t.assert.throws(() => configOf({ extra: ['a.js'] }), /Unknown Config options: extra/)
 })
 
 test('Config extra: rejects a non-array, a non-string or empty entry, and a path out of the root', (t) => {
-  for (const extra of ['a.js', [1], [''], ['../x'], ['a/../../x'], ['/abs/x'], ['!'], ['!../x'], ['!/abs/x']]) {
-    t.assert.throws(() => new Config().loadConfig(json({ extra })), /extra/, JSON.stringify(extra))
+  for (const extra of ['a.js', 1, [1], [''], ['../x'], ['a/../../x'], ['/abs/x'], ['!'], ['!../x'], ['!/abs/x']]) {
+    t.assert.throws(() => extraOf(extra), /stasis\.config\.json: extra/, JSON.stringify(extra))
   }
-  const c = new Config()
-  c.loadConfig(json({ extra: ['./a.js', 'b/../c/*.png', '!ios/Pods', '!**/xcuserdata'] }))
-  t.assert.deepStrictEqual(c.extra, ['./a.js', 'b/../c/*.png', '!ios/Pods', '!**/xcuserdata', 'stasis.config.json'])
+  const within = ['./a.js', 'b/../c/*.png', '!ios/Pods', '!**/xcuserdata']
+  t.assert.deepStrictEqual(extraOf(within), [...within, 'stasis.config.json'])
 })
 
 test('Config extra: names stasis.config.json itself, unless an entry names it or `!stasis.config.json` leaves it out', (t) => {
-  const extraOf = (extra) => {
-    const c = new Config()
-    c.loadConfig(json({ extra }))
-    return c.extra
-  }
   // Set at all, even to no entries: the config travels with what it adds.
   t.assert.deepStrictEqual(extraOf([]), ['stasis.config.json'])
   // Named already, or excluded, as expandExtra matches it: no `./`, no trailing `/`.
@@ -150,1070 +364,18 @@ test('Config extra: names stasis.config.json itself, unless an entry names it or
   for (const extra of [['src/stasis.config.json'], ['!*.json'], ['!src/stasis.config.json']]) {
     t.assert.deepStrictEqual(extraOf(extra), [...extra, 'stasis.config.json'], JSON.stringify(extra))
   }
-  // No `extra`, no file added.
-  const c = new Config()
-  c.loadConfig(json({ scope: 'full' }))
-  t.assert.deepStrictEqual(c.extra, [])
 })
 
 for (const key of ['production', 'installDevDependencies', 'lazyDependencies', 'generatePrisma']) {
   test(`Config ${key}: taken by stasis.config.json as a boolean alone, changing nothing a run does, and never serialized`, (t) => {
     for (const value of [true, false]) {
-      const c = new Config()
-      c.loadConfig(json({ scope: 'node_modules', [key]: value }))
+      const c = loaded({ scope: 'node_modules', [key]: value })
       t.assert.equal(c.scope, 'node_modules')
-      t.assert.equal(JSON.parse(c.json)[key], undefined)
+      t.assert.deepStrictEqual(JSON.parse(c.json), { scope: 'node_modules' })
     }
     for (const value of ['false', 0, null, ['dev']]) {
-      t.assert.throws(() => new Config().loadConfig(json({ [key]: value })), (err) => err.message === `stasis.config.json: ${key} must be true or false, got ${JSON.stringify(value)}`)
+      t.assert.throws(() => loaded({ [key]: value }), { message: `stasis.config.json: ${key} must be true or false, got ${JSON.stringify(value)}` })
     }
-    // Config-file only: no option (or env var) sets it.
-    t.assert.throws(() => new Config({ [key]: false }), new RegExp(`Unknown Config options: ${key}`, 'u'))
+    t.assert.throws(() => configOf({ [key]: false }), new RegExp(`Unknown Config options: ${key}`, 'u'))
   })
 }
-
-test('loadConfig with lock=frozen', (t) => {
-  const c = new Config()
-  c.loadConfig(json({ lock: 'frozen' }))
-  t.assert.equal(c.frozen, true)
-  t.assert.equal(c.useLockfile, true)
-  t.assert.equal(c.writeLockfile, false)
-})
-
-// A stasis.config.json can pin a run's lockfile frozen, and set no other mode: a run that writes,
-// loads or ignores is given its modes explicitly (flags, env, options).
-test('loadConfig refuses any lock but frozen, and any bundle', (t) => {
-  for (const lock of ['none', 'ignore', 'add', 'replace', 'thawed', '']) {
-    t.assert.throws(() => new Config().loadConfig(json({ lock })), /^Error: stasis\.config\.json: lock can only be 'frozen'/, JSON.stringify(lock))
-  }
-  for (const bundle of ['none', 'ignore', 'add', 'replace', 'load', 'frozen', 'maybe']) {
-    t.assert.throws(() => new Config({ bundle: 'add' }).loadConfig(json({ bundle })), /^Error: stasis\.config\.json: bundle can not be set here/, bundle)
-  }
-})
-
-test('loadConfig lock=frozen composes with an explicit bundle mode, and refuses an explicit other lock', (t) => {
-  const c = new Config({ bundle: 'add' })
-  c.loadConfig(json({ lock: 'frozen' }))
-  t.assert.equal(c.frozen, true)
-  t.assert.equal(c.writeBundle, true)
-  const load = new Config({ lock: 'frozen', bundle: 'load' })
-  load.loadConfig(json({ lock: 'frozen' }))
-  t.assert.equal(load.loadBundle, true)
-  t.assert.throws(() => new Config({ lock: 'add' }).loadConfig(json({ lock: 'frozen' })), /Flags\/env can not override stasis\.config\.json/)
-})
-
-test('Config lock=none and bundle=add', (t) => {
-  const c = new Config({ lock: 'none', bundle: 'add' })
-  t.assert.equal(c.lock, 'none')
-  t.assert.equal(c.frozen, false)
-  t.assert.equal(c.useLockfile, false)
-  t.assert.equal(c.writeLockfile, false)
-  t.assert.equal(c.writeBundle, true)
-})
-
-test('Config lock=none and bundle=load', (t) => {
-  const c = new Config({ lock: 'none', bundle: 'load' })
-  t.assert.equal(c.lock, 'none')
-  t.assert.equal(c.frozen, false)
-  t.assert.equal(c.useLockfile, false)
-  t.assert.equal(c.loadBundle, true)
-})
-
-test('Config bundle=add -> writeBundle, bundle truthy, not replace', (t) => {
-  const c = new Config({ bundle: 'add' })
-  t.assert.equal(c.bundle, true)
-  t.assert.equal(c.writeBundle, true)
-  t.assert.equal(c.replaceBundle, false)
-  t.assert.equal(c.loadBundle, false)
-  t.assert.equal(c.ignoreBundle, false)
-})
-
-test('loadConfig with resourcesBundleFile (split-resources layout)', (t) => {
-  const c = new Config({ bundle: 'add' })
-  c.loadConfig(json({ resourcesBundleFile: 'resources.br' }))
-  t.assert.equal(c.resourcesBundleFile, 'resources.br')
-})
-
-test('loadConfig resourcesBundleFile without a bundle mode is rejected', (t) => {
-  const c = new Config()
-  t.assert.throws(() => c.loadConfig(json({ resourcesBundleFile: 'resources.br' })),
-    /requires an active bundle mode/)
-})
-
-test('loadConfig resourcesBundleFile conflicting with EXODUS_STASIS_RESOURCES_BUNDLE_FILE is rejected', withEnv(
-  { EXODUS_STASIS_BUNDLE: 'add', EXODUS_STASIS_RESOURCES_BUNDLE_FILE: '/abs/res.br' },
-  (t) => {
-    const c = new Config()
-    t.assert.equal(c.resourcesBundleFile, '/abs/res.br') // env is picked up at construction
-    t.assert.throws(() => c.loadConfig(json({ resourcesBundleFile: '/abs/other.br' })),
-      /can not override stasis\.config\.json/)
-  }
-))
-
-test('loadConfig with bundleFile (set via stasis.config.json)', (t) => {
-  const c = new Config({ bundle: 'add' })
-  c.loadConfig(json({ bundleFile: 'bundle.br' }))
-  t.assert.equal(c.bundleFile, 'bundle.br')
-})
-
-// Unlike resourcesBundleFile, bundleFile carries no "requires an active bundle mode"
-// constraint -- a lock-only run may still name a bundleFile.
-test('loadConfig accepts bundleFile without a bundle mode', (t) => {
-  const c = new Config()
-  c.loadConfig(json({ bundleFile: 'bundle.br' }))
-  t.assert.equal(c.bundleFile, 'bundle.br')
-})
-
-test('loadConfig bundleFile conflicting with EXODUS_STASIS_BUNDLE_FILE is rejected', withEnv(
-  { EXODUS_STASIS_BUNDLE: 'add', EXODUS_STASIS_BUNDLE_FILE: '/abs/bundle.br' },
-  (t) => {
-    const c = new Config()
-    t.assert.equal(c.bundleFile, '/abs/bundle.br') // env is picked up at construction
-    t.assert.throws(() => c.loadConfig(json({ bundleFile: '/abs/other.br' })),
-      /can not override stasis\.config\.json/)
-  }
-))
-
-test('Config bundle=replace -> writeBundle and replaceBundle', (t) => {
-  const c = new Config({ bundle: 'replace' })
-  t.assert.equal(c.bundle, true)
-  t.assert.equal(c.writeBundle, true)
-  t.assert.equal(c.replaceBundle, true)
-  t.assert.equal(c.loadBundle, false)
-})
-
-test('Config lock=replace -> writeLockfile and replaceLockfile', (t) => {
-  const c = new Config({ lock: 'replace' })
-  t.assert.equal(c.lock, 'replace')
-  t.assert.equal(c.useLockfile, true)
-  t.assert.equal(c.writeLockfile, true)
-  t.assert.equal(c.replaceLockfile, true)
-  t.assert.equal(c.frozen, false)
-})
-
-test('Config bundle=load rejects lock=add and lock=replace', (t) => {
-  t.assert.throws(() => new Config({ bundle: 'load' }), RangeError)
-  t.assert.throws(() => new Config({ bundle: 'load', lock: 'replace' }), RangeError)
-})
-
-test('Config bundle=load works with lock=frozen', (t) => {
-  const c = new Config({ bundle: 'load', lock: 'frozen' })
-  t.assert.equal(c.bundle, true)
-  t.assert.equal(c.loadBundle, true)
-  t.assert.equal(c.writeBundle, false)
-  t.assert.equal(c.frozen, true)
-})
-
-test('Config bundle=ignore', (t) => {
-  const c = new Config({ bundle: 'ignore' })
-  t.assert.equal(c.bundle, false)
-  t.assert.equal(c.ignoreBundle, true)
-  t.assert.equal(c.writeBundle, false)
-  t.assert.equal(c.loadBundle, false)
-})
-
-test('Config lock=ignore', (t) => {
-  const c = new Config({ lock: 'ignore' })
-  t.assert.equal(c.lock, 'ignore')
-  t.assert.equal(c.useLockfile, false)
-  t.assert.equal(c.ignoreLockfile, true)
-  t.assert.equal(c.writeLockfile, false)
-  t.assert.equal(c.replaceLockfile, false)
-  t.assert.equal(c.frozen, false)
-})
-
-test('Config bundle=load works with lock=ignore', (t) => {
-  const c = new Config({ bundle: 'load', lock: 'ignore' })
-  t.assert.equal(c.loadBundle, true)
-  t.assert.equal(c.ignoreLockfile, true)
-})
-
-test('Config bundle=none', (t) => {
-  const c = new Config({ bundle: 'none' })
-  t.assert.equal(c.bundle, false)
-  t.assert.equal(c.ignoreBundle, false)
-})
-
-test('Config bundle=frozen -> frozenBundle, bundle truthy, never writes/loads/replaces', (t) => {
-  const c = new Config({ lock: 'none', bundle: 'frozen' })
-  t.assert.equal(c.bundleMode, 'frozen')
-  t.assert.equal(c.frozenBundle, true)
-  t.assert.equal(c.bundle, true) // content is in play (addFile records + verifies)
-  t.assert.equal(c.writeBundle, false) // frozen never rewrites the bundle
-  t.assert.equal(c.loadBundle, false) // reads from disk, doesn't serve bundle bytes
-  t.assert.equal(c.replaceBundle, false)
-  t.assert.equal(c.ignoreBundle, false)
-})
-
-test('Config bundle=frozen needs no lockfile: composes with lock=none', (t) => {
-  const c = new Config({ lock: 'none', bundle: 'frozen' })
-  t.assert.equal(c.lock, 'none')
-  t.assert.equal(c.useLockfile, false)
-  t.assert.equal(c.frozenBundle, true)
-})
-
-test('Config bundle=frozen composes with every lock mode (unlike load)', (t) => {
-  for (const lock of ['none', 'ignore', 'add', 'replace', 'frozen']) {
-    const c = new Config({ lock, bundle: 'frozen' })
-    t.assert.equal(c.frozenBundle, true)
-    t.assert.equal(c.lock, lock)
-  }
-})
-
-test('json holds what a stasis.config.json can: never bundle, and lock only when frozen', (t) => {
-  t.assert.deepStrictEqual(JSON.parse(new Config({ lock: 'none', bundle: 'frozen' }).json), { scope: 'full' })
-  t.assert.deepStrictEqual(JSON.parse(new Config({ lock: 'replace', bundle: 'replace' }).json), { scope: 'full' })
-  t.assert.deepStrictEqual(JSON.parse(new Config({ lock: 'frozen', bundle: 'load' }).json), { scope: 'full', lock: 'frozen' })
-})
-
-test('loadConfig debug=true', (t) => {
-  const c = new Config()
-  c.loadConfig(json({ debug: true }))
-  t.assert.equal(c.debug, true)
-})
-
-test('loadConfig rejects invalid scope', (t) => {
-  const c = new Config()
-  t.assert.throws(() => c.loadConfig(json({ scope: 'whatever' })))
-})
-
-// --- resourcesBundleFile (split-bundle layout) ----------------------------------
-
-test('resourcesBundleFile defaults to undefined', (t) => {
-  const c = new Config({ bundle: 'add', bundleFile: '/tmp/code.br' })
-  t.assert.equal(c.resourcesBundleFile, undefined)
-})
-
-test('resourcesBundleFile is exposed via the getter', (t) => {
-  const c = new Config({ bundle: 'add', bundleFile: '/tmp/code.br', resourcesBundleFile: '/tmp/res.br' })
-  t.assert.equal(c.resourcesBundleFile, '/tmp/res.br')
-})
-
-test('resourcesBundleFile picks up EXODUS_STASIS_RESOURCES_BUNDLE_FILE', withEnv(
-  { EXODUS_STASIS_RESOURCES_BUNDLE_FILE: '/env/res.br' },
-  (t) => {
-    const c = new Config({ bundle: 'add', bundleFile: '/tmp/code.br' })
-    t.assert.equal(c.resourcesBundleFile, '/env/res.br')
-  }))
-
-test('env and option must agree on resourcesBundleFile', withEnv(
-  { EXODUS_STASIS_RESOURCES_BUNDLE_FILE: '/env/res.br' },
-  (t) => {
-    t.assert.throws(() => new Config({ bundle: 'add', bundleFile: '/tmp/code.br', resourcesBundleFile: '/other/res.br' }),
-      /Config options can not override stasis env/)
-  }))
-
-test('resourcesBundleFile requires an active bundle mode', (t) => {
-  // Default bundle is 'none' -- the split is silently inert there, so refuse the misconfig.
-  t.assert.throws(() => new Config({ lock: 'add', resourcesBundleFile: '/tmp/res.br' }),
-    /resourcesBundleFile requires an active bundle mode/)
-  t.assert.throws(() => new Config({ lock: 'add', bundle: 'ignore', resourcesBundleFile: '/tmp/res.br' }),
-    /resourcesBundleFile requires an active bundle mode/)
-})
-
-test('resourcesBundleFile must differ from bundleFile (raw same path)', (t) => {
-  t.assert.throws(() => new Config({ bundle: 'add', bundleFile: '/tmp/x.br', resourcesBundleFile: '/tmp/x.br' }),
-    /resourcesBundleFile '\/tmp\/x\.br' targets the same file as bundleFile/)
-})
-
-test('resourcesBundleFile must differ from bundleFile (path normalization: ./x vs x)', (t) => {
-  // Lexically-different but canonically-same paths must collide. The Config-level
-  // canonicalization (resolve() + realpathSync) closes the silent-clobber on write.
-  t.assert.throws(() => new Config({
-    bundle: 'add',
-    bundleFile: '/tmp/sub/x.br',
-    resourcesBundleFile: '/tmp/sub/./x.br',
-  }), /targets the same file as bundleFile/)
-})
-
-test('lockFile must differ from bundleFile and resourcesBundleFile', (t) => {
-  // Without this check, State.write() would emit brotli bundle bytes to the same path
-  // as the JSON lockfile -- the bundle write happens second, silently clobbering the
-  // lockfile under lock=add + bundle=add.
-  t.assert.throws(() => new Config({
-    lock: 'add', lockFile: '/tmp/x.br',
-    bundle: 'add', bundleFile: '/tmp/x.br',
-  }), /bundleFile '\/tmp\/x\.br' targets the same file as lockFile/)
-  t.assert.throws(() => new Config({
-    lock: 'add', lockFile: '/tmp/x.br',
-    bundle: 'add', bundleFile: '/tmp/y.br', resourcesBundleFile: '/tmp/x.br',
-  }), /resourcesBundleFile '\/tmp\/x\.br' targets the same file as lockFile/)
-})
-
-test('validatePluginOptions accepts resourcesBundleFile, rejects non-string', (t) => {
-  t.assert.doesNotThrow(() => validatePluginOptions('Plug', { resourcesBundleFile: '/tmp/r.br' }))
-  t.assert.throws(() => validatePluginOptions('Plug', { resourcesBundleFile: 42 }),
-    /resourcesBundleFile must be a string/)
-})
-
-test('assertOptionsMatchConfig catches a resourcesBundleFile mismatch with the active Config', (t) => {
-  const c = new Config({ bundle: 'add', bundleFile: '/tmp/code.br', resourcesBundleFile: '/tmp/res.br' })
-  t.assert.doesNotThrow(() => assertOptionsMatchConfig(c, { resourcesBundleFile: '/tmp/res.br' }))
-  t.assert.throws(() => assertOptionsMatchConfig(c, { resourcesBundleFile: '/tmp/other.br' }),
-    /Plugin options conflict with active stasis state/)
-})
-
-// --- lockFile (independent-lockfile layout) -------------------------------------
-
-test('lockFile defaults to undefined', (t) => {
-  const c = new Config({ lock: 'add' })
-  t.assert.equal(c.lockFile, undefined)
-})
-
-test('lockFile is exposed via the getter', (t) => {
-  const c = new Config({ lock: 'add', lockFile: '/tmp/my.lock.json' })
-  t.assert.equal(c.lockFile, '/tmp/my.lock.json')
-})
-
-test('lockFile picks up EXODUS_STASIS_LOCK_FILE', withEnv(
-  { EXODUS_STASIS_LOCK_FILE: '/env/my.lock.json' },
-  (t) => {
-    const c = new Config({ lock: 'add' })
-    t.assert.equal(c.lockFile, '/env/my.lock.json')
-  }))
-
-test('env and option must agree on lockFile', withEnv(
-  { EXODUS_STASIS_LOCK_FILE: '/env/my.lock.json' },
-  (t) => {
-    t.assert.throws(() => new Config({ lock: 'add', lockFile: '/other/my.lock.json' }),
-      /Config options can not override stasis env/)
-  }))
-
-test('lockFile requires an active lock mode', (t) => {
-  // bundle=load + lock=none is otherwise valid; lockFile on top makes no sense.
-  t.assert.throws(() => new Config({ lock: 'none', bundle: 'load', bundleFile: '/tmp/x.br', lockFile: '/tmp/my.lock.json' }),
-    /lockFile requires an active lock mode/)
-  t.assert.throws(() => new Config({ lock: 'ignore', lockFile: '/tmp/my.lock.json' }),
-    /lockFile requires an active lock mode/)
-})
-
-test('validatePluginOptions rejects lockFile (not a plugin option; the lockfile is always shared)', (t) => {
-  // lockFile was removed as a plugin option: a plugin shares the ambient stasis lockfile
-  // and can never point at its own (the path stays a Config/CLI/env concern). It is now
-  // just an unknown plugin option, caught by the generic check regardless of its type.
-  t.assert.throws(() => validatePluginOptions('Plug', { lockFile: '/tmp/my.lock.json' }),
-    /Unknown Plug options: lockFile/)
-  t.assert.throws(() => validatePluginOptions('Plug', { lockFile: 42 }),
-    /Unknown Plug options: lockFile/)
-})
-
-test('assertOptionsMatchConfig catches an option mismatch with the active Config', (t) => {
-  const c = new Config({ lock: 'add', lockFile: '/tmp/my.lock.json' })
-  t.assert.doesNotThrow(() => assertOptionsMatchConfig(c, { lock: 'add' }))
-  t.assert.throws(() => assertOptionsMatchConfig(c, { lock: 'frozen' }),
-    /Plugin options conflict with active stasis state/)
-})
-
-test('loadConfig rejects non-boolean debug', (t) => {
-  const c = new Config()
-  t.assert.throws(() => c.loadConfig(json({ debug: 1 })))
-  t.assert.throws(() => c.loadConfig(json({ debug: 'true' })))
-})
-
-test('loadConfig rejects unknown keys', (t) => {
-  const c = new Config()
-  t.assert.throws(() => c.loadConfig(json({ extra: 1 })))
-})
-
-test('loadConfig rejects malformed JSON', (t) => {
-  const c = new Config()
-  t.assert.throws(() => c.loadConfig('not json'))
-})
-
-test('json reflects loaded values, and loads back', (t) => {
-  const c = new Config({ bundle: 'load', lock: 'frozen' })
-  c.loadConfig(json({ scope: 'node_modules', lock: 'frozen' }))
-  t.assert.deepStrictEqual(JSON.parse(c.json), { scope: 'node_modules', lock: 'frozen' })
-  const c2 = new Config()
-  c2.loadConfig(c.json)
-  t.assert.equal(c2.scope, 'node_modules')
-  t.assert.equal(c2.frozen, true)
-})
-
-test('loadConfig can be called twice and applies the latest values', (t) => {
-  const c = new Config()
-  c.loadConfig(json({ scope: 'node_modules' }))
-  t.assert.equal(c.scope, 'node_modules')
-  c.loadConfig(json({ scope: 'full' }))
-  t.assert.equal(c.scope, 'full')
-})
-
-// Constructor-options coverage. Each option is consumed by the constructor and surfaces on
-// the getters in the same way a stasis.config.json value would after loadConfig.
-
-test('Config(options) sets scope', (t) => {
-  const c = new Config({ scope: 'node_modules' })
-  t.assert.equal(c.scope, 'node_modules')
-  t.assert.equal(c.full, false)
-})
-
-test('Config(options) sets lock', (t) => {
-  const c = new Config({ lock: 'frozen' })
-  t.assert.equal(c.lock, 'frozen')
-  t.assert.equal(c.frozen, true)
-  t.assert.equal(c.useLockfile, true)
-})
-
-test('Config(options) sets bundle and exposes bundleMode', (t) => {
-  const c = new Config({ lock: 'frozen', bundle: 'load' })
-  t.assert.equal(c.bundleMode, 'load')
-  t.assert.equal(c.loadBundle, true)
-  t.assert.equal(c.bundle, true)
-})
-
-test('Config(options) sets bundle=frozen and exposes frozenBundle', (t) => {
-  const c = new Config({ lock: 'none', bundle: 'frozen' })
-  t.assert.equal(c.bundleMode, 'frozen')
-  t.assert.equal(c.frozenBundle, true)
-  t.assert.equal(c.bundle, true)
-  t.assert.equal(c.writeBundle, false)
-})
-
-test('Config(options) sets bundleFile', (t) => {
-  const c = new Config({ bundleFile: '/tmp/snapshot.br' })
-  t.assert.equal(c.bundleFile, '/tmp/snapshot.br')
-})
-
-test('Config(options) sets debug', (t) => {
-  const c = new Config({ debug: true })
-  t.assert.equal(c.debug, true)
-})
-
-test('Config(options) rejects unknown keys', (t) => {
-  t.assert.throws(() => new Config({ bogus: 'x' }), /Unknown Config options/)
-})
-
-test('Config(options) rejects invalid scope', (t) => {
-  t.assert.throws(() => new Config({ scope: 'bogus' }), /Invalid scope/)
-})
-
-test('Config(options) rejects invalid lock', (t) => {
-  t.assert.throws(() => new Config({ lock: 'bogus' }), /Invalid lock/)
-})
-
-test('Config(options) rejects invalid bundle', (t) => {
-  t.assert.throws(() => new Config({ bundle: 'bogus' }), /Invalid bundle/)
-})
-
-test('Config(options) rejects non-string bundleFile', (t) => {
-  t.assert.throws(() => new Config({ bundleFile: 42 }), /bundleFile must be a string/)
-})
-
-test('Config(options) rejects non-boolean debug', (t) => {
-  t.assert.throws(() => new Config({ debug: 'yes' }), /debug must be a boolean/)
-})
-
-test('Config(options) enforces bundle=load requires frozen|none|ignore lock', (t) => {
-  t.assert.throws(() => new Config({ lock: 'add', bundle: 'load' }), /bundle=load is incompatible with lock/)
-  // valid combinations should not throw
-  for (const lock of ['frozen', 'none', 'ignore']) {
-    t.assert.ok(new Config({ lock, bundle: 'load' }))
-  }
-})
-
-test('Config(options) enforces lock=none requires a bundle', (t) => {
-  t.assert.throws(() => new Config({ lock: 'none' }), /needs a lockfile or a bundle/)
-  for (const bundle of ['add', 'replace', 'load', 'frozen', 'ignore']) {
-    t.assert.ok(new Config({ lock: 'none', bundle }))
-  }
-})
-
-// Env coverage. The constructor reads EXODUS_STASIS_* at construction time; options that
-// disagree must throw, and matching options are accepted.
-
-test('Config reads env vars at construction time', withEnv(
-  { EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_SCOPE: 'node_modules' },
-  (t) => {
-    const c = new Config()
-    t.assert.equal(c.lock, 'frozen')
-    t.assert.equal(c.scope, 'node_modules')
-  }
-))
-
-test('Config rejects options that conflict with env', withEnv(
-  { EXODUS_STASIS_LOCK: 'frozen' },
-  (t) => {
-    t.assert.throws(() => new Config({ lock: 'add' }), /Config options can not override stasis env/)
-  }
-))
-
-test('Config accepts options that agree with env', withEnv(
-  { EXODUS_STASIS_LOCK: 'frozen', EXODUS_STASIS_SCOPE: 'node_modules' },
-  (t) => {
-    const c = new Config({ lock: 'frozen', scope: 'node_modules' })
-    t.assert.equal(c.lock, 'frozen')
-    t.assert.equal(c.scope, 'node_modules')
-  }
-))
-
-test('Config debug env "0" is falsy', withEnv(
-  { EXODUS_STASIS_DEBUG: '0' },
-  (t) => { t.assert.equal(new Config().debug, false) }
-))
-
-test('Config debug env "1" is true', withEnv(
-  { EXODUS_STASIS_DEBUG: '1' },
-  (t) => { t.assert.equal(new Config().debug, true) }
-))
-
-test('Config debug env "false" is false (not truthy-parsed)', withEnv(
-  { EXODUS_STASIS_DEBUG: 'false' },
-  (t) => { t.assert.equal(new Config().debug, false) }
-))
-
-test('Config debug env "true" is true', withEnv(
-  { EXODUS_STASIS_DEBUG: 'true' },
-  (t) => { t.assert.equal(new Config().debug, true) }
-))
-
-test('Config debug env "" is unset and keeps the default', withEnv(
-  { EXODUS_STASIS_DEBUG: '' },
-  (t) => { t.assert.equal(new Config().debug, false) }
-))
-
-// An unrecognized value ('no', 'off', ...) must throw, not silently enable: the old
-// truthiness parse read EXODUS_STASIS_DEBUG=no as debug *on*.
-test('Config debug env rejects unrecognized values', withEnv(
-  { EXODUS_STASIS_DEBUG: 'no' },
-  (t) => {
-    t.assert.throws(() => new Config(), { name: 'RangeError', message: /EXODUS_STASIS_DEBUG must be/ })
-  }
-))
-
-test('Config debug=true option conflicts with env debug=0', withEnv(
-  { EXODUS_STASIS_DEBUG: '0' },
-  (t) => {
-    t.assert.throws(() => new Config({ debug: true }), /Config options can not override stasis env/)
-  }
-))
-
-// childProcess mirrors debug: a boolean, env EXODUS_STASIS_CHILD_PROCESS, not serialized. These
-// pin the validation/parse/conflict paths the --child-process feature added across Config's surface
-// (previously covered end-to-end via the CLI/metro suites, but never at the Config unit level).
-test('loadConfig rejects non-boolean childProcess', (t) => {
-  const c = new Config()
-  t.assert.throws(() => c.loadConfig(json({ childProcess: 1 })), /childProcess must be a boolean/)
-  t.assert.throws(() => c.loadConfig(json({ childProcess: 'true' })), /childProcess must be a boolean/)
-})
-
-test('loadConfig childProcess=true', (t) => {
-  const c = new Config()
-  c.loadConfig(json({ childProcess: true }))
-  t.assert.equal(c.childProcess, true)
-})
-
-test('Config(options) sets childProcess', (t) => {
-  t.assert.equal(new Config({ childProcess: true }).childProcess, true)
-})
-
-test('Config defaults childProcess to false', (t) => {
-  t.assert.equal(new Config().childProcess, false)
-})
-
-test('Config(options) rejects non-boolean childProcess', (t) => {
-  t.assert.throws(() => new Config({ childProcess: 'yes' }), /childProcess must be a boolean/)
-})
-
-test('validatePluginOptions rejects non-boolean childProcess', (t) => {
-  t.assert.throws(() => validatePluginOptions('StasisFoo', { childProcess: 1 }), /childProcess must be a boolean/)
-})
-
-test('Config childProcess env "0" is falsy', withEnv(
-  { EXODUS_STASIS_CHILD_PROCESS: '0' },
-  (t) => { t.assert.equal(new Config().childProcess, false) }
-))
-
-test('Config childProcess env "1" is true', withEnv(
-  { EXODUS_STASIS_CHILD_PROCESS: '1' },
-  (t) => { t.assert.equal(new Config().childProcess, true) }
-))
-
-test('Config childProcess env "false" is false (not truthy-parsed)', withEnv(
-  { EXODUS_STASIS_CHILD_PROCESS: 'false' },
-  (t) => { t.assert.equal(new Config().childProcess, false) }
-))
-
-test('Config childProcess env "true" is true', withEnv(
-  { EXODUS_STASIS_CHILD_PROCESS: 'true' },
-  (t) => { t.assert.equal(new Config().childProcess, true) }
-))
-
-test('Config childProcess env "" is unset and keeps the default', withEnv(
-  { EXODUS_STASIS_CHILD_PROCESS: '' },
-  (t) => { t.assert.equal(new Config().childProcess, false) }
-))
-
-// Mirrors the debug case: 'yes' would have silently enabled cross-process capture.
-test('Config childProcess env rejects unrecognized values', withEnv(
-  { EXODUS_STASIS_CHILD_PROCESS: 'yes' },
-  (t) => {
-    t.assert.throws(() => new Config(), { name: 'RangeError', message: /EXODUS_STASIS_CHILD_PROCESS must be/ })
-  }
-))
-
-test('Config childProcess=true option conflicts with env childProcess=0', withEnv(
-  { EXODUS_STASIS_CHILD_PROCESS: '0' },
-  (t) => {
-    t.assert.throws(() => new Config({ childProcess: true }), /Config options can not override stasis env/)
-  }
-))
-
-// packageJSON mirrors childProcess: a boolean, env EXODUS_STASIS_PACKAGE_JSON, NOT serialized (its
-// effect -- the bundled package.json files -- is what lands in the artifact, not the flag itself).
-// It auto-includes each bundled module's package.json when bundling with `run`/`bundle`.
-test('loadConfig rejects non-boolean packageJSON', (t) => {
-  const c = new Config()
-  t.assert.throws(() => c.loadConfig(json({ packageJSON: 1 })), /packageJSON must be a boolean/)
-  t.assert.throws(() => c.loadConfig(json({ packageJSON: 'true' })), /packageJSON must be a boolean/)
-})
-
-test('loadConfig packageJSON=true', (t) => {
-  const c = new Config()
-  c.loadConfig(json({ packageJSON: true }))
-  t.assert.equal(c.packageJSON, true)
-})
-
-test('Config(options) sets packageJSON', (t) => {
-  t.assert.equal(new Config({ packageJSON: true }).packageJSON, true)
-})
-
-test('Config defaults packageJSON to false', (t) => {
-  t.assert.equal(new Config().packageJSON, false)
-})
-
-test('Config(options) rejects non-boolean packageJSON', (t) => {
-  t.assert.throws(() => new Config({ packageJSON: 'yes' }), /packageJSON must be a boolean/)
-})
-
-test('validatePluginOptions rejects non-boolean packageJSON', (t) => {
-  t.assert.throws(() => validatePluginOptions('StasisFoo', { packageJSON: 1 }), /packageJSON must be a boolean/)
-})
-
-test('validatePluginOptions accepts packageJSON', (t) => {
-  t.assert.doesNotThrow(() => validatePluginOptions('StasisFoo', { packageJSON: true }))
-})
-
-test('assertOptionsMatchConfig enforces packageJSON against the active config', (t) => {
-  const c = new Config({ packageJSON: true })
-  t.assert.doesNotThrow(() => assertOptionsMatchConfig(c, { packageJSON: true }))
-  t.assert.throws(() => assertOptionsMatchConfig(c, { packageJSON: false }), /conflict/)
-})
-
-test('packageJSON is not serialized into json (a build-time flag, like debug/childProcess)', (t) => {
-  const c = new Config({ packageJSON: true })
-  t.assert.equal(JSON.parse(c.json).packageJSON, undefined)
-  t.assert.deepStrictEqual(c.values, { scope: 'full' })
-})
-
-test('Config packageJSON env "1" is true', withEnv(
-  { EXODUS_STASIS_PACKAGE_JSON: '1' },
-  (t) => { t.assert.equal(new Config().packageJSON, true) }
-))
-
-test('Config packageJSON env "0"/"false" disable (not truthy-parsed)', withEnv(
-  { EXODUS_STASIS_PACKAGE_JSON: 'false' },
-  (t) => { t.assert.equal(new Config().packageJSON, false) }
-))
-
-test('Config packageJSON env "" is unset and keeps the default (false)', withEnv(
-  { EXODUS_STASIS_PACKAGE_JSON: '' },
-  (t) => { t.assert.equal(new Config().packageJSON, false) }
-))
-
-test('Config packageJSON env rejects unrecognized values', withEnv(
-  { EXODUS_STASIS_PACKAGE_JSON: 'yes' },
-  (t) => {
-    t.assert.throws(() => new Config(), { name: 'RangeError', message: /EXODUS_STASIS_PACKAGE_JSON must be/ })
-  }
-))
-
-test('Config packageJSON=true option conflicts with env packageJSON=0', withEnv(
-  { EXODUS_STASIS_PACKAGE_JSON: '0' },
-  (t) => {
-    t.assert.throws(() => new Config({ packageJSON: true }), /Config options can not override stasis env/)
-  }
-))
-
-test('loadConfig packageJSON conflicts with env', withEnv(
-  { EXODUS_STASIS_PACKAGE_JSON: '1' },
-  (t) => {
-    const c = new Config()
-    t.assert.throws(() => c.loadConfig(json({ packageJSON: false })), /Flags\/env can not override stasis.config.json/)
-  }
-))
-
-// shardSignalFlush is env-ONLY plumbing (no option, no stasis.config.json key), set by
-// StasisMetro for its build's children -- but its parse is the same strict envBool as every
-// boolean toggle, and the SIGTERM flush handler keys off it, so '0'/'false' MUST disable
-// (a truthiness parse would flip a signal-disposition change ON) and garbage must fail loudly.
-test('Config shardSignalFlush env "1" is true', withEnv(
-  { EXODUS_STASIS_SHARD_SIGNAL_FLUSH: '1' },
-  (t) => { t.assert.equal(new Config().shardSignalFlush, true) }
-))
-
-test('Config shardSignalFlush env "0"/"false" disable (not truthy-parsed)', withEnv(
-  { EXODUS_STASIS_SHARD_SIGNAL_FLUSH: '0' },
-  (t) => { t.assert.equal(new Config().shardSignalFlush, false) }
-))
-
-test('Config shardSignalFlush env "" is unset and keeps the default (false)', withEnv(
-  { EXODUS_STASIS_SHARD_SIGNAL_FLUSH: '' },
-  (t) => { t.assert.equal(new Config().shardSignalFlush, false) }
-))
-
-test('Config shardSignalFlush defaults to false', withEnv({}, (t) => {
-  t.assert.equal(new Config().shardSignalFlush, false)
-}))
-
-test('Config shardSignalFlush env rejects unrecognized values', withEnv(
-  { EXODUS_STASIS_SHARD_SIGNAL_FLUSH: 'yes' },
-  (t) => {
-    t.assert.throws(() => new Config(), { name: 'RangeError', message: /EXODUS_STASIS_SHARD_SIGNAL_FLUSH must be/ })
-  }
-))
-
-// Env-only: neither an option nor a stasis.config.json key admits it.
-test('Config rejects a shardSignalFlush option and loadConfig rejects the key', (t) => {
-  t.assert.throws(() => new Config({ shardSignalFlush: true }), /Unknown Config options: shardSignalFlush/)
-  const c = new Config()
-  t.assert.throws(() => c.loadConfig(json({ shardSignalFlush: true })))
-})
-
-// fs mirrors lock/bundle: a 'sync'|'async' enum read from --fs / EXODUS_STASIS_FS / "fs" in
-// stasis.config.json, requiring an active read/write bundle mode (add|replace|load), and -- like
-// debug/childProcess -- NOT serialized. The runtime loader installs the fs reader patches from
-// config.fs on State init. Like lockFile, it's a loader/CLI concern, not a plugin option.
-test('Config defaults fs to undefined', (t) => {
-  t.assert.equal(new Config().fs, undefined)
-})
-
-test('Config(options) sets fs=sync (requires a bundle mode)', (t) => {
-  t.assert.equal(new Config({ bundle: 'add', fs: 'sync' }).fs, 'sync')
-})
-
-test('Config(options) sets fs=async', (t) => {
-  t.assert.equal(new Config({ bundle: 'load', lock: 'frozen', fs: 'async' }).fs, 'async')
-})
-
-test('Config(options) rejects invalid fs', (t) => {
-  t.assert.throws(() => new Config({ bundle: 'add', fs: 'maybe' }), /Invalid fs: maybe/)
-})
-
-test('Config(options) fs requires bundle=(add|replace|load)', (t) => {
-  // default bundle is 'none'; 'ignore'/'frozen' likewise have nothing to capture into / serve from.
-  for (const bundle of [undefined, 'none', 'ignore', 'frozen']) {
-    t.assert.throws(() => new Config({ lock: 'add', ...(bundle && { bundle }), fs: 'sync' }),
-      /fs requires bundle=\(add\|replace\|load\)/)
-  }
-  // the three read/write bundle modes are accepted
-  t.assert.equal(new Config({ bundle: 'add', fs: 'sync' }).fs, 'sync')
-  t.assert.equal(new Config({ bundle: 'replace', fs: 'sync' }).fs, 'sync')
-  t.assert.equal(new Config({ lock: 'frozen', bundle: 'load', fs: 'sync' }).fs, 'sync')
-})
-
-test('loadConfig fs=sync', (t) => {
-  const c = new Config({ bundle: 'add' })
-  c.loadConfig(json({ fs: 'sync' }))
-  t.assert.equal(c.fs, 'sync')
-})
-
-test('loadConfig fs=async', (t) => {
-  const c = new Config({ lock: 'frozen', bundle: 'load' })
-  c.loadConfig(json({ lock: 'frozen', fs: 'async' }))
-  t.assert.equal(c.fs, 'async')
-})
-
-test('loadConfig rejects invalid fs', (t) => {
-  const c = new Config({ bundle: 'add' })
-  t.assert.throws(() => c.loadConfig(json({ fs: 'maybe' })), /Invalid fs: maybe/)
-})
-
-test('loadConfig fs requires an active read/write bundle mode', (t) => {
-  t.assert.throws(() => new Config().loadConfig(json({ fs: 'sync' })), /fs requires bundle=\(add\|replace\|load\)/)
-  t.assert.throws(() => new Config({ lock: 'none', bundle: 'frozen' }).loadConfig(json({ fs: 'sync' })),
-    /fs requires bundle=\(add\|replace\|load\)/)
-})
-
-test('fs is not serialized into json (a how-to-run flag, like debug/childProcess)', (t) => {
-  const c = new Config({ bundle: 'add', fs: 'async' })
-  t.assert.equal(JSON.parse(c.json).fs, undefined, 'no fs key in the serialized config')
-})
-
-test('Config reads EXODUS_STASIS_FS at construction time', withEnv(
-  { EXODUS_STASIS_FS: 'async', EXODUS_STASIS_BUNDLE: 'add' },
-  (t) => { t.assert.equal(new Config().fs, 'async') }
-))
-
-test('Config fs option conflicting with the env var throws', withEnv(
-  { EXODUS_STASIS_FS: 'sync', EXODUS_STASIS_BUNDLE: 'add' },
-  (t) => {
-    t.assert.throws(() => new Config({ fs: 'async' }), /Config options can not override stasis env/)
-  }
-))
-
-test('Config fs option agreeing with the env var is accepted', withEnv(
-  { EXODUS_STASIS_FS: 'sync', EXODUS_STASIS_BUNDLE: 'add' },
-  (t) => { t.assert.equal(new Config({ fs: 'sync' }).fs, 'sync') }
-))
-
-test('Config fs: stasis.config.json conflicting with the env var throws', withEnv(
-  { EXODUS_STASIS_FS: 'sync', EXODUS_STASIS_BUNDLE: 'add' },
-  (t) => {
-    const c = new Config()
-    t.assert.throws(() => c.loadConfig(json({ fs: 'async' })), /can not override stasis\.config\.json/)
-  }
-))
-
-test('loadConfig keeps an env-set fs when the file omits the key', withEnv(
-  { EXODUS_STASIS_FS: 'sync', EXODUS_STASIS_BUNDLE: 'add' },
-  (t) => {
-    // The interaction the feature enables: --fs/env set the mode, a stasis.config.json without
-    // an `fs` key must preserve it (fs = this.#fs default) and the env cross-check must still pass.
-    const c = new Config()
-    t.assert.equal(c.fs, 'sync')
-    c.loadConfig(json({ scope: 'node_modules' }))
-    t.assert.equal(c.fs, 'sync', 'env-set fs survives a config load that omits it')
-    t.assert.equal(c.scope, 'node_modules')
-  }
-))
-
-test('loadConfig fs agreeing with the constructor option is accepted', (t) => {
-  // Exercises the explicit-option cross-check's pass branch (config agrees with new Config({fs})).
-  const c = new Config({ bundle: 'add', fs: 'sync' })
-  c.loadConfig(json({ fs: 'sync' }))
-  t.assert.equal(c.fs, 'sync')
-})
-
-test('validatePluginOptions rejects fs (not a plugin option; --fs is a loader/CLI concern)', (t) => {
-  // Like lockFile: the fs reader patches are a `stasis run` loader feature, never a plugin's to
-  // set, so fs is an unknown plugin option caught by the generic check regardless of its value.
-  t.assert.throws(() => validatePluginOptions('Plug', { fs: 'sync' }), /Unknown Plug options: fs/)
-  t.assert.throws(() => validatePluginOptions('Plug', { fs: 42 }), /Unknown Plug options: fs/)
-})
-
-// brotliQuality: integer 0..11 tuning bundle-write compression, read from the option /
-// EXODUS_STASIS_BROTLI_QUALITY / "brotliQuality" in stasis.config.json. A how-to-write
-// flag like debug/fs: not serialized, no bundle-mode constraint.
-test('Config defaults brotliQuality to undefined (brotli default)', (t) => {
-  t.assert.equal(new Config().brotliQuality, undefined)
-})
-
-test('Config(options) sets brotliQuality', (t) => {
-  t.assert.equal(new Config({ brotliQuality: 5 }).brotliQuality, 5)
-})
-
-test('Config(options) accepts the brotliQuality range edges 0 and 11', (t) => {
-  // 0 is valid AND falsy -- pins that no truthiness shortcut drops it.
-  t.assert.equal(new Config({ brotliQuality: 0 }).brotliQuality, 0)
-  t.assert.equal(new Config({ brotliQuality: 11 }).brotliQuality, 11)
-})
-
-test('Config(options) rejects out-of-range or non-integer brotliQuality', (t) => {
-  for (const bad of [-1, 12, 5.5, '5', true, null, Number.NaN]) {
-    t.assert.throws(() => new Config({ brotliQuality: bad }), /brotliQuality must be an integer 0\.\.11/)
-  }
-})
-
-test('loadConfig brotliQuality=7', (t) => {
-  const c = new Config()
-  c.loadConfig(json({ brotliQuality: 7 }))
-  t.assert.equal(c.brotliQuality, 7)
-})
-
-test('loadConfig rejects out-of-range or non-integer brotliQuality', (t) => {
-  const c = new Config()
-  t.assert.throws(() => c.loadConfig(json({ brotliQuality: 12 })), /brotliQuality must be an integer 0\.\.11/)
-  t.assert.throws(() => c.loadConfig(json({ brotliQuality: '5' })), /brotliQuality must be an integer 0\.\.11/)
-  t.assert.throws(() => c.loadConfig(json({ brotliQuality: 5.5 })), /brotliQuality must be an integer 0\.\.11/)
-})
-
-test('brotliQuality is not serialized into json (a how-to-write flag, like debug/fs)', (t) => {
-  const c = new Config({ brotliQuality: 5 })
-  t.assert.equal(JSON.parse(c.json).brotliQuality, undefined, 'no brotliQuality key in the serialized config')
-})
-
-test('Config reads EXODUS_STASIS_BROTLI_QUALITY at construction time', withEnv(
-  { EXODUS_STASIS_BROTLI_QUALITY: '4' },
-  (t) => { t.assert.equal(new Config().brotliQuality, 4) }
-))
-
-test('Config brotliQuality env rejects unrecognized values', withEnv(
-  { EXODUS_STASIS_BROTLI_QUALITY: 'max' },
-  (t) => {
-    t.assert.throws(() => new Config(), { name: 'RangeError', message: /EXODUS_STASIS_BROTLI_QUALITY must be an integer 0\.\.11/ })
-  }
-))
-
-test('Config brotliQuality env rejects out-of-range values', withEnv(
-  { EXODUS_STASIS_BROTLI_QUALITY: '12' },
-  (t) => {
-    t.assert.throws(() => new Config(), { name: 'RangeError', message: /EXODUS_STASIS_BROTLI_QUALITY must be an integer 0\.\.11/ })
-  }
-))
-
-// Non-canonical Number()-coercible strings must throw (Number('   ') is 0!), not silently
-// select a quality: `${Number(value)}` has to round-trip back to the input.
-for (const bad of ['5.0', '05', '   ', ' 5 ', '0x5', '5e0', '+5']) {
-  test(`Config brotliQuality env rejects non-canonical value ('${bad}')`, withEnv(
-    { EXODUS_STASIS_BROTLI_QUALITY: bad },
-    (t) => {
-      t.assert.throws(() => new Config(), { name: 'RangeError', message: /EXODUS_STASIS_BROTLI_QUALITY must be an integer 0\.\.11/ })
-    }
-  ))
-}
-
-test('Config brotliQuality env "" is unset and keeps the default', withEnv(
-  { EXODUS_STASIS_BROTLI_QUALITY: '' },
-  (t) => { t.assert.equal(new Config().brotliQuality, undefined) }
-))
-
-test('Config brotliQuality option conflicting with the env var throws', withEnv(
-  { EXODUS_STASIS_BROTLI_QUALITY: '4' },
-  (t) => {
-    t.assert.throws(() => new Config({ brotliQuality: 5 }), /Config options can not override stasis env/)
-  }
-))
-
-test('Config brotliQuality option agreeing with the env var is accepted', withEnv(
-  { EXODUS_STASIS_BROTLI_QUALITY: '4' },
-  (t) => { t.assert.equal(new Config({ brotliQuality: 4 }).brotliQuality, 4) }
-))
-
-test('Config brotliQuality: stasis.config.json conflicting with the env var throws', withEnv(
-  { EXODUS_STASIS_BROTLI_QUALITY: '4' },
-  (t) => {
-    const c = new Config()
-    t.assert.throws(() => c.loadConfig(json({ brotliQuality: 5 })), /can not override stasis\.config\.json/)
-  }
-))
-
-test('loadConfig keeps an env-set brotliQuality when the file omits the key', withEnv(
-  { EXODUS_STASIS_BROTLI_QUALITY: '4' },
-  (t) => {
-    const c = new Config()
-    t.assert.equal(c.brotliQuality, 4)
-    c.loadConfig(json({ scope: 'node_modules' }))
-    t.assert.equal(c.brotliQuality, 4, 'env-set brotliQuality survives a config load that omits it')
-    t.assert.equal(c.scope, 'node_modules')
-  }
-))
-
-test('loadConfig brotliQuality agreeing with the constructor option is accepted', (t) => {
-  const c = new Config({ brotliQuality: 5 })
-  c.loadConfig(json({ brotliQuality: 5 }))
-  t.assert.equal(c.brotliQuality, 5)
-})
-
-test('loadConfig brotliQuality conflicting with the constructor option throws', (t) => {
-  const c = new Config({ brotliQuality: 5 })
-  t.assert.throws(() => c.loadConfig(json({ brotliQuality: 6 })), /can not override stasis\.config\.json/)
-})
-
-test('validatePluginOptions rejects brotliQuality (not a plugin option; set it process-wide)', (t) => {
-  t.assert.throws(() => validatePluginOptions('Plug', { brotliQuality: 5 }), /Unknown Plug options: brotliQuality/)
-})
-
-// validatePluginOptions: standalone helper for plugin constructors. Mirrors Config's per-field
-// validation without side effects.
-
-test('validatePluginOptions accepts an empty object', () => {
-  validatePluginOptions('Test', {})
-})
-
-test('validatePluginOptions accepts every supported key', () => {
-  validatePluginOptions('Test', {
-    scope: 'node_modules',
-    lock: 'frozen',
-    bundle: 'load',
-    bundleFile: '/tmp/x.br',
-    debug: true,
-  })
-})
-
-test('validatePluginOptions accepts bundle=frozen', () => {
-  validatePluginOptions('Test', { bundle: 'frozen' })
-})
-
-test('validatePluginOptions rejects unknown keys with the label', (t) => {
-  t.assert.throws(() => validatePluginOptions('StasisFoo', { bogus: 1 }), /Unknown StasisFoo options: bogus/)
-})
-
-test('validatePluginOptions rejects invalid scope/lock/bundle', (t) => {
-  t.assert.throws(() => validatePluginOptions('T', { scope: 'bogus' }), /Invalid scope/)
-  t.assert.throws(() => validatePluginOptions('T', { lock: 'bogus' }), /Invalid lock/)
-  t.assert.throws(() => validatePluginOptions('T', { bundle: 'bogus' }), /Invalid bundle/)
-})
-
-test('validatePluginOptions rejects wrong-typed bundleFile/debug', (t) => {
-  t.assert.throws(() => validatePluginOptions('T', { bundleFile: 1 }), /bundleFile must be a string/)
-  t.assert.throws(() => validatePluginOptions('T', { debug: 'yes' }), /debug must be a boolean/)
-})
-
-// assertOptionsMatchConfig: compares plugin-provided options against an already-constructed
-// Config and surfaces disagreements with a stable wrapper error.
-
-test('assertOptionsMatchConfig accepts when every provided option matches', () => {
-  const c = new Config({ lock: 'frozen', bundle: 'load', scope: 'node_modules', bundleFile: '/x', debug: true })
-  assertOptionsMatchConfig(c, { lock: 'frozen', bundle: 'load' })
-  assertOptionsMatchConfig(c, { scope: 'node_modules', bundleFile: '/x', debug: true })
-})
-
-test('assertOptionsMatchConfig accepts empty options', () => {
-  const c = new Config({ lock: 'frozen' })
-  assertOptionsMatchConfig(c, {})
-})
-
-test('assertOptionsMatchConfig wraps a lock mismatch', (t) => {
-  const c = new Config({ lock: 'frozen' })
-  t.assert.throws(
-    () => assertOptionsMatchConfig(c, { lock: 'add' }),
-    /Plugin options conflict with active stasis state/
-  )
-})
-
-test('assertOptionsMatchConfig wraps a bundle/scope/bundleFile/debug mismatch', (t) => {
-  const c = new Config({ lock: 'frozen', bundle: 'load', scope: 'node_modules', bundleFile: '/x', debug: true })
-  for (const opt of [
-    { bundle: 'add' },
-    { scope: 'full' },
-    { bundleFile: '/y' },
-    { debug: false },
-  ]) {
-    t.assert.throws(
-      () => assertOptionsMatchConfig(c, opt),
-      /Plugin options conflict with active stasis state/
-    )
-  }
-})
-
-test('Config treats an empty-string path/mode option as unset, so loadConfig sees no phantom override', withEnv({}, (t) => {
-  const c = new Config({ scope: '', bundleFile: '' })
-  t.assert.equal(c.scope, 'full')
-  t.assert.equal(c.bundleFile, undefined)
-  c.loadConfig(json({ scope: 'node_modules', bundleFile: 'dist/code.br' }))
-  t.assert.equal(c.scope, 'node_modules')
-  t.assert.equal(c.bundleFile, 'dist/code.br')
-  // A real option still is an override.
-  t.assert.throws(() => new Config({ scope: 'full' }).loadConfig(json({ scope: 'node_modules' })), /can not override stasis\.config\.json/)
-}))
-
-test('Config format: br or tgz, of stasis.config.json, a flag or EXODUS_STASIS_FORMAT, agreeing with bundleFile', withEnv({}, (t) => {
-  t.assert.equal(new Config().format, undefined)
-  const configured = new Config({ bundle: 'load', lock: 'none' })
-  configured.loadConfig(json({ format: 'tgz' }))
-  t.assert.equal(configured.format, 'tgz')
-  t.assert.equal(new Config({ bundle: 'load', lock: 'none', format: 'tgz', bundleFile: 'dist/app.stasis.tgz' }).format, 'tgz')
-  t.assert.throws(() => new Config({ format: 'zip' }), /Invalid format: zip/)
-  t.assert.throws(() => new Config({ bundle: 'load', lock: 'none', format: 'tgz', bundleFile: 'app.br' }), { message: "format=tgz, but 'app.br' isn't a .stasis.tgz" })
-  t.assert.throws(() => new Config({ bundle: 'load', lock: 'none', format: 'br', bundleFile: 'app.stasis.tgz' }), { message: "format=br, but 'app.stasis.tgz' is a .stasis.tgz" })
-  t.assert.throws(() => new Config({ bundle: 'load', lock: 'none' }).loadConfig(json({ format: 'tgz', bundleFile: 'app.br' })), /format=tgz, but 'app\.br' isn't a \.stasis\.tgz/)
-  // A State that writes refuses a .stasis.tgz (run-tgz.test.js), not Config: a build's State writes nothing.
-  t.assert.equal(new Config({ bundle: 'replace', lock: 'none', format: 'tgz', bundleFile: 'app.stasis.tgz' }).format, 'tgz')
-  // As every key, a flag or the env can't override the file's.
-  t.assert.throws(() => new Config({ bundle: 'load', lock: 'none', format: 'br' }).loadConfig(json({ format: 'tgz' })), /can not override stasis\.config\.json/)
-}))
-
-test('Config format: EXODUS_STASIS_FORMAT is the flag\'s too', withEnv({ EXODUS_STASIS_FORMAT: 'tgz' }, (t) => {
-  t.assert.equal(new Config({ bundle: 'load', lock: 'none' }).format, 'tgz')
-  t.assert.throws(() => new Config({ bundle: 'load', lock: 'none', format: 'br' }), /can not override stasis env/)
-}))

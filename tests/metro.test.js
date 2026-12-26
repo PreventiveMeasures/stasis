@@ -503,13 +503,8 @@ describe('StasisMetro (spawned, concurrent)', { concurrency: CONCURRENCY }, () =
   // ----- What a build is refused for ----------------------------------------------------
 
   for (const [name, options, error] of [
-    ['options conflict with env is reported', { lock: 'add', options: { lock: 'frozen' } }, /Config options can not override stasis env/],
-    ['unknown plugin option is rejected', { options: { lock: 'add', bogus: 'x' } }, /Unknown StasisMetro options/],
-    ['invalid plugin option value is rejected', { options: { lock: 'bogus' } }, /Invalid lock/],
-    ['resources rejects code extensions', { options: { lock: 'add', resources: ['js'] } }, /resources entry 'js' is a code extension/],
     // Else the lockfile would silently miss the toolchain those load.
     ['capture without child-process is refused (Metro transforms in workers)', { options: { lock: 'add' }, env: { EXODUS_STASIS_CHILD_PROCESS: undefined } }, /child-process capture must be enabled/],
-    ['rule 1: plugin lockfile without preload is a hard throw', { options: { lock: 'add' }, env: { STASIS_TEST_PRELOAD: '0' } }, /lockfile mode 'add' requires a stasis preload/],
     // Files are deduped by path, so it would silently attest the first build's bytes.
     ['capture refuses a second serialization (watch/dev-server rebuild)', { lock: 'add', env: { STASIS_TEST_METRO_MODE: 'customSerializer', STASIS_TEST_METRO_BUILDS: '2' } }, /watch\/dev-server rebuilds are not supported for capture/],
   ]) {

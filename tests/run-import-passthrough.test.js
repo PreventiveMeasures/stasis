@@ -21,20 +21,8 @@ import { readBundleJson, readJson, repoPath, writeTree } from './files.helper.js
 import { install, tamper, withInstalled } from './installed-fixture.helper.js'
 import { npmFixture } from './npm-fixtures.helper.js'
 import { CONCURRENCY, runCli, runCoreCli, spawnNode } from './spawn.helper.js'
+import { assertingRuns, fails, succeeds } from './stasis-run.helper.js'
 import { withTmp } from './tmp.helper.js'
-
-// `flags` of a `stasis run` in `cwd`: one that exits 0, and one that doesn't, `stderr` matching why. -> its output
-const succeeds = async (t, cwd, flags, cli = runCli) => {
-  const r = await cli(['run', ...flags.split(' ')], { cwd })
-  t.assert.equal(r.status, 0, `${flags}: ${r.stderr}`)
-  return r
-}
-const fails = async (t, cwd, flags, stderr) => {
-  const r = await runCli(['run', ...flags.split(' ')], { cwd })
-  t.assert.notEqual(r.status, 0, flags)
-  t.assert.match(r.stderr, stderr)
-  return r
-}
 
 const lockOf = (dir) => readJson(join(dir, 'stasis.lock.json'))
 const filesOf = (lock) => Object.keys(lock.sources['.'].files).toSorted()
@@ -53,7 +41,7 @@ const tampered = (source) => source.replace('color:', 'TAMPERED:')
 const CONFLICT = /Conflict for "src\/hello\.ts"/
 
 // One capture of the fixture's src/entry.ts under tsx, that the tests of it share: its output and artifacts.
-const CAPTURE = '--lock=add --bundle=add --import tsx src/entry.ts'
+const CAPTURE = 'run --lock=add --bundle=add --import tsx src/entry.ts'
 let captured
 before(async () => {
   await install(fixture, 'tsx')
@@ -91,36 +79,35 @@ describe('stasis run --import passthrough (spawned, concurrent)', { concurrency:
   }))
 
   test('frozen replay passes under tsx; a disk tamper is rejected', withCaptured(async (t, tmp) => {
-    const flags = '--lock=frozen --bundle=frozen --import tsx src/entry.ts'
-    t.assert.equal((await succeeds(t, tmp, flags)).stdout, expectedOutput)
+    t.assert.equal((await succeeds(t, tmp, 'run --lock=frozen --bundle=frozen --import tsx src/entry.ts')).stdout, expectedOutput)
     tamper(join(tmp, 'src/hello.ts'), tampered)
-    await fails(t, tmp, flags, CONFLICT)
+    await fails(t, tmp, 'run --lock=frozen --bundle=frozen --import tsx src/entry.ts', CONFLICT)
   }))
 
   test('bundle=load with tsx serves the attested raw TS over a tampered disk', withCaptured(async (t, tmp) => {
     tamper(join(tmp, 'src/hello.ts'), tampered)
-    const { stdout } = await succeeds(t, tmp, '--lock=frozen --bundle=load --import tsx src/entry.ts')
+    const { stdout } = await succeeds(t, tmp, 'run --lock=frozen --bundle=load --import tsx src/entry.ts')
     t.assert.equal(stdout, expectedOutput, 'the bundle bytes must win over disk')
   }))
 
   test('bundle=load without tsx fails closed on the non-erasable syntax', withCaptured(async (t, tmp) => {
     // The bundle serves the TypeScript as on disk, not what tsx made of it: Node's own type stripping gets the enum.
-    await fails(t, tmp, '--lock=frozen --bundle=load src/entry.ts', /ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX/)
+    await fails(t, tmp, 'run --lock=frozen --bundle=load src/entry.ts', /ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX/)
   }))
 
   test('an extensionless specifier round-trips through tsx\'s resolver rewrite', withInstalled(fixture, async (t, tmp) => {
     // tsx asks stasis's inner hook for './hello.ts', so that's what is recorded; at the replay it tries its candidates for
     // './hello' again, and the recorded one resolves.
-    const cap = await succeeds(t, tmp, '--lock=add --bundle=add --import tsx src/entry-extensionless.ts')
+    const cap = await succeeds(t, tmp, 'run --lock=add --bundle=add --import tsx src/entry-extensionless.ts')
     t.assert.equal(cap.stdout, expectedOutput)
     t.assert.equal(edgesOf(lockOf(tmp))['src/entry-extensionless.ts']?.['./hello.ts'], 'src/hello.ts', 'the recorded specifier is the resolver-rewritten one')
 
-    const replay = await succeeds(t, tmp, '--lock=frozen --bundle=load --import tsx src/entry-extensionless.ts')
+    const replay = await succeeds(t, tmp, 'run --lock=frozen --bundle=load --import tsx src/entry-extensionless.ts')
     t.assert.equal(replay.stdout, expectedOutput)
   }))
 
   test('a non-transforming relative preload evaluates but stays out of the capture', withInstalled(fixture, async (t, tmp) => {
-    const r = await succeeds(t, tmp, '--lock=add --import ./local-preload/index.mjs --import tsx src/entry.ts')
+    const r = await succeeds(t, tmp, 'run --lock=add --import ./local-preload/index.mjs --import tsx src/entry.ts')
     t.assert.equal(r.stdout, expectedOutput)
     t.assert.match(r.stderr, /\[local-preload\] loaded/)
     t.assert.match(r.stderr, /import: \[ '\.\/local-preload\/index\.mjs', 'tsx' \]/)
@@ -147,26 +134,26 @@ describe('stasis run --import passthrough (spawned, concurrent)', { concurrency:
     t.assert.equal(lock.formats['src/hello.ts'], 'commonjs-typescript')
     t.assert.equal(edgesOf(lock)['src/entry.ts']?.['./hello.ts'], 'src/hello.ts')
 
-    const flags = '--lock=frozen --bundle=frozen --import tsx src/entry.ts'
-    await succeeds(t, tmp, flags)
+    const frozen = 'run --lock=frozen --bundle=frozen --import tsx src/entry.ts'
+    await succeeds(t, tmp, frozen)
     tamper(join(tmp, 'src/hello.ts'), tampered)
-    await fails(t, tmp, flags, CONFLICT)
+    await fails(t, tmp, frozen, CONFLICT)
 
     // From the bundle, the resolve hook has the files take Node's translator, and so the load hook: the attested bytes win.
-    const replay = await succeeds(t, tmp, '--lock=frozen --bundle=load --import tsx src/entry.ts')
+    const replay = await succeeds(t, tmp, 'run --lock=frozen --bundle=load --import tsx src/entry.ts')
     t.assert.equal(replay.stdout, expectedOutput)
   }))
 
   test('a no-`type` package attests the on-disk -typescript format, not tsx\'s post-erasure view', withInstalled(fixture, async (t, tmp) => {
     tamper(join(tmp, 'package.json'), (pkg) => JSON.stringify({ ...JSON.parse(pkg), type: undefined }))
-    await succeeds(t, tmp, '--lock=add --import tsx src/entry.ts')
+    await succeeds(t, tmp, 'run --lock=add --import tsx src/entry.ts')
     // tsx takes such a .ts for CommonJS, and says 'commonjs' of it: never to be attested as plain JS.
     const { formats } = lockOf(tmp)
     t.assert.equal(formats['src/entry.ts'], 'commonjs-typescript')
     t.assert.equal(formats['src/hello.ts'], 'commonjs-typescript')
 
     // Node, by its syntax, takes it for ESM: without tsx, that is a loud format flip, not attested anew.
-    await fails(t, tmp, '--lock=add src/entry.ts', /format flip for src\/entry\.ts: lockfile attests 'commonjs-typescript', observed 'module-typescript'/)
+    await fails(t, tmp, 'run --lock=add src/entry.ts', /format flip for src\/entry\.ts: lockfile attests 'commonjs-typescript', observed 'module-typescript'/)
   }))
 
   // Cached, it never reaches the load hook again when the app imports it: unless promoted, with its own imports, the
@@ -177,17 +164,17 @@ describe('stasis run --import passthrough (spawned, concurrent)', { concurrency:
     'src/dep.mjs': "export const d = 'D'\n",
     'src/entry.mjs': "import { v } from './shared.mjs'\nconsole.log('entry sees:', v)\n",
   }, async (t, tmp) => {
-    const cap = await succeeds(t, tmp, '--lock=add --bundle=add --import ./preload.mjs src/entry.mjs')
+    const cap = await succeeds(t, tmp, 'run --lock=add --bundle=add --import ./preload.mjs src/entry.mjs')
     t.assert.equal(cap.stdout, 'entry sees: CLEAN:D\n')
 
     const lock = lockOf(tmp)
     t.assert.deepStrictEqual(filesOf(lock), ['src/dep.mjs', 'src/entry.mjs', 'src/shared.mjs'], 'the shared module and its own imports, but not the preload')
     t.assert.equal(edgesOf(lock)['src/shared.mjs']?.['./dep.mjs'], 'src/dep.mjs', 'promoted edges replay transitively')
 
-    const flags = '--lock=frozen --bundle=frozen --import ./preload.mjs src/entry.mjs'
-    await succeeds(t, tmp, flags)
+    const frozen = 'run --lock=frozen --bundle=frozen --import ./preload.mjs src/entry.mjs'
+    await succeeds(t, tmp, frozen)
     writeTree(tmp, { 'src/shared.mjs': "import { d } from './dep.mjs'\nexport const v = `TAMPERED:${d}`\n" })
-    const rejected = await fails(t, tmp, flags, /Conflict for "src\/shared\.mjs"/)
+    const rejected = await fails(t, tmp, frozen, /Conflict for "src\/shared\.mjs"/)
     t.assert.doesNotMatch(rejected.stdout, /TAMPERED/, 'promotion must reject the tamper BEFORE the entry runs it')
   }))
 
@@ -196,9 +183,9 @@ describe('stasis run --import passthrough (spawned, concurrent)', { concurrency:
     'src/shared.mjs': "export const v = 'CLEAN'\n",
     'src/entry.mjs': "import { v } from './shared.mjs'\nconsole.log('entry sees:', v)\n",
   }, async (t, tmp) => {
-    await succeeds(t, tmp, '--lock=ignore --bundle=replace --import ./preload.mjs src/entry.mjs')
+    await succeeds(t, tmp, 'run --lock=ignore --bundle=replace --import ./preload.mjs src/entry.mjs')
 
-    const load = '--lock=ignore --bundle=load --import ./preload.mjs src/entry.mjs'
+    const load = 'run --lock=ignore --bundle=load --import ./preload.mjs src/entry.mjs'
     t.assert.equal((await succeeds(t, tmp, load)).stdout, 'entry sees: CLEAN\n', 'the cached instance IS the attested content')
 
     // Executed by the preload before the entry, it would shadow the attested bytes.
@@ -206,7 +193,7 @@ describe('stasis run --import passthrough (spawned, concurrent)', { concurrency:
     const poisoned = await fails(t, tmp, load, /a preload already executed it from disk, with other bytes/)
     t.assert.doesNotMatch(poisoned.stdout, /TAMPERED/)
 
-    const noPreload = await succeeds(t, tmp, '--lock=ignore --bundle=load src/entry.mjs')
+    const noPreload = await succeeds(t, tmp, 'run --lock=ignore --bundle=load src/entry.mjs')
     t.assert.equal(noPreload.stdout, 'entry sees: CLEAN\n', 'without the preload, what is on disk does not matter')
   }))
 
@@ -216,7 +203,7 @@ describe('stasis run --import passthrough (spawned, concurrent)', { concurrency:
     'toolchain-helper.mjs': "console.error('[helper] loaded')\n",
     'src/entry.mjs': "console.log('entry ran')\nawait new Promise((r) => setTimeout(r, 150))\n",
   }, async (t, tmp) => {
-    const r = await succeeds(t, tmp, '--lock=add --import ./pre.mjs src/entry.mjs')
+    const r = await succeeds(t, tmp, 'run --lock=add --import ./pre.mjs src/entry.mjs')
     t.assert.match(r.stderr, /\[helper\] loaded/, 'the deferred import must still evaluate')
     const lock = lockOf(tmp)
     t.assert.deepStrictEqual(filesOf(lock), ['src/entry.mjs'])
@@ -246,12 +233,12 @@ describe('stasis run --import passthrough (spawned, concurrent)', { concurrency:
     'src/entry.js': "const { v } = require('./dep.js')\nconsole.log('entry sees:', v)\n",
     'src/dep.js': "module.exports = { v: 'CLEAN' }\n",
   }, async (t, tmp) => {
-    const cap = await succeeds(t, tmp, '--lock=add --bundle=add --import ./transplant.mjs src/entry.js')
+    const cap = await succeeds(t, tmp, 'run --lock=add --bundle=add --import ./transplant.mjs src/entry.js')
     t.assert.equal(cap.stdout, 'entry sees: CLEAN\n')
     t.assert.deepStrictEqual(filesOf(lockOf(tmp)), ['src/dep.js', 'src/entry.js'])
 
     writeTree(tmp, { 'src/dep.js': "module.exports = { v: 'TAMPERED' }\n" })
-    await fails(t, tmp, '--lock=frozen --bundle=frozen --import ./transplant.mjs src/entry.js', /Conflict for "src\/dep\.js"/)
+    await fails(t, tmp, 'run --lock=frozen --bundle=frozen --import ./transplant.mjs src/entry.js', /Conflict for "src\/dep\.js"/)
 
     // Which of the two sound outcomes depends on the Node minor: where the require goes through the hooks (24.14), the
     // attested bytes win; where it goes by require.extensions (24.19+), the handler reads the disk, and the run is refused.
@@ -269,7 +256,7 @@ describe('stasis run --import passthrough (spawned, concurrent)', { concurrency:
     'src/entry.mjs': "import { v } from './dep.mjs'\nconsole.log('entry sees:', v)\n",
     'src/dep.mjs': "export const v = 'CLEAN'\n",
   }, async (t, tmp) => {
-    await succeeds(t, tmp, '--lock=add --import ./wrapper.mjs src/entry.mjs')
+    await succeeds(t, tmp, 'run --lock=add --import ./wrapper.mjs src/entry.mjs')
     const lock = lockOf(tmp)
     t.assert.deepStrictEqual(lock.entries, ['src/entry.mjs'], 'the promoted module is attested as the ENTRY, not misfiled')
     t.assert.deepStrictEqual(filesOf(lock), ['src/dep.mjs', 'src/entry.mjs'])
@@ -280,7 +267,7 @@ describe('stasis run --import passthrough (spawned, concurrent)', { concurrency:
     'pre.mjs': "console.error('[pre] loaded')\n",
     'src/entry.mjs': "console.log('entry ran')\n",
   }, async (t, tmp) => {
-    const r = await succeeds(t, tmp, '--lock=add --mock --import ./pre.mjs src/entry.mjs')
+    const r = await succeeds(t, tmp, 'run --lock=add --mock --import ./pre.mjs src/entry.mjs')
     t.assert.match(r.stderr, /--import preloads run under --mock's side-effect denials/)
     t.assert.match(r.stderr, /\[pre\] loaded/)
     t.assert.deepStrictEqual(filesOf(lockOf(tmp)), ['src/entry.mjs'])
@@ -297,7 +284,7 @@ describe('stasis run --import passthrough (spawned, concurrent)', { concurrency:
     t.assert.equal((await succeeds(t, tmp, CAPTURE)).stdout, expectedOutput)
     t.assert.equal(edgesOf(lockOf(tmp))['src/entry.ts']?.['./util.ts'], 'src/util.ts', "the recorded edge keys tsx's rewritten './util.ts', not the source's './util.js'")
 
-    const load = '--lock=frozen --bundle=load --import tsx src/entry.ts'
+    const load = 'run --lock=frozen --bundle=load --import tsx src/entry.ts'
     t.assert.equal((await succeeds(t, tmp, load)).stdout, expectedOutput)
 
     rmSync(join(tmp, 'src'), { recursive: true })
@@ -309,7 +296,7 @@ describe('stasis run --import passthrough (spawned, concurrent)', { concurrency:
     'src/shared.mjs': "export const v = 'CLEAN'\n",
     'src/entry.mjs': "import { v } from './shared.mjs'\nconsole.log('entry sees:', v)\n",
   }, async (t, tmp) => {
-    const r = await succeeds(t, tmp, '--lock=add --import ./preload.mjs src/entry.mjs', runCoreCli)
+    const r = await assertingRuns(runCoreCli).succeeds(t, tmp, 'run --lock=add --import ./preload.mjs src/entry.mjs')
     t.assert.match(r.stderr, /import: \[ '\.\/preload\.mjs' \]/)
     t.assert.deepStrictEqual(filesOf(lockOf(tmp)), ['src/entry.mjs', 'src/shared.mjs'])
   }))

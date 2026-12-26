@@ -4,7 +4,8 @@ import { join } from 'node:path'
 
 import { fixturePath, readBundleJson, readJson, writeTree } from './files.helper.js'
 import { probeResolveFromBundle } from './resolve-from-bundle.helper.js'
-import { CONCURRENCY, runCli } from './spawn.helper.js'
+import { CONCURRENCY } from './spawn.helper.js'
+import { succeeds } from './stasis-run.helper.js'
 import { withCopy, withTmp } from './tmp.helper.js'
 
 const fixture = fixturePath('cli-run-cjs')
@@ -18,17 +19,12 @@ const installed = (path, files, manifest) => Object.fromEntries(
     .map(([rel, content]) => [`node_modules/${path}/${rel}`, content]),
 )
 
-// `stasis run` of `entry` in `cwd`, which must exit 0 -> its stdout.
-const stasisRun = async (t, cwd, args, entry, env) => {
-  const r = await runCli(['run', ...args, entry], { cwd, env })
-  t.assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`)
-  return r.stdout
-}
-// The same capturing into snapshot.br, and running from it with the paths `gone` removed from disk.
-const capture = (t, cwd, entry, env) => stasisRun(t, cwd, ['--lock=add', '--bundle=add', '--bundle-file=snapshot.br'], entry, env)
-const load = (t, cwd, entry, gone) => {
+// A run of `entry` in `cwd` that captures into snapshot.br, and one from it with the paths `gone` removed from disk -> its
+// stdout.
+const capture = async (t, cwd, entry, env) => (await succeeds(t, cwd, `run --lock=add --bundle=add --bundle-file=snapshot.br ${entry}`, env)).stdout
+const load = async (t, cwd, entry, gone) => {
   for (const path of gone) rmSync(join(cwd, path), { recursive: true })
-  return stasisRun(t, cwd, ['--lock=frozen', '--bundle=load', '--bundle-file=snapshot.br'], entry)
+  return (await succeeds(t, cwd, `run --lock=frozen --bundle=load --bundle-file=snapshot.br ${entry}`)).stdout
 }
 const bundleOf = (cwd) => readBundleJson(join(cwd, 'snapshot.br'))
 const lockOf = (cwd) => readJson(join(cwd, 'stasis.lock.json'))
@@ -50,7 +46,7 @@ describe('CommonJS handling (spawned, concurrent)', { concurrency: CONCURRENCY }
   test('run --lock=add records a CJS entry and its require()d files idempotently', withCopy(fixture, async (t, tmp) => {
     const lockPath = join(tmp, 'stasis.lock.json')
     const before = readFileSync(lockPath, 'utf8')
-    t.assert.equal(await stasisRun(t, tmp, ['--lock=add'], 'src/entry.cjs'), 'hello, world\n')
+    t.assert.equal((await succeeds(t, tmp, 'run --lock=add src/entry.cjs')).stdout, 'hello, world\n')
     t.assert.equal(readFileSync(lockPath, 'utf8'), before, 'lock=add against a matching committed lockfile must be a no-op')
 
     const { entries, sources } = JSON.parse(before)
@@ -60,7 +56,7 @@ describe('CommonJS handling (spawned, concurrent)', { concurrency: CONCURRENCY }
 
   test('run --lock=frozen replays a CJS program from the committed lockfile', withCopy(fixture, async (t, tmp) => {
     // In a copy, so also: a lockfile doesn't depend on where the project is.
-    t.assert.equal(await stasisRun(t, tmp, ['--lock=frozen'], 'src/entry.cjs'), 'hello, world\n')
+    t.assert.equal((await succeeds(t, tmp, 'run --lock=frozen src/entry.cjs')).stdout, 'hello, world\n')
   }))
 
   test('run --bundle=add records commonjs format for CJS files, and --bundle=load runs them with the entry AND its require()d files missing on disk', withCopy(fixture, async (t, tmp) => {
@@ -193,7 +189,7 @@ describe('CommonJS handling (spawned, concurrent)', { concurrency: CONCURRENCY }
       ...installed('a', { 'index.js': "module.exports = 'a'\n" }),
       ...installed('b', { 'index.js': "module.exports = 'b'\n" }),
     })
-    t.assert.equal(await stasisRun(t, tmp, ['--lock=add'], 'index.mjs'), 'ok\n')
+    t.assert.equal((await succeeds(t, tmp, 'run --lock=add index.mjs')).stdout, 'ok\n')
     const recorded = conditionsOf(lockOf(tmp), 'r.cjs', 'b', 'node_modules/b/index.js')
     t.assert.notEqual(recorded.length, 0, 'require.resolve("b") edge recorded')
     for (const conditions of recorded) t.assert.ok(conditions.split(', ').includes('require'), `expected require conditions, got '${conditions}'`)

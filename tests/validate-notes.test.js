@@ -1,15 +1,12 @@
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 import { printValidationReport } from '../stasis/src/validate.js'
 import { LOCKFILE_ERRORS, OWN_REASONS, noteOf, noteText } from '../stasis/src/validate-notes.js'
-
-const here = dirname(fileURLToPath(import.meta.url))
+import { repoPath } from './files.helper.js'
 
 test('validate-notes: of no module, for a browser too', (t) => {
-  const source = readFileSync(join(here, '..', 'stasis', 'src', 'validate-notes.js'), 'utf8')
+  const source = readFileSync(repoPath('stasis/src/validate-notes.js'), 'utf8')
   t.assert.ok(!/^\s*import\b|\bimport\(|\brequire\(|\bprocess\./mu.test(source), 'imports nothing, reads no process')
 })
 

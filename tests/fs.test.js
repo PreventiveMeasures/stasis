@@ -133,7 +133,7 @@ test('addFsDir resolves the owning package for directories named/under node_modu
   // findPackageJSON is unreliable for such a directory's URL: it can return a `node_modules/`, or undefined.
   writeTree(dir, { 'node_modules/dep/package.json': { name: 'dep', version: '2.0.0' }, 'src/node_modules/x.txt': '' })
   const state = capturing(dir)
-  for (const [rel, names] of [['node_modules', ['dep']], ['node_modules/dep', ['package.json']], ['src/node_modules', ['x.txt']]]) {
+  for (const [rel, names] of [['node_modules', ['dep']], ['node_modules/dep', ['package.json']], ['src/node_modules', []]]) {
     state.addFsDir(fileURL(dir, rel), names)
     t.assert.equal(state.formats.get(rel), 'directory', rel)
   }

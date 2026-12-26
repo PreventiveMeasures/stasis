@@ -76,7 +76,10 @@ test('rollup: load mode registers no rebuild guard', inProject((t, dir, options)
 }))
 
 test('rollup: an inert plugin exposes no hooks at all', inProject((t) => {
-  t.assert.deepStrictEqual({ ...new StasisRollup({ lock: 'none', bundle: 'none' }) }, { name: 'stasis' })
+  const plugin = new StasisRollup({ lock: 'none', bundle: 'none' })
+  t.assert.equal(plugin.name, 'stasis')
+  // Rollup calls a hook the class has as it does one the instance has.
+  for (const hook of ['options', 'buildStart', 'resolveId', 'load', 'buildEnd']) t.assert.equal(plugin[hook], undefined, hook)
 }))
 
 test('metro: the second serialization is refused in capture mode (dev-server rebuild)', inProject((t, dir, options) => {
