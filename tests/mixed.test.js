@@ -56,13 +56,13 @@ test('run --bundle=frozen rejects a dependency resolution redirected on disk to 
   t.assert.equal(r.stdout, '', 'no module code may execute when a resolution is rejected')
 }))
 
-test('run --lock=add --bundle=frozen persists nothing when a swallowed resolution redirect would poison the lockfile', withCopy(fixture, async (t, tmp) => {
+test('run --lock=add --bundle=frozen persists nothing, and fails, when a swallowed resolution redirect would poison the lockfile', withCopy(fixture, async (t, tmp) => {
   // A later lock=frozen run would trust the redirected edge. cli.test.js has the same of changed bytes.
   rmSync(join(tmp, 'stasis.lock.json'))
   writeTree(tmp, { 'src/entry.js': "try { await import('fake-esm-pkg') } catch {}\nconsole.log('survived')\n" })
   await succeeds(t, tmp, 'run --lock=none --bundle=add --bundle-file=snapshot.br src/entry.js')
   redirectDependency(tmp)
-  const r = await succeeds(t, tmp, 'run --lock=add --bundle=frozen --bundle-file=snapshot.br src/entry.js')
+  const r = await fails(t, tmp, 'run --lock=add --bundle=frozen --bundle-file=snapshot.br src/entry.js', /\[stasis\] capture aborted/)
   t.assert.match(r.stdout, /survived/)
   t.assert.ok(!existsSync(join(tmp, 'stasis.lock.json')), 'a swallowed resolution-redirect rejection must not persist a poisoned lockfile')
 }))

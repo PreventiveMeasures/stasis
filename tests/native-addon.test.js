@@ -198,7 +198,7 @@ describe('stasis run over a native addon stasis bundle carries (spawned, concurr
     await Promise.all(runs.map(([preload, entry, before]) => refuses(t, tmp, args(preload, entry), { stdout: before })))
   }))
 
-  test('run writes nothing where the program catches the refusal and runs on', { skip }, withTmp(async (t, tmp) => {
+  test('run writes nothing, and fails, where the program catches the refusal and runs on', { skip }, withTmp(async (t, tmp) => {
     project(tmp, {
       // As a package falls back from its addon to its JS; `later.js` is what --lock=add would add.
       'index.js': `try { ${REQUIRE} } catch (error) { console.log('caught', error.message) }\nrequire('./later.js')\n`,
@@ -218,7 +218,7 @@ describe('stasis run over a native addon stasis bundle carries (spawned, concurr
 
     writeFileSync(join(tmp, LOCKFILE), before)
     swap(tmp)
-    await loads(t, tmp, ['--lock=add', 'index.js'], `caught stasis: refusing to load the native addon ${NATIVE}: it is not the one the lockfile records\nran on\n`)
+    await refuses(t, tmp, ['--lock=add', 'index.js'], { stdout: `caught stasis: refusing to load the native addon ${NATIVE}: it is not the one the lockfile records\nran on\n` })
     t.assert.equal(readFileSync(join(tmp, LOCKFILE), 'utf8'), before, 'a run that refused an addon attests nothing')
   }))
 

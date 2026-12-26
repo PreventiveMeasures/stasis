@@ -9,8 +9,10 @@ stasis run --lock=(add|replace|frozen|ignore) [--bundle=(add|replace|load|frozen
 ```
 
 Arguments after the options go to node as is. The exit code is the entry's, or
-128 plus the signal number if a signal killed it. The effective configuration
-is printed to stderr first.
+128 plus the signal number if a signal killed it; but 1 where the entry's is 0
+and the run was to write a lockfile or a bundle but wrote none, as it had to
+refuse a file the program loaded or read and the program went on regardless
+(stderr says `capture aborted`, and why). The effective configuration is printed to stderr first.
 
 | Flag | Meaning |
 | - | - |

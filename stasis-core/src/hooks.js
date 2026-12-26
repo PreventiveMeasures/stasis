@@ -100,7 +100,9 @@ let shardChannel
 // Latched once artifacts are written, so a late first load can't ship unattested.
 let saved = false
 let lastShardWritten
-let aborted = false
+// Why the capture was given up, once it was, and whether that was said yet.
+let aborted
+let abortReported = false
 let loadingModule = 0
 let entryUnseen = true
 // Preloads (`--import tsx`) resolve from a DIRECTORY parent: neither captured (it'd misfile the entry) nor gated.
@@ -126,7 +128,7 @@ function recording(fn) {
   try {
     return fn()
   } catch (err) {
-    aborted = true
+    aborted ??= { cause: err }
     throw err
   }
 }
@@ -145,7 +147,7 @@ const sourceOrDisk = (source, url) => source ?? readFileSync(fileURLToPath(url))
 
 // --child-process: trust rests on a shard's signature under a key the root minted; shards carry NO bytes.
 function shardForwardingEnabled() {
-  return state.config.childProcess && (state.config.writeLockfile || state.config.writeBundle)
+  return state.config.childProcess && writesArtifacts()
 }
 
 function writeChildShard() {
@@ -197,14 +199,30 @@ function mergeChildShards({ dir, publicKey, pubId }) {
   }
 }
 
+const writesArtifacts = () => state.config.writeLockfile || state.config.writeBundle
+
+function reportAborted(label, cause) {
+  if (abortReported) return
+  abortReported = true
+  console.warn(`[stasis] ${label}capture aborted, no bundle/lockfile will be written -- ${cause?.message ?? cause}`)
+}
+
+// Else a run asked for an artifact it didn't write would pass. A failure of the program's own keeps its exit code, read
+// off process, as a preload's handler (--mock's) may have changed the one `exit` was emitted with.
+function failAborted() {
+  if (!writesArtifacts() || Number(process.exitCode)) return
+  reportAborted('', aborted.cause)
+  process.exitCode = 1
+}
+
 function writeArtifacts() {
   try {
-    if (aborted) return
+    if (aborted) return failAborted()
     if (shardChannel) mergeChildShards(shardChannel)
     // In every mode: write() also VERIFIES in read-only frozen modes.
     state.write()
     // A read-only run persists nothing, so a later first load (another exit handler's) is still attested.
-    if (state.config.writeLockfile || state.config.writeBundle) saved = true
+    if (writesArtifacts()) saved = true
   } finally {
     if (shardChannel) {
       try { rmSync(shardChannel.dir, { recursive: true, force: true }) } catch { /* best-effort */ }
@@ -222,10 +240,10 @@ function initState(root) {
       async: state.config.fs === 'async',
       getState: () => state,
       isLoadingModule: () => loadingModule > 0,
-      // Warned, else the discard is silent: reads succeed, exit 0, no artifact.
+      // Warned at once, as the read itself succeeds.
       markAborted: (err) => {
-        if (!aborted) console.warn(`[stasis] --fs: capture aborted, no bundle/lockfile will be written -- ${err?.message ?? err}`)
-        aborted = true
+        aborted ??= { cause: err }
+        reportAborted('--fs: ', err)
       },
     })
   }

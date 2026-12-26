@@ -496,7 +496,8 @@ stream. Under `bundle = frozen`, each file, resolution and format observed on
 disk is verified against it: an unrecorded file, a byte or format mismatch, or
 a resolution redirected to a different recorded file is fatal.
 
-A run whose frozen or lockfile verification rejects something writes nothing;
+A run whose frozen or lockfile verification rejects something writes nothing,
+and exits non-zero if it was to write, even if the program catches the error;
 one that exits non-zero for its own reasons (a SIGINT shutdown) still writes
 what it cleanly captured.
 
@@ -1483,7 +1484,10 @@ node_modules` artifact.
 `--fs` (the config's `fs`) also patches explicit `fs` calls, so a program's own
 reads, and the kind (file or directory) of each path it stats, are recorded
 into the bundle (`--bundle=add|replace`) and served back (`--bundle=load`, with
-the same `--fs`). An uncaptured read falls through to disk.
+the same `--fs`). An uncaptured read falls through to disk. A read the capture
+must refuse (an undeclared resource, a disallowed path, a file whose bytes
+changed since) succeeds, with a warning, but the run writes nothing and exits 1,
+or with the program's own exit code if that is not 0.
 
 | Patched call (sync forms) | Captured as | Load behavior |
 | --- | --- | --- |
