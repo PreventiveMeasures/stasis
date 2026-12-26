@@ -1,9 +1,9 @@
 import { describe, test } from 'node:test'
-import { existsSync, renameSync, symlinkSync } from 'node:fs'
+import { existsSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { repoPath, writeBundleJson, writeTree } from './files.helper.js'
-import { ASSETS, dropLock, pluginOpts, pluginTests, readCaptured, readLock, sidecar, standalone, stasisEnv } from './plugin-tests.helper.js'
+import { ASSETS, bundleOf, dropLock, loadEnv, pluginOpts, pluginTests, readCaptured, readLock, sidecar, standalone, stasisEnv } from './plugin-tests.helper.js'
 import { CONCURRENCY } from './spawn.helper.js'
 import { withTmp } from './tmp.helper.js'
 
@@ -38,6 +38,74 @@ const nestedEdges = ({ build }) => withTmp(async (t, tmp) => {
   })
 })
 
+// In node_modules scope, src/ is the disk's and the package the bundle's.
+const NM = { EXODUS_STASIS_LOCK: 'ignore', EXODUS_STASIS_SCOPE: 'node_modules' }
+const PKG = 'node_modules/fake-cjs-pkg'
+const removeModules = (dir) => rmSync(join(dir, 'node_modules'), { recursive: true })
+const NO_PACKAGE = /Can't resolve 'fake-cjs-pkg'/
+
+const nodeModulesTests = ({ capture, load, fails, inFixture, roundTrip }) => {
+  test('node_modules scope bundle=load serves the package from the bundle after node_modules is deleted', inFixture('nm', async (t, dir) => {
+    const captured = await capture(t, dir, NM)
+    t.assert.match(captured, /exports\.x = 42/)
+    removeModules(dir)
+    t.assert.equal(await load(t, dir, NM), captured)
+  }))
+
+  test('node_modules scope bundle=load keeps the inline loader, the query and the replaced request of an import from src/', inFixture('nm', async (t, dir) => {
+    writeTree(dir, {
+      'loader.cjs': "module.exports = function (source) { return source.replace('42', JSON.stringify(`loaded${this.resourceQuery}`)) }\n",
+      'src/entry.js': "module.exports = [require('fake-cjs-pkg'), require('../loader.cjs!fake-cjs-pkg?q=1'), require('to-replace')]\n",
+    })
+    const env = { ...NM, STASIS_TEST_WEBPACK_REPLACE: JSON.stringify(['^to-replace$', 'fake-cjs-pkg?replaced']) }
+    const captured = await capture(t, dir, env)
+    t.assert.match(captured, /exports\.x = "loaded\?q=1"/)
+    removeModules(dir)
+    t.assert.equal(await load(t, dir, env), captured)
+  }))
+
+  // The project's own files may change after the capture, whatever edges between them it recorded.
+  test("node_modules scope bundle=load leaves src/'s imports of its own files to webpack", inFixture('nm', async (t, dir) => {
+    await capture(t, dir, NM)
+    writeTree(dir, { 'src/helper/index.js': "exports.greet = (x) => `moved ${x}`\n" })
+    rmSync(join(dir, 'src/helper.js'))
+    removeModules(dir)
+    t.assert.match(await load(t, dir, NM), /moved/)
+  }))
+
+  // With the package on disk, for a read of it there to pass.
+  for (const [what, drop] of [
+    ['file', (bundle) => { delete bundle.modules[PKG].files['index.js'] }],
+    ['file and the edge to it', (bundle) => {
+      delete bundle.modules[PKG].files['index.js']
+      delete bundle.imports['*']['src/entry.js']['fake-cjs-pkg']
+    }],
+  ]) {
+    test(`node_modules scope bundle=load fails closed on a package whose ${what} the bundle lacks`, inFixture('nm', async (t, dir) => {
+      await capture(t, dir, NM)
+      const bundle = readCaptured(dir)
+      drop(bundle)
+      writeBundleJson(bundleOf(dir), bundle)
+      await fails(t, dir, { ...loadEnv(dir), ...NM }, /node_modules\/fake-cjs-pkg/)
+    }))
+  }
+
+  test('node_modules scope bundle=load does not resolve, with node_modules deleted, a package the bundle has no edge to', inFixture('nm', async (t, dir) => {
+    await capture(t, dir, NM)
+    const bundle = readCaptured(dir)
+    delete bundle.imports['*']['src/entry.js']['fake-cjs-pkg']
+    writeBundleJson(bundleOf(dir), bundle)
+    removeModules(dir)
+    await fails(t, dir, { ...loadEnv(dir), ...NM }, NO_PACKAGE)
+  }))
+
+  test('full scope bundle=load serves a package from a clean dir', inFixture('nm', async (t, dir) => {
+    dropLock(dir)
+    rmSync(join(dir, 'stasis.config.json')) // it has the scope
+    t.assert.match(await roundTrip(t, dir), /exports\.x = 42/)
+  }))
+}
+
 describe('StasisWebpack (spawned, concurrent)', { concurrency: CONCURRENCY }, () => {
   const { build, capture, load, cleanDir, inFixture, leavesLockfile, rejects, defers } = webpack
   webpack.coreTests()
@@ -49,10 +117,7 @@ describe('StasisWebpack (spawned, concurrent)', { concurrency: CONCURRENCY }, ()
     STASIS_TEST_WEBPACK_EXTERNALS: JSON.stringify({ 'fake-external-lib': 'commonjs fake-external-lib' }),
   })
 
-  // Load mode takes the edges of the modules it serves only. In this scope src/ isn't, so webpack resolves its imports of a
-  // package itself, on disk, before it is served the attested bytes: without node_modules there, the build fails. In full
-  // scope the bundle suffices.
-  test('node_modules scope bundle=load after node_modules is deleted: known architectural gap (TODO)', { skip: 'see comment' })
+  nodeModulesTests(webpack)
 
   // Without a preload in the plugin's stasis-core, a separate copy from the binary's, EXODUS_STASIS_LOCK still says that
   // `stasis run` covers the lockfile, and the plugin's State is a sidecar to it, at its own bundle and lockfile.
@@ -152,6 +217,7 @@ module.exports = function (source) {
 describe('StasisWebpack5 (spawned, concurrent)', { concurrency: CONCURRENCY }, () => {
   const { build, capture, inFixture, cleanDir, roundTrip, defers } = webpack5
   webpack5.coreTests()
+  nodeModulesTests(webpack5)
 
   defers('bundle=load defers bare and node:-prefixed builtins to webpack', ['constants', 'node:os'])
   defers(...ELECTRON)
