@@ -9,8 +9,7 @@ import { buildBundle, buildCommandBundle, buildSolidityBundle } from '../stasis/
 import { pathsOf } from './bundle-cmd.helper.js'
 import { fixturePath, readBundle, writeTree } from './files.helper.js'
 import { cliTest, runCli, runCliTests } from './spawn.helper.js'
-import { withCopy, withTmp } from './tmp.helper.js'
-import { layTree, withTree } from './tree.helper.js'
+import { withCopy, withTmp, withTree } from './tmp.helper.js'
 import { captureWarningsAsync } from './warnings.helper.js'
 
 // Solidity bundles, through buildSolidityBundle(), buildBundle() and the CLI. The loader alone: solidity-loader.test.js.
@@ -373,7 +372,7 @@ test('buildSolidityBundle never reads through a link a dependency planted out of
   }), tmp)
   // Nor as an entry, nor when the project reaches the dependency through a link of its own.
   await fails(t, /Refusing entry lib\/evil\/src\/Evil\.sol: lib\/evil\/src\/Evil\.sol is a link out of the dependency lib\/evil/u, tmp, { entries: ['lib/evil/src'] })
-  layTree(tmp, { 'src/A.sol': 'import "./vendor/Evil.sol";\n', 'src/vendor': { symlink: '../lib/evil/src' } })
+  writeTree(tmp, { 'src/A.sol': 'import "./vendor/Evil.sol";\n', 'src/vendor': { symlink: '../lib/evil/src' } })
   await fails(t, refuses({
     './vendor/Evil.sol from src/A.sol': 'it resolves to src/vendor/Evil.sol through lib/evil/src/Evil.sol, a link out of the dependency lib/evil',
   }), tmp, { entries: ['src/A.sol'] })

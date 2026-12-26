@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { buildBundle } from '../stasis/src/cmd/bundle.js'
 import { importTarget, jsProject, pathsOf, planOf } from './bundle-cmd.helper.js'
-import { edgesOf, failBundle, runBundle, stasisRun, writeLink } from './bundle-run.helper.js'
+import { edgesOf, failBundle, runBundle, stasisRun } from './bundle-run.helper.js'
 import { fixturePath, readJson, writeTree } from './files.helper.js'
 import { cliTest, runCli, runCliTests } from './spawn.helper.js'
 import { withCopy, withTmp } from './tmp.helper.js'
@@ -114,7 +114,7 @@ const writeTsDependency = (tmp, name, manifest, { installed = false } = {}) => {
     [`${dir}/package.json`]: { name, version: '2.0.0', ...manifest },
     [`${dir}/lib/main.ts`]: 'export const m: number = 5\n',
   })
-  if (!installed) writeLink(tmp, `node_modules/${name}`, `../${dir}`)
+  if (!installed) writeTree(tmp, { [`node_modules/${name}`]: { symlink: `../${dir}` } })
 }
 
 test('buildBundle --typescript threads through the legacy-field resolver (--mainFields path)', withTmp(async (t, tmp) => {
@@ -370,7 +370,7 @@ cliTest('CLI: bundle --typescript takes each workspace package\'s own tsconfig.j
     'packages/lib/src/index.ts': 'import { x } from "@/x"\nexport const lib: number = x\n',
     'packages/lib/src/x.ts': 'export const x: number = 2\n',
   })
-  writeLink(tmp, 'packages/app/node_modules/@org/lib', '../../../lib')
+  writeTree(tmp, { 'packages/app/node_modules/@org/lib': { symlink: '../../../lib' } })
   await Promise.all([['.', 'packages/app/src/index.ts'], ['packages/app', 'src/index.ts']].map(async ([from, entry]) => {
     const { bundle } = await runBundle(t, join(tmp, from), ['--typescript', entry])
     t.assert.deepStrictEqual(edgesOf(bundle, 'packages/app/src/index.ts'), { '@/x': 'packages/app/src/x.ts', '@org/lib': 'packages/lib/src/index.ts' }, from)
@@ -392,7 +392,7 @@ cliTest('CLI: bundle --mainFields --typescript reads a linked workspace package\
     'packages/lib/src/index.ts': 'import { x } from "@lib/x"\nexport const lib: number = x\n',
     'packages/lib/src/x.ts': 'export const x: number = 2\n',
   })
-  writeLink(tmp, 'packages/app/node_modules/lib', '../../lib')
+  writeTree(tmp, { 'packages/app/node_modules/lib': { symlink: '../../lib' } })
   const { stderr } = await runBundle(t, tmp, ['--typescript', '--mainFields=main', 'packages/app/src/index.ts'])
   t.assert.doesNotMatch(stderr, /unresolved/u)
 }))

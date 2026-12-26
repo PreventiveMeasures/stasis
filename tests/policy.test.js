@@ -15,7 +15,6 @@ import { pathsOf } from './bundle-cmd.helper.js'
 import { readBundle, readLockfile, writeTree } from './files.helper.js'
 import { runCliSync } from './spawn.helper.js'
 import { withTmp } from './tmp.helper.js'
-import { layTree } from './tree.helper.js'
 import { json, lockfile, vfsOf } from './vfs.helper.js'
 
 // stasis.config.json's allowedPaths / disallowedPaths / allowedModules / disallowedModules, at its
@@ -373,7 +372,7 @@ test('bundleCommand and stasis run hold a dependency to the rules by the name it
 
 // A project whose src/link.js links to secrets/key.js, src/dep.js to node_modules/evil's index.js, and
 // src/nice.js to node_modules/nice's, whose package.json names it `evil`.
-const linked = (dir, config) => layTree(dir, {
+const linked = (dir, config) => writeTree(dir, {
   'package.json': { name: 'app', version: '1.0.0' },
   'a.js': '',
   'r.js': "require('node:fs').readFileSync(require('node:path').join(__dirname, 'src/link.js'))\n",

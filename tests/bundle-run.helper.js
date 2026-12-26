@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, symlinkSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { readBundle } from './files.helper.js'
 import { runCli } from './spawn.helper.js'
@@ -28,12 +28,6 @@ export const stasisRun = async (t, cwd, args) => {
   const { status, stdout, stderr } = await runCli(['run', ...args], { cwd })
   t.assert.equal(status, 0, `stasis run ${args.join(' ')}: ${stderr}`)
   return stdout
-}
-
-// A link at `path` in `dir` to `target`, from there, with the directories above it.
-export const writeLink = (dir, path, target) => {
-  mkdirSync(dirname(join(dir, path)), { recursive: true })
-  symlinkSync(target, join(dir, path))
 }
 
 // What `parent` imports, by specifier, under the conditions `key`.

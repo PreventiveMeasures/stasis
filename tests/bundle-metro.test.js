@@ -6,7 +6,7 @@ import { extractCommand } from '@exodus/stasis-core/extract'
 import { buildBundle } from '../stasis/src/cmd/bundle.js'
 import { diffCommand } from '../stasis/src/cmd/diff.js'
 import { bundleHere, importTarget, jsProject, pathsOf, planOf, writeAssets } from './bundle-cmd.helper.js'
-import { edgesOf, failBundle, runBundle, stasisRun, writeLink } from './bundle-run.helper.js'
+import { edgesOf, failBundle, runBundle, stasisRun } from './bundle-run.helper.js'
 import { fixturePath, readBundle, readJson, readLockfile, repoPath, writeJson, writeTree } from './files.helper.js'
 import { cliTest, runCli, runCliTests } from './spawn.helper.js'
 import { withCopy, withTmp } from './tmp.helper.js'
@@ -206,7 +206,7 @@ test('buildBundle --metro refuses a specifier one platform resolves within the r
   const cwd = join(tmp, 'app')
   jsProject(cwd, { 'index.js': "require('./dep')\n", 'dep.ios.js': 'module.exports = "inside"\n' }, APP)
   writeTree(tmp, { 'outside/dep.js': 'module.exports = "outside"\n' })
-  writeLink(cwd, 'dep.android.js', join(tmp, 'outside', 'dep.js'))
+  writeTree(cwd, { 'dep.android.js': { symlink: join(tmp, 'outside', 'dep.js') } })
   await t.assert.rejects(
     metroBundle(cwd, { platforms: ['ios', 'android'] }),
     /\.\/dep from index\.js resolves within the project root in one context and outside it, at .*dep\.js, in another/,
@@ -225,7 +225,7 @@ cliTest('--mainFields never carries a node_modules symlink whose target escapes 
     'app.mjs': "import 'extdep'\n",
     'node_modules/extdep/package.json': { name: 'extdep', version: '1.0.0', main: './index.js' },
   }, APP)
-  writeLink(cwd, 'node_modules/extdep/index.js', evil)
+  writeTree(cwd, { 'node_modules/extdep/index.js': { symlink: evil } })
   // Past a require(), it is a miss load can catch, as an unresolved one is: left out, and named.
   const fields = '--mainFields=browser,main'
   const { bundle, stderr } = await runBundle(t, cwd, [fields, 'app.js'])
@@ -236,7 +236,7 @@ cliTest('--mainFields never carries a node_modules symlink whose target escapes 
   await failBundle(t, cwd, [fields, 'app.mjs'], /Bundle would reach a file outside the project root: .*evil\.js/)
   // An entry is taken as spelled, so one linked out of the root passes the textual check and is
   // refused by its real path.
-  writeLink(cwd, 'linked.js', evil)
+  writeTree(cwd, { 'linked.js': { symlink: evil } })
   await failBundle(t, cwd, [fields, 'linked.js'], /Refusing to follow symlink escaping bundle root: linked\.js -> .*evil\.js/)
 }))
 
@@ -311,8 +311,10 @@ const writePnpmLayout = (dir, files) => {
     [`${PNPM_SIB}/index.js`]: "module.exports = 'sib'\n",
     ...files,
   })
-  writeLink(dir, 'node_modules/dep', '.pnpm/dep@1.0.0/node_modules/dep')
-  writeLink(dir, 'node_modules/.pnpm/dep@1.0.0/node_modules/sib', '../../sib@2.0.0/node_modules/sib')
+  writeTree(dir, {
+    'node_modules/dep': { symlink: '.pnpm/dep@1.0.0/node_modules/dep' },
+    'node_modules/.pnpm/dep@1.0.0/node_modules/sib': { symlink: '../../sib@2.0.0/node_modules/sib' },
+  })
 }
 
 test('--mainFields and --metro resolve a pnpm-linked dependency by its real path, as Node does, warning of none unresolved', withTmp(async (t, tmp) => {
@@ -554,7 +556,7 @@ test('--metro carries the native surface of a workspace package linked into node
     ...gradlePkg('real-native', 'packages/native'),
   }, { ...APP, 'react-native': { 'rn-impl': 'rn-mapped' } })
   for (const [link, dir] of [['rn-lib', 'rn-lib'], ['rn-mapped', 'rn-mapped'], ['rn-alias', 'rn-aliased'], ['linked-rel', 'linked-rel'], ['native-alias', 'native']]) {
-    writeLink(tmp, `node_modules/${link}`, `../packages/${dir}`)
+    writeTree(tmp, { [`node_modules/${link}`]: { symlink: `../packages/${dir}` } })
   }
   const bundle = await metroBundle(tmp, { entries: ['src/index.js'], platforms: ['ios', 'android'] })
   t.assert.equal(importTarget(bundle, 'src/index.js', 'rn-lib'), 'packages/rn-lib/index.js')
@@ -592,8 +594,7 @@ test('--metro takes a linked react-native for core by its manifest, and the pack
     ...pkg('@acme/native', 'index.js', 'module.exports = 2\n', 'packages/acme/native'),
     'packages/acme/native/android/build.gradle': '// gradle\n',
   }, APP)
-  writeLink(tmp, 'node_modules/rn', '../packages/react-native')
-  writeLink(tmp, 'node_modules/@acme', '../packages/acme')
+  writeTree(tmp, { 'node_modules/rn': { symlink: '../packages/react-native' }, 'node_modules/@acme': { symlink: '../packages/acme' } })
   const bundle = await metroBundle(tmp, { platforms: ['ios', 'android'] })
   t.assert.ok(bundle.sources.has('packages/react-native/React/RCTBridge.h'), 'react-native\'s whole native tree')
   t.assert.ok(bundle.sources.has('packages/acme/native/android/build.gradle'), '@acme/native\'s native surface')
@@ -608,7 +609,7 @@ test('--metro takes a linked package from its linked root, below which its entry
     ...pkg('rn-dist', 'index.js', 'module.exports = 1\n', 'packages/rn-dist/dist'),
     'packages/rn-dist/android/build.gradle': '// gradle\n',
   }, APP)
-  writeLink(tmp, 'node_modules/rn-dist', '../packages/rn-dist')
+  writeTree(tmp, { 'node_modules/rn-dist': { symlink: '../packages/rn-dist' } })
   const bundle = await metroBundle(tmp, { platforms: ['android'] })
   t.assert.equal(importTarget(bundle, 'index.js', 'rn-dist'), 'packages/rn-dist/dist/index.js')
   t.assert.ok(bundle.sources.has('packages/rn-dist/android/build.gradle'), 'rn-dist\'s native surface, at its root')
@@ -757,7 +758,7 @@ test('buildBundle --metro records the code Metro builds as generic, as the Metro
 // babel-plugin-module-resolver (v3) --babel resolves from it.
 const babelProject = (dir, files) => {
   jsProject(dir, files, APP)
-  writeLink(dir, 'node_modules', repoPath('node_modules'))
+  writeTree(dir, { 'node_modules': { symlink: repoPath('node_modules') } })
 }
 const LOCAL_ABC = { 'src/abc.js': 'export default 1\n', 'src/ios/abc.js': 'export default 2\n' }
 // `#local` as ./src/ios on iOS and ./src elsewhere, by Metro's caller.
@@ -1087,7 +1088,7 @@ test('buildBundle --metro traces Metro\'s minifier as its transform worker finds
 
   // A pnpm override linking it to a stub of the project's: that stub, and nothing of terser's.
   const stubbed = project('stubbed', { 'stubs/minifier/index.js': 'module.exports = {}\n' })
-  writeLink(stubbed, MINIFIER, '../../../stubs/minifier')
+  writeTree(stubbed, { [MINIFIER]: { symlink: '../../../stubs/minifier' } })
   const stubbedBundle = await metroBundle(stubbed)
   t.assert.ok(stubbedBundle.reason['bundle:metro:build'].includes('stubs/minifier/index.js'))
   t.assert.ok(!stubbedBundle.sources.has(TERSER))
@@ -1312,7 +1313,7 @@ test('buildBundle --metro traces the CLI an app runs Metro through, Metro, what 
     'node_modules/@exodus/stasis-plugins/src/metro-transformer.js': 'exports.transform = () => {}\n',
     'node_modules/@exodus/stasis-plugins/src/metro-babel-transformer.js': 'exports.transform = () => {}\n',
   }, { ...APP, dependencies: { 'react-native': '*', 'some-lib': '*', 'plain-lib': '*' } })
-  writeLink(tmp, 'node_modules/some-lib', join(tmp, STORE, 'some-lib'))
+  writeTree(tmp, { 'node_modules/some-lib': { symlink: join(tmp, STORE, 'some-lib') } })
   const bundle = await metroBundle(tmp)
   t.assert.deepStrictEqual(toolchainOf(bundle), [
     `${CLI_PLUGIN}/dist/index.js`,
@@ -1536,9 +1537,9 @@ test('buildBundle --metro carries each asset\'s other scales and platform files,
   // from outside the project is passed over.
   const mid = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1])
   writeTree(cwd, { 'shared/mid.png': mid })
-  writeLink(cwd, 'img/logo@0.75x.png', '../shared/mid.png')
+  writeTree(cwd, { 'img/logo@0.75x.png': { symlink: '../shared/mid.png' } })
   writeTree(tmp, { 'outside/big.png': BINARY })
-  writeLink(cwd, 'img/logo@5x.png', join(tmp, 'outside', 'big.png'))
+  writeTree(cwd, { 'img/logo@5x.png': { symlink: join(tmp, 'outside', 'big.png') } })
   const linked = await build('ios')
   t.assert.deepStrictEqual(pathsOf(linked), ['img/icon.png', 'img/logo.png', 'img/logo@0.75x.png', 'img/logo@2x.png', 'img/logo@3x.png', 'index.js'])
   t.assert.deepStrictEqual(Buffer.from(linked.sources.get('img/logo@0.75x.png'), 'base64'), mid)
@@ -1810,7 +1811,7 @@ test('buildBundle --metro resolves a disabled import to metro-runtime\'s empty m
   const linked = join(tmp, 'pnpm')
   const runtime = 'node_modules/.pnpm/metro-runtime@0.87.0/node_modules/metro-runtime'
   metroEmptyProject(linked, '"use strict";\n', runtime)
-  writeLink(linked, 'node_modules/metro-runtime', '.pnpm/metro-runtime@0.87.0/node_modules/metro-runtime')
+  writeTree(linked, { 'node_modules/metro-runtime': { symlink: '.pnpm/metro-runtime@0.87.0/node_modules/metro-runtime' } })
   t.assert.deepStrictEqual(edgesOf(await metroBundle(linked, { platforms: ['ios', 'android'] }), 'node_modules/dis/index.js'), disabledTo(`${runtime}/src/modules/empty-module.js`))
 }))
 

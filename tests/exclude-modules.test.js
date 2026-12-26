@@ -12,8 +12,7 @@ import { bundlePlan, readConfigEntries } from '../stasis/src/cmd/bundle-options.
 import { pathsOf } from './bundle-cmd.helper.js'
 import { readBundle, readLockfile, writeTree } from './files.helper.js'
 import { runCliSync } from './spawn.helper.js'
-import { withTmp } from './tmp.helper.js'
-import { layTree, withTree } from './tree.helper.js'
+import { withTmp, withTree } from './tmp.helper.js'
 import { captureWarningsAsync } from './warnings.helper.js'
 
 // stasis.config.json's excludeModules: dependencies taken for absent. A file of one is missing wherever stasis looks
@@ -135,7 +134,7 @@ test('a lockfile or bundle that records an excluded dependency is refused, as on
 
 test('stasis add and extra take an excluded dependency\'s file for missing: named, not found; swept, never found', withTmp(async (t, tmp) => {
   project(tmp)
-  layTree(tmp, { 'src/link.js': { symlink: '../node_modules/opt/index.js' } })
+  writeTree(tmp, { 'src/link.js': { symlink: '../node_modules/opt/index.js' } })
   for (const rel of ['node_modules/opt/index.js', 'node_modules/opt', 'src/link.js']) {
     t.assert.throws(() => addCommand({ cwd: tmp, entries: [rel] }), { message: `add: file not found: ${rel} (${EXCLUDES})` })
   }
@@ -164,7 +163,7 @@ test('CLI: stasis run misses an excluded dependency, records nothing of it, and 
 
 test('CLI: stasis run --fs reads an excluded dependency\'s files as missing, a link to one from anywhere too', withTmp((t, tmp) => {
   project(tmp)
-  layTree(tmp, {
+  writeTree(tmp, {
     'r.js': "const fs = require('node:fs')\nconst read = (path) => { try { return fs.readFileSync(path, 'utf8') } catch (e) { return e.code } }\n" +
       "console.log(read('node_modules/opt/package.json'), read('link.js'), read('node_modules/left/link.js'), fs.existsSync('node_modules/opt'), fs.existsSync('node_modules/left'))\n",
     'link.js': { symlink: 'node_modules/opt/index.js' },

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { brotliCompressSync, brotliDecompressSync } from 'node:zlib'
 
@@ -9,13 +9,16 @@ import { Lockfile } from '@exodus/stasis-core/lockfile'
 export const repoPath = (...rel) => join(import.meta.dirname, '..', ...rel)
 export const fixturePath = (...rel) => join(import.meta.dirname, 'fixtures', ...rel)
 
-// `files` (a path from `dir` -> its text or bytes, or an object as JSON) written under `dir`, with their directories.
-// One that is undefined is left out.
+// `files` (a path from `dir` -> its text or bytes, `{ symlink }` a link to that target, or any other object as JSON)
+// written under `dir`, with their directories. One that is undefined is left out.
 export const writeTree = (dir, files) => {
   for (const [rel, content] of Object.entries(files)) {
     if (content === undefined) continue
-    mkdirSync(dirname(join(dir, rel)), { recursive: true })
-    writeFileSync(join(dir, rel), typeof content === 'string' || ArrayBuffer.isView(content) ? content : JSON.stringify(content))
+    const path = join(dir, rel)
+    mkdirSync(dirname(path), { recursive: true })
+    if (typeof content === 'string' || ArrayBuffer.isView(content)) writeFileSync(path, content)
+    else if (content.symlink === undefined) writeJson(path, content)
+    else symlinkSync(content.symlink, path)
   }
 }
 

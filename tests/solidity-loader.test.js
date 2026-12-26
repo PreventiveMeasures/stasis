@@ -14,8 +14,7 @@ import {
 import { discoverSolidityConfig, findRemappingsWithContext, foundryProject, foundryTomlRemappings, parseRemappingLines } from '../stasis/src/loaders/foundry.js'
 import { readGitmodules, solidityOwnership } from '../stasis/src/loaders/solidity-ownership.js'
 import { fixturePath, writeTree } from './files.helper.js'
-import { withTmp } from './tmp.helper.js'
-import { withTree } from './tree.helper.js'
+import { withTmp, withTree } from './tmp.helper.js'
 import { captureWarnings } from './warnings.helper.js'
 
 // The Solidity loader's own functions. What a bundle makes of them, buildSolidityBundle(): bundle-solidity.test.js.
