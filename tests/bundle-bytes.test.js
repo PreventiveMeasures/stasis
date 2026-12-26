@@ -29,13 +29,5 @@ test('Bundle#serializedBytes is serialize() as UTF-8, and compressBundle compres
     for (const quality of [undefined, 0, 11]) t.assert.deepStrictEqual(compressBundle(bundle, quality), compressBundleText(bundle.serialize(), quality))
   }
   const invalid = new Bundle({ modules: new Map([['.', { name: 'app', version: '1.0.0', files: { 'stasis.lock.json': '{}\n' } }]]) })
-  const refusal = (() => {
-    try {
-      invalid.serialize()
-    } catch (error) {
-      return error.message
-    }
-  })()
-  t.assert.ok(refusal)
-  t.assert.throws(() => invalid.serializedBytes(), { message: refusal })
+  for (const write of ['serialize', 'serializedBytes']) t.assert.throws(() => invalid[write](), { message: 'bundle: stasis.lock.json is a file no bundle may carry' }, write)
 })

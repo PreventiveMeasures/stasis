@@ -1,3 +1,4 @@
+/* eslint-disable no-await-in-loop -- one build at a time, its warnings its own */
 import { test } from 'node:test'
 import { join } from 'node:path'
 
@@ -84,7 +85,6 @@ test('stasis bundle follows the ways a migrationsFolder is spelled', withTmp(asy
     [`${CJS}migrate({ migrationsFolder: __dirname + '/../drizzle' })\n`, 'src/index.cjs'],
   ]
   for (const [i, [entry, name]] of spellings.entries()) {
-    // eslint-disable-next-line no-await-in-loop -- one build at a time, its warnings its own
     const { warnings, carried } = await built(join(tmp, String(i)), entry, { name })
     t.assert.deepStrictEqual([warnings, carried('drizzle')], [[], JOURNALLED], entry)
   }
@@ -98,24 +98,23 @@ test('stasis bundle takes a relative migrationsFolder from the package that sets
       [`${dir}/src/db.js`]: `${MIGRATE}export const migrateAll = () => migrate({ migrationsFolder: './drizzle' })\n`,
       ...journalled(`${dir}/drizzle`),
     }
-    // eslint-disable-next-line no-await-in-loop -- one build at a time, its warnings its own
     const { warnings, carried } = await built(join(tmp, String(i)), `import { migrateAll } from '${spec}'\nmigrateAll()\n`, { files, migrations: {} })
     t.assert.deepStrictEqual([warnings, carried(`${dir}/drizzle`)], [[], JOURNALLED], dir)
   }
 }))
 
 test('stasis bundle warns where it can\'t tell what drizzle reads', withTmp(async (t, tmp) => {
+  const unfollowed = "src/index.js sets its migrationsFolder by an expression stasis can't follow: add the migrations to stasis.config.json's extra"
   const cases = [
-    [migrating('process.env.MIGRATIONS', ''), "src/index.js sets its migrationsFolder by an expression stasis can't follow: add the migrations to stasis.config.json's extra"],
+    [migrating('process.env.MIGRATIONS', ''), unfollowed],
     // The parameter shadows the const.
-    [`${MIGRATE}const folder = './drizzle'\nexport const run = (folder) => migrate({ migrationsFolder: folder })\n`, "src/index.js sets its migrationsFolder by an expression stasis can't follow: add the migrations to stasis.config.json's extra"],
+    [`${MIGRATE}const folder = './drizzle'\nexport const run = (folder) => migrate({ migrationsFolder: folder })\n`, unfollowed],
     [`${MIGRATE}migrate(JSON.parse(process.argv[2]))\n`, "no bundled file sets the migrationsFolder its migrator reads: add the migrations to stasis.config.json's extra"],
     [migrating("'./migrations'", ''), 'migrations, the migrationsFolder src/index.js sets, holds no migrations'],
     [migrating("'../elsewhere'", ''), 'not carried, outside the project root: ../elsewhere/meta/_journal.json, ../elsewhere/0000_init.sql, ../elsewhere/0001_more.sql'],
   ]
   writeProject(tmp, journalled('elsewhere'))
   for (const [i, [entry, warning]] of cases.entries()) {
-    // eslint-disable-next-line no-await-in-loop -- one build at a time, its warnings its own
     const { warnings, carried } = await built(join(tmp, String(i)), entry)
     t.assert.deepStrictEqual([warnings, carried('drizzle')], [[`[stasis] drizzle-orm: ${warning}`], []])
   }
@@ -151,7 +150,6 @@ const entries = ['packages/api/src/server.js']
 
 test('buildVfsBundle and buildGitHubBundle carry them', async (t) => {
   for (const lazy of [true, false]) {
-    // eslint-disable-next-line no-await-in-loop -- one build at a time, its warnings its own
     const { result: { bundle }, warnings } = await captureWarningsAsync(() => buildVfsBundle({ vfs: vfsOf(workspace), entries, packageManager: 'pnpm', lazy }))
     t.assert.deepStrictEqual([warnings, under(bundle.sources.keys(), 'packages/shared/drizzle')], [[], JOURNALLED], `lazy: ${lazy}`)
   }

@@ -1,105 +1,83 @@
-// Unit coverage for the `stasis run --fs` State API: addFsFile / addFsDir capture
-// and getFsFile / getFsDir serve, plus the moduleFileKey edge for a directory
-// captured at a module root. Exercised in-process (no loader / spawn) by capturing
-// into a write-mode State, persisting, and reloading a load-mode State from the
-// same files -- the same round-trip the CLI does, but granular and deterministic.
+// Unit coverage for the `stasis run --fs` State API: addFsFile / addFsDir / addFsStat capture and getFsFile / getFsDir /
+// getFsStat serve. In-process: a capturing State is written, and a loading one read from the same files, as the CLI does.
 import { test } from 'node:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { brotliCompressSync, brotliDecompressSync } from 'node:zlib'
 
 import { State } from '@exodus/stasis-core/state'
 import { classifyFormat, moduleFileKey, nodeExtFormat } from '@exodus/stasis-core/util'
+import { readBundleJson, readJson, writeBundleJson, writeJson, writeTree } from './files.helper.js'
+import { capturing, fileURL, loading } from './fs-state.helper.js'
+import { withTmp } from './tmp.helper.js'
 
-// A non-UTF-8 payload -> resource:base64; valid UTF-8 text -> resource; .json ->
-// code (the json loader format); a directory listing -> directory.
-const BINARY = Buffer.from([0x00, 0x01, 0xff, 0xfe, 0x42])
+const BINARY = Buffer.from([0x00, 0x01, 0xff, 0xfe, 0x42]) // not UTF-8
 
-const withProject = (fn) => (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'stasis-fs-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'fs-fixture', version: '1.0.0', type: 'module' }))
-    mkdirSync(join(dir, 'assets'))
-    writeFileSync(join(dir, 'assets', 'message.txt'), 'hello\n')
-    writeFileSync(join(dir, 'assets', 'data.json'), '{ "k": "v" }\n')
-    writeFileSync(join(dir, 'assets', 'blob.bin'), BINARY)
-    return fn(t, dir)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+const withProject = (fn) => withTmp((t, dir) => {
+  writeTree(dir, {
+    'package.json': { name: 'fs-fixture', version: '1.0.0', type: 'module' },
+    'assets/message.txt': 'hello\n',
+    'assets/data.json': '{ "k": "v" }\n',
+    'assets/blob.bin': BINARY,
+  })
+  return fn(t, dir)
+})
+
+// `content` written at `rel`, and its read captured. -> its URL
+const captureRead = (state, dir, rel, content) => {
+  writeTree(dir, { [rel]: content })
+  const url = fileURL(dir, rel)
+  state.addFsFile(url, Buffer.from(content))
+  return url
 }
 
-const fileURL = (root, ...parts) => pathToFileURL(join(root, ...parts)).toString()
-
-test('moduleFileKey joins like before for real files, keys a module-root listing at the dir', (t) => {
+test('moduleFileKey joins a file, keys a module-root listing at the dir', (t) => {
   t.assert.equal(moduleFileKey('.', 'src/foo.js'), 'src/foo.js')
   t.assert.equal(moduleFileKey('node_modules/x', 'index.js'), 'node_modules/x/index.js')
-  // rel === '' is only produced by a directory capture whose path is the bucket
-  // itself -- never `${dir}/`, which would break the flat-key round-trip.
+  // No file, but the bucket's own directory: never `${dir}/`, which wouldn't round-trip.
   t.assert.equal(moduleFileKey('node_modules/x', ''), 'node_modules/x')
-  // The workspace root keys at '.' (not ''): join('.', '') === '.' is what the
-  // lockfile hash absorb derives on load, so '' would be written but never found.
+  // As the lockfile's hashes are keyed on load, join('.', ''): under '' it would be written but never found.
   t.assert.equal(moduleFileKey('.', ''), '.')
 })
 
-test('addFsFile classifies by extension against the resources allowlist', withProject((t, dir) => {
-  // txt + bin are declared resources here; .json is always code. The same
-  // classifyExtension the bundler plugins use decides each.
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br'), resources: ['bin', 'txt'] })
-
-  state.addFsFile(fileURL(dir, 'assets', 'message.txt'), Buffer.from('hello\n'))
-  state.addFsFile(fileURL(dir, 'assets', 'data.json'), Buffer.from('{ "k": "v" }\n'))
-  state.addFsFile(fileURL(dir, 'assets', 'blob.bin'), BINARY)
-
-  // .txt -> resource (raw UTF-8, in this.resources); .json -> json code (in
-  // this.sources); binary -> resource:base64 (in this.resources).
-  t.assert.equal(state.formats.get('assets/message.txt'), 'resource')
-  t.assert.equal(state.formats.get('assets/data.json'), 'json')
-  t.assert.equal(state.formats.get('assets/blob.bin'), 'resource:base64')
-  t.assert.equal(state.resources.get('assets/message.txt'), 'hello\n')
-  t.assert.equal(state.sources.get('assets/data.json'), '{ "k": "v" }\n')
-  t.assert.equal(state.resources.get('assets/blob.bin'), BINARY.toString('base64'))
-  // Hashed like any other file, so the lockfile attests it.
-  t.assert.match(state.hashes.get('assets/blob.bin'), /^sha512-/)
+test('addFsFile records an allowlisted extension, or bare filename, as a resource', withProject((t, dir) => {
+  const state = capturing(dir, { resources: ['bin', 'txt', 'LICENSE'] })
+  for (const [rel, content, format, stored] of [
+    ['assets/message.txt', 'hello\n', 'resource', 'hello\n'],
+    ['assets/blob.bin', BINARY, 'resource:base64', BINARY.toString('base64')],
+    ['LICENSE', 'MIT\n', 'resource', 'MIT\n'],
+  ]) {
+    captureRead(state, dir, rel, content)
+    t.assert.equal(state.formats.get(rel), format, rel)
+    t.assert.equal(state.resources.get(rel), stored, rel)
+    t.assert.match(state.hashes.get(rel), /^sha512-/, rel)
+  }
 }))
 
-test('addFsFile throws on an undeclared (non-code, non-allowlisted) extension', withProject((t, dir) => {
-  // No allowlist: a .dat read is neither code nor a declared resource. Recording it as
-  // a resource would silently widen the attested set, so it throws -- the --fs hook
-  // turns this into a tainted, nothing-written run.
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br') })
-  writeFileSync(join(dir, 'assets', 'thing.dat'), 'payload\n')
-  t.assert.throws(
-    () => state.addFsFile(fileURL(dir, 'assets', 'thing.dat'), Buffer.from('payload\n')),
-    /neither code nor a declared resource/
-  )
+test('addFsFile records any file classifyFormat knows as code, under its own format, no allowlist', withProject((t, dir) => {
+  // Wider than the bundlers of a JS graph: a native build input or a source-language file is code too.
+  const state = capturing(dir)
+  for (const [rel, content, format] of [
+    ['assets/data.json', '{ "k": "v" }\n', 'json'],
+    ['comp.jsx', 'export const C = () => null\n', undefined], // code Node has no loader format for
+    ['Native.swift', 'import Foundation\n', 'swift'],
+    ['Token.sol', '// SPDX\npragma solidity ^0.8.0;\n', 'solidity'],
+    ['AndroidManifest.xml', '<manifest/>\n', 'xml'],
+    ['gen.py', 'print(1)\n', 'python'],
+    ['fix.patch', '--- a/index.js\n+++ b/index.js\n@@ -1 +1 @@\n-const x = 1\n+const x = 2\n', 'patch'],
+    ['run-tool', '#!/usr/bin/env bash\nexec gradle "$@"\n', 'shell'], // no extension: by its shebang
+  ]) {
+    captureRead(state, dir, rel, content)
+    t.assert.equal(state.formats.get(rel), format, rel)
+    t.assert.equal(state.sources.get(rel), content, rel)
+    t.assert.equal(state.resources.has(rel), false, rel)
+    t.assert.match(state.hashes.get(rel), /^sha512-/, rel)
+  }
 }))
 
-test('addFsFile records an allowlisted extensionless filename (LICENSE) as a resource', withProject((t, dir) => {
-  // A `resources` entry can be a bare filename; a file with no extension is matched by
-  // its basename. LICENSE is declared here, so the fs-read is captured as a resource.
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br'), resources: ['LICENSE'] })
-  writeFileSync(join(dir, 'LICENSE'), 'MIT\n')
-  state.addFsFile(fileURL(dir, 'LICENSE'), Buffer.from('MIT\n'))
-  t.assert.equal(state.formats.get('LICENSE'), 'resource')
-  t.assert.equal(state.resources.get('LICENSE'), 'MIT\n')
-  t.assert.match(state.hashes.get('LICENSE'), /^sha512-/)
-}))
-
-test('addFsFile records a .jsx fs-read as code, never a resource', withProject((t, dir) => {
-  // .jsx/.tsx are code extensions with no Node loader format. The old fs-capture set
-  // omitted them, so they fell through to the resource branch and tripped addFile's
-  // code-can't-be-a-resource guard. Now classifyExtension calls them code: hashed +
-  // stored in this.sources, no format imposed.
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br') })
-  writeFileSync(join(dir, 'comp.jsx'), 'export const C = () => null\n')
-  state.addFsFile(fileURL(dir, 'comp.jsx'), Buffer.from('export const C = () => null\n'))
-  t.assert.equal(state.sources.get('comp.jsx'), 'export const C = () => null\n')
-  t.assert.equal(state.resources.has('comp.jsx'), false)
-  t.assert.equal(state.formats.get('comp.jsx'), undefined, 'no Node loader format for .jsx')
-  t.assert.match(state.hashes.get('comp.jsx'), /^sha512-/)
+test('addFsFile throws on what is neither code nor allowlisted', withProject((t, dir) => {
+  // Recorded as a resource, it would silently widen what is attested. The --fs hook makes the throw a run that writes
+  // nothing. NOTES has no extension, nor a shell's shebang.
+  const state = capturing(dir)
+  for (const rel of ['assets/thing.dat', 'NOTES']) t.assert.throws(() => captureRead(state, dir, rel, 'just prose\n'), /neither code nor a declared resource/, rel)
 }))
 
 test('a Node extension gives its format only as Node spells it: run, --fs read and nodeExtFormat agree', withProject((t, dir) => {
@@ -114,249 +92,140 @@ test('a Node extension gives its format only as Node spells it: run, --fs read a
     t.assert.equal(classifyFormat(name), null, `${name}: JS-family code the loader decides, as .js is`)
   }
   t.assert.equal(classifyFormat('Foo.JS'), null)
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br') })
+
+  const state = capturing(dir)
   const cjs = 'module.exports = 1\n'
-  writeFileSync(join(dir, 'Lib.MJS'), cjs)
-  writeFileSync(join(dir, 'Data.JSON'), cjs)
-  writeFileSync(join(dir, 'real.mjs'), 'export default 1\n')
+  writeTree(dir, { 'Lib.MJS': cjs, 'real.mjs': 'export default 1\n' })
   state.addFile(fileURL(dir, 'Lib.MJS'), { source: Buffer.from(cjs) }) // a run's require: no format from the hook
-  state.addFsFile(fileURL(dir, 'Data.JSON'), Buffer.from(cjs)) // a --fs read: classifyFormat's
   state.addFile(fileURL(dir, 'real.mjs'), { source: Buffer.from('export default 1\n'), format: 'module' })
+  captureRead(state, dir, 'Data.JSON', cjs)
   t.assert.equal(state.formats.get('Lib.MJS'), undefined)
-  t.assert.equal(state.formats.get('Data.JSON'), undefined)
   t.assert.equal(state.formats.get('real.mjs'), 'module')
+  t.assert.equal(state.formats.get('Data.JSON'), undefined)
   t.assert.equal(state.sources.get('Data.JSON'), cjs, 'code, not a resource')
 }))
 
-test('addFsFile follows the full classifyFormat vocabulary: a native/source file is code, no allowlist', withProject((t, dir) => {
-  // `--fs` classifies WIDER than the JS-graph bundlers: it follows classifyFormat's full
-  // vocabulary, so an fs-read of a native build input / source-language file is captured as CODE
-  // under its own format -- no `resources` entry required (that's the "--fs follows that
-  // classifier" unification). No allowlist is configured here.
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br') })
-  writeFileSync(join(dir, 'Native.swift'), 'import Foundation\n')
-  writeFileSync(join(dir, 'Token.sol'), '// SPDX\npragma solidity ^0.8.0;\n')
-  writeFileSync(join(dir, 'AndroidManifest.xml'), '<manifest/>\n')
-  state.addFsFile(fileURL(dir, 'Native.swift'), Buffer.from('import Foundation\n'))
-  state.addFsFile(fileURL(dir, 'Token.sol'), Buffer.from('// SPDX\npragma solidity ^0.8.0;\n'))
-  state.addFsFile(fileURL(dir, 'AndroidManifest.xml'), Buffer.from('<manifest/>\n'))
-  t.assert.equal(state.formats.get('Native.swift'), 'swift')
-  t.assert.equal(state.formats.get('Token.sol'), 'solidity')
-  t.assert.equal(state.formats.get('AndroidManifest.xml'), 'xml')
-  writeFileSync(join(dir, 'gen.py'), 'print(1)\n')
-  state.addFsFile(fileURL(dir, 'gen.py'), Buffer.from('print(1)\n'))
-  t.assert.equal(state.formats.get('gen.py'), 'python')
-  t.assert.equal(state.sources.get('Native.swift'), 'import Foundation\n')
-  t.assert.equal(state.resources.has('Native.swift'), false, 'a code file is never a resource')
-
-  // A `.patch` is in that vocabulary too: a build tool reading one (pnpm/patch-package) captures it
-  // as 'patch' code, stored raw as UTF-8 (non-UTF-8 bytes fail closed like any other source file).
-  const diff = '--- a/index.js\n+++ b/index.js\n@@ -1 +1 @@\n-const x = 1\n+const x = 2\n'
-  writeFileSync(join(dir, 'fix.patch'), diff)
-  state.addFsFile(fileURL(dir, 'fix.patch'), Buffer.from(diff))
-  t.assert.equal(state.formats.get('fix.patch'), 'patch')
-  t.assert.equal(state.sources.get('fix.patch'), diff)
-  t.assert.equal(state.resources.has('fix.patch'), false)
-}))
-
-test('addFsFile recognizes an extensionless shell shebang as shell code (content-based)', withProject((t, dir) => {
-  // The "content for no-extension bash" arm of classifyFormat: an extensionless file whose first
-  // line is a POSIX shell shebang is 'shell' code, not an undeclared resource. A non-shell
-  // interpreter (or no shebang) still falls through to the resources allowlist / throw.
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br') })
-  const wrapper = '#!/usr/bin/env bash\nexec gradle "$@"\n'
-  writeFileSync(join(dir, 'run-tool'), wrapper)
-  state.addFsFile(fileURL(dir, 'run-tool'), Buffer.from(wrapper))
-  t.assert.equal(state.formats.get('run-tool'), 'shell')
-  t.assert.equal(state.sources.get('run-tool'), wrapper)
-
-  // An extensionless file with no shell shebang is still undeclared -> throws (fail-closed).
-  writeFileSync(join(dir, 'NOTES'), 'just prose\n')
-  t.assert.throws(
-    () => state.addFsFile(fileURL(dir, 'NOTES'), Buffer.from('just prose\n')),
-    /neither code nor a declared resource/
-  )
+test('addFsFile records a type-less .js without a format so the loader stays authoritative', withProject((t, dir) => {
+  // Which it is, module or commonjs, is for the loader to tell: a format imposed by the read could conflict with it.
+  const state = capturing(dir)
+  const source = 'export const x = 1\n'
+  const url = captureRead(state, dir, 'lib.js', source)
+  t.assert.equal(state.formats.get('lib.js'), undefined, 'no format imposed by the fs read')
+  t.assert.deepStrictEqual(state.getFsFile(url), Buffer.from(source))
+  t.assert.equal(state.getFsStat(url), 'file', 'content presence answers isFile without a format')
+  state.addFile(url, { source, format: 'module' })
+  t.assert.equal(state.formats.get('lib.js'), 'module')
 }))
 
 test('addFsDir stores a sorted JSON listing as a directory payload, integrity over the JSON', withProject((t, dir) => {
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br') })
-
-  // Pass the names out of order: the stored content must be sorted.
-  state.addFsDir(fileURL(dir, 'assets'), ['message.txt', 'blob.bin', 'data.json'])
-
+  const state = capturing(dir)
+  const url = fileURL(dir, 'assets')
+  state.addFsDir(url, ['message.txt', 'blob.bin', 'data.json'])
   t.assert.equal(state.formats.get('assets'), 'directory')
   t.assert.equal(state.resources.get('assets'), '["blob.bin","data.json","message.txt"]')
   t.assert.match(state.hashes.get('assets'), /^sha512-/)
-  // getFsDir round-trips the listing (and re-asserts the hash via getFile).
-  t.assert.deepStrictEqual(state.getFsDir(fileURL(dir, 'assets')), ['blob.bin', 'data.json', 'message.txt'])
+  t.assert.deepStrictEqual(state.getFsDir(url), ['blob.bin', 'data.json', 'message.txt'])
+  // The same listing in another order is no conflict.
+  t.assert.doesNotThrow(() => state.addFsDir(url, ['data.json', 'message.txt', 'blob.bin']))
 }))
 
-test('addFsDir is idempotent for an identical listing regardless of input order', withProject((t, dir) => {
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br') })
-  state.addFsDir(fileURL(dir, 'assets'), ['a', 'b'])
-  t.assert.doesNotThrow(() => state.addFsDir(fileURL(dir, 'assets'), ['b', 'a']))
+test('addFsDir resolves the owning package for directories named/under node_modules', withProject((t, dir) => {
+  // findPackageJSON is unreliable for such a directory's URL: it can return a `node_modules/`, or undefined.
+  writeTree(dir, { 'node_modules/dep/package.json': { name: 'dep', version: '2.0.0' }, 'src/node_modules/x.txt': '' })
+  const state = capturing(dir)
+  for (const [rel, names] of [['node_modules', ['dep']], ['node_modules/dep', ['package.json']], ['src/node_modules', ['x.txt']]]) {
+    state.addFsDir(fileURL(dir, rel), names)
+    t.assert.equal(state.formats.get(rel), 'directory', rel)
+  }
 }))
 
-test('getFsFile / getFsDir distinguish files from directories and miss cleanly', withProject((t, dir) => {
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br'), resources: ['bin', 'txt'] })
-  state.addFsFile(fileURL(dir, 'assets', 'message.txt'), Buffer.from('hello\n'))
-  state.addFsDir(fileURL(dir, 'assets'), ['message.txt', 'data.json', 'blob.bin'])
+test('getFsFile / getFsDir / getFsStat distinguish files from directories and miss cleanly', withProject((t, dir) => {
+  const state = capturing(dir, { resources: ['bin', 'txt'] })
+  const file = captureRead(state, dir, 'assets/message.txt', 'hello\n')
+  const assets = fileURL(dir, 'assets')
+  state.addFsDir(assets, ['message.txt', 'data.json', 'blob.bin'])
 
-  // A captured file yields its raw bytes as a Buffer.
-  t.assert.deepStrictEqual(state.getFsFile(fileURL(dir, 'assets', 'message.txt')), Buffer.from('hello\n'))
-  // readFileSync of a captured directory must not return the listing.
-  t.assert.equal(state.getFsFile(fileURL(dir, 'assets')), undefined)
-  // readdirSync of a captured file must not return a listing.
-  t.assert.equal(state.getFsDir(fileURL(dir, 'assets', 'message.txt')), undefined)
-  // Uncaptured paths miss (the hook then falls back to a real disk read).
+  t.assert.deepStrictEqual(state.getFsFile(file), Buffer.from('hello\n'))
+  t.assert.equal(state.getFsDir(file), undefined)
+  t.assert.equal(state.getFsStat(file), 'file')
+  t.assert.equal(state.getFsFile(assets), undefined)
+  t.assert.equal(state.getFsStat(assets), 'directory')
+  // Not captured: the hook then falls back to a real read.
   t.assert.equal(state.getFsFile(fileURL(dir, 'assets', 'data.json')), undefined)
+  t.assert.equal(state.getFsStat(fileURL(dir, 'assets', 'nope.txt')), undefined)
   t.assert.equal(state.getFsDir(fileURL(dir, 'nope')), undefined)
 }))
 
+test('getFsStat reports ancestor directories implied by a recorded file', withProject((t, dir) => {
+  const state = capturing(dir, { resources: ['bin', 'txt'] })
+  t.assert.equal(state.getFsStat(captureRead(state, dir, 'assets/sub/deep.txt', 'x\n')), 'file')
+  for (const rel of ['assets/sub', 'assets', '']) t.assert.equal(state.getFsStat(fileURL(dir, rel)), 'directory', rel)
+  t.assert.equal(state.getFsStat(fileURL(dir, 'assets', 'other')), undefined)
+}))
+
 test('fs captures round-trip through a written bundle into a load-mode State', withProject((t, dir) => {
-  const bundleFile = join(dir, 'snapshot.br')
-  const cap = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile, resources: ['bin', 'txt'] })
-  cap.addFsFile(fileURL(dir, 'assets', 'message.txt'), Buffer.from('hello\n'))
-  cap.addFsFile(fileURL(dir, 'assets', 'blob.bin'), BINARY)
+  const cap = capturing(dir, { resources: ['bin', 'txt'] })
+  const message = captureRead(cap, dir, 'assets/message.txt', 'hello\n')
+  const blob = captureRead(cap, dir, 'assets/blob.bin', BINARY)
   cap.addFsDir(fileURL(dir, 'assets'), ['message.txt', 'blob.bin', 'data.json'])
   cap.write()
 
-  // Reload from the persisted lockfile + bundle, frozen so getFile re-verifies hashes.
-  const load = new State(dir, { scope: 'full', lock: 'frozen', bundle: 'load', bundleFile })
-  t.assert.deepStrictEqual(load.getFsFile(fileURL(dir, 'assets', 'message.txt')), Buffer.from('hello\n'))
-  t.assert.deepStrictEqual(load.getFsFile(fileURL(dir, 'assets', 'blob.bin')), BINARY)
+  const load = loading(dir)
+  t.assert.deepStrictEqual(load.getFsFile(message), Buffer.from('hello\n'))
+  t.assert.deepStrictEqual(load.getFsFile(blob), BINARY)
   t.assert.deepStrictEqual(load.getFsDir(fileURL(dir, 'assets')), ['blob.bin', 'data.json', 'message.txt'])
   t.assert.equal(load.formats.get('assets'), 'directory')
 }))
 
-test('addFsDir resolves the owning package for directories named/under node_modules', withProject((t, dir) => {
-  // Regression: findPackageJSON of a directory URL is unreliable -- for a path
-  // involving node_modules it can return a `node_modules/` DIRECTORY (then read as
-  // a file -> EISDIR) or undefined. #nearestPackageJsonFor walks up instead, so a
-  // readdir of node_modules (or a nested one, or a package root) buckets cleanly.
-  mkdirSync(join(dir, 'node_modules', 'dep'), { recursive: true })
-  writeFileSync(join(dir, 'node_modules', 'dep', 'package.json'), JSON.stringify({ name: 'dep', version: '2.0.0' }))
-  mkdirSync(join(dir, 'src', 'node_modules'), { recursive: true }) // a nested node_modules (the reported case)
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br') })
-
-  t.assert.doesNotThrow(() => state.addFsDir(fileURL(dir, 'node_modules'), ['dep']))
-  t.assert.equal(state.formats.get('node_modules'), 'directory')
-  // a node_modules PACKAGE ROOT -> bucketed under the dep itself (rel='')
-  t.assert.doesNotThrow(() => state.addFsDir(fileURL(dir, 'node_modules', 'dep'), ['package.json']))
-  t.assert.equal(state.formats.get('node_modules/dep'), 'directory')
-  // a nested src/node_modules -- findPackageJSON returned this dir itself (EISDIR) before the fix
-  t.assert.doesNotThrow(() => state.addFsDir(fileURL(dir, 'src', 'node_modules'), []))
-  t.assert.equal(state.formats.get('src/node_modules'), 'directory')
-}))
-
-test('addFsDir resolves the bucket for a directory captured AT a package/project root', withProject((t, dir) => {
-  // Regression: a readdir of a bucket root (the project root here, but equally a
-  // node_modules package root) used to throw inside #locateModule. #nearestPackageJsonFor
-  // walks up to the owning package.json and moduleFileKey keys the listing at the bucket.
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br') })
-  t.assert.doesNotThrow(() => state.addFsDir(pathToFileURL(dir).toString(), ['package.json', 'assets']))
-  // The root directory keys its listing at '.' (the '.' bucket root) -- the same key
-  // the lockfile hash absorb derives on load (join('.', '') === '.'), never ''.
-  t.assert.equal(state.formats.get('.'), 'directory')
-  t.assert.equal(state.resources.get('.'), '["assets","package.json"]')
-  t.assert.match(state.hashes.get('.'), /^sha512-/)
-  t.assert.deepStrictEqual(state.getFsDir(pathToFileURL(dir).toString()), ['assets', 'package.json'])
-  t.assert.equal(state.getFsStat(pathToFileURL(dir).toString()), 'directory')
-}))
-
-test('a project-root readdir capture round-trips through a written lockfile + bundle', withProject((t, dir) => {
-  // Regression (the reported case): the root listing was recorded under ''
-  // (relative(root, root)), while a loading State re-derived its hash key from the
-  // lockfile as join('.', '') === '.'. So at load the format said 'directory' under
-  // '' but the integrity lookup found nothing, and serving the root readdir crashed.
-  // Both sides now key the project root at '.'.
-  const bundleFile = join(dir, 'snapshot.br')
-  const rootURL = pathToFileURL(dir).toString()
-  const cap = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile })
-  cap.addFsDir(rootURL, ['package.json', 'assets'])
+test('a project-root readdir capture is keyed at \'.\', and round-trips through a written lockfile + bundle', withProject((t, dir) => {
+  const root = fileURL(dir)
+  const cap = capturing(dir)
+  cap.addFsDir(root, ['package.json', 'assets'])
+  t.assert.equal(cap.formats.get('.'), 'directory')
+  t.assert.equal(cap.resources.get('.'), '["assets","package.json"]')
+  t.assert.match(cap.hashes.get('.'), /^sha512-/)
+  t.assert.deepStrictEqual(cap.getFsDir(root), ['assets', 'package.json'])
+  t.assert.equal(cap.getFsStat(root), 'directory')
   cap.write()
 
-  // On disk: the format keys at '.', the hash lives at rel '' inside the '.' bucket.
-  const lock = JSON.parse(readFileSync(join(dir, 'stasis.lock.json'), 'utf8'))
+  // On disk the format is at '.', and the hash at '' in the '.' bucket.
+  const lock = readJson(join(dir, 'stasis.lock.json'))
   t.assert.equal(lock.formats['.'], 'directory')
   t.assert.match(lock.sources['.'].files[''], /^sha512-/)
 
-  // Reload frozen so getFsDir's getFile re-verifies the integrity under the SAME key.
-  const load = new State(dir, { scope: 'full', lock: 'frozen', bundle: 'load', bundleFile })
+  const load = loading(dir)
   t.assert.equal(load.hashes.get('.'), lock.sources['.'].files[''])
   t.assert.equal(load.formats.get('.'), 'directory')
-  t.assert.deepStrictEqual(load.getFsDir(rootURL), ['assets', 'package.json'])
-  t.assert.equal(load.getFsStat(rootURL), 'directory')
-  t.assert.equal(load.getFsFile(rootURL), undefined, 'a readFileSync of the root must not serve the listing')
+  t.assert.deepStrictEqual(load.getFsDir(root), ['assets', 'package.json'])
+  t.assert.equal(load.getFsStat(root), 'directory')
+  t.assert.equal(load.getFsFile(root), undefined, 'a readFileSync of the root must not serve the listing')
 }))
 
 test('legacy artifacts keying the root listing at \'\' are normalized to "." on load', withProject((t, dir) => {
-  // Artifacts written BEFORE the '.' normalization carry the root listing's format
-  // under '' (the files entry itself -- rel '' in the '.' bucket -- is unchanged).
-  // Lockfile.parse / Bundle.parse normalize the legacy key so those keep serving.
-  const bundleFile = join(dir, 'snapshot.br')
-  const rootURL = pathToFileURL(dir).toString()
-  const cap = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile })
-  cap.addFsDir(rootURL, ['package.json', 'assets'])
+  const root = fileURL(dir)
+  const cap = capturing(dir)
+  cap.addFsDir(root, ['package.json', 'assets'])
   cap.write()
 
-  // Rewrite both artifacts to the pre-normalization shape: format keyed at ''.
-  const relabel = ({ '.': root, ...rest }) => ({ '': root, ...rest })
-  const lockPath = join(dir, 'stasis.lock.json')
-  const lock = JSON.parse(readFileSync(lockPath, 'utf8'))
-  lock.formats = relabel(lock.formats)
-  writeFileSync(lockPath, JSON.stringify(lock))
-  const bundle = JSON.parse(brotliDecompressSync(readFileSync(bundleFile)).toString('utf8'))
-  bundle.formats = relabel(bundle.formats)
-  writeFileSync(bundleFile, brotliCompressSync(JSON.stringify(bundle)))
+  const legacy = ({ formats: { '.': format, ...formats }, ...artifact }) => ({ ...artifact, formats: { '': format, ...formats } })
+  const lockFile = join(dir, 'stasis.lock.json')
+  const bundleFile = join(dir, 'b.br')
+  writeJson(lockFile, legacy(readJson(lockFile)))
+  writeBundleJson(bundleFile, legacy(readBundleJson(bundleFile)))
 
-  const load = new State(dir, { scope: 'full', lock: 'frozen', bundle: 'load', bundleFile })
-  t.assert.equal(load.formats.get('.'), 'directory') // normalized on parse
-  t.assert.deepStrictEqual(load.getFsDir(rootURL), ['assets', 'package.json'])
-  t.assert.equal(load.getFsStat(rootURL), 'directory')
-}))
-
-test('addFsFile records a type-less .js without a format so the loader stays authoritative', withProject((t, dir) => {
-  // package.json has type:"module" here, but the point is order-independence: a
-  // type-less .js the loader detects as ESM ('module') must not collide with the
-  // commonjs default addFile would otherwise impose for a no-format call. addFsFile
-  // records the bytes with inferFormat:false (no format), so a later loader-style
-  // addFile(format:'module') for the SAME file is a clean no-conflict upsert.
-  writeFileSync(join(dir, 'lib.js'), 'export const x = 1\n')
-  const url = fileURL(dir, 'lib.js')
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br') })
-
-  state.addFsFile(url, Buffer.from('export const x = 1\n')) // fs read first (the harder order)
-  t.assert.equal(state.formats.get('lib.js'), undefined, 'no format imposed by the fs read')
-  // getFsFile still serves the bytes even with no recorded format.
-  t.assert.deepStrictEqual(state.getFsFile(url), Buffer.from('export const x = 1\n'))
-  // The loader records the authoritative format afterwards -- must not conflict.
-  t.assert.doesNotThrow(() => state.addFile(url, { source: 'export const x = 1\n', format: 'module' }))
-  t.assert.equal(state.formats.get('lib.js'), 'module')
-}))
-
-test('getFsStat answers isFile from carried content even when NO format is recorded', withProject((t, dir) => {
-  // A loader-authoritative .js fs-read carries bytes but no format (module vs commonjs is the loader's
-  // call). getFsStat must classify it a file by content PRESENCE, not a format tag -- so lstatSync()
-  // .isFile() keeps working at load once the file has left disk.
-  writeFileSync(join(dir, 'lib.js'), 'export const x = 1\n')
-  const url = fileURL(dir, 'lib.js')
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br') })
-  state.addFsFile(url, Buffer.from('export const x = 1\n'))
-  t.assert.equal(state.formats.get('lib.js'), undefined, 'precondition: no format recorded for a type-less .js')
-  t.assert.equal(state.getFsStat(url), 'file', 'content presence answers isFile without a format')
+  const load = loading(dir)
+  t.assert.equal(load.formats.get('.'), 'directory')
+  t.assert.deepStrictEqual(load.getFsDir(root), ['assets', 'package.json'])
+  t.assert.equal(load.getFsStat(root), 'directory')
 }))
 
 test('lockData keeps a payload-free stat:file but drops one superseded by content', withProject((t, dir) => {
-  // #mergedFormats enforces the payload-free invariant at the lockfile boundary: a stat:* must never
-  // sit beside a content hash. A path only stat'd keeps its record; one stat'd then read (a type-less
-  // .js -> no replacement format) has the stale tag dropped rather than attested next to its hash.
-  writeFileSync(join(dir, 'only-stat.js'), 'export const a = 1\n')
-  writeFileSync(join(dir, 'upgraded.js'), 'export const b = 2\n')
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br') })
-  state.addFsStat(fileURL(dir, 'only-stat.js'), 'file')                             // stat-only
-  state.addFsStat(fileURL(dir, 'upgraded.js'), 'file')                              // stat first ...
-  state.addFsFile(fileURL(dir, 'upgraded.js'), Buffer.from('export const b = 2\n')) // ... then content
+  // A stat record never sits beside a content hash, though a type-less .js has no format to replace it.
+  writeTree(dir, { 'only-stat.js': 'export const a = 1\n' })
+  const state = capturing(dir)
+  state.addFsStat(fileURL(dir, 'only-stat.js'), 'file')
+  state.addFsStat(fileURL(dir, 'upgraded.js'), 'file')
+  captureRead(state, dir, 'upgraded.js', 'export const b = 2\n')
   const lock = JSON.parse(state.lockData)
   t.assert.equal(lock.formats['only-stat.js'], 'stat:file', 'stat-only path keeps its payload-free record')
   t.assert.equal(lock.sources['.'].files['only-stat.js'], undefined, 'stat-only path carries no hash')
@@ -368,109 +237,58 @@ test('a stat the lockfile holds a real format over is no format of the bundle ei
   // One run resolves dep.js with its format (import.meta.resolve: no bytes, no hash) into the lockfile;
   // another only stats it. The lockfile keeps `module` over the weaker stat:file, and so must the
   // bundle, else a frozen load fails the bundle/lockfile format cross-check.
-  writeFileSync(join(dir, 'main.js'), 'export const m = 1\n')
-  writeFileSync(join(dir, 'other.js'), 'export const o = 1\n')
-  writeFileSync(join(dir, 'dep.js'), 'export const d = 1\n')
-  const bundleFile = join(dir, 'b.br')
+  writeTree(dir, { 'main.js': 'export const m = 1\n', 'other.js': 'export const o = 1\n', 'dep.js': 'export const d = 1\n' })
   const resolving = new State(dir, { scope: 'full', lock: 'add', bundle: 'none' })
   resolving.addFile(fileURL(dir, 'main.js'), { isEntry: true })
   resolving.addImport(fileURL(dir, 'main.js'), './dep.js', fileURL(dir, 'dep.js'), { format: 'module' })
   resolving.write()
-  const stating = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile })
+  const stating = capturing(dir)
   stating.addFile(fileURL(dir, 'other.js'), { isEntry: true })
   stating.addFsStat(fileURL(dir, 'dep.js'), 'file')
   stating.write()
-  t.assert.equal(JSON.parse(readFileSync(join(dir, 'stasis.lock.json'), 'utf8')).formats['dep.js'], 'module')
-  t.assert.equal(JSON.parse(brotliDecompressSync(readFileSync(bundleFile)).toString()).formats['dep.js'], undefined)
-  t.assert.doesNotThrow(() => new State(dir, { scope: 'full', lock: 'frozen', bundle: 'load', bundleFile }))
+  t.assert.equal(readJson(join(dir, 'stasis.lock.json')).formats['dep.js'], 'module')
+  t.assert.equal(readBundleJson(join(dir, 'b.br')).formats['dep.js'], undefined)
+  t.assert.doesNotThrow(() => loading(dir))
 }))
 
-test('getFsStat classifies recorded files and directories, undefined otherwise', withProject((t, dir) => {
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br'), resources: ['bin', 'txt'] })
-  state.addFsFile(fileURL(dir, 'assets', 'message.txt'), Buffer.from('hello\n'))
-  state.addFsDir(fileURL(dir, 'assets'), ['message.txt'])
-  t.assert.equal(state.getFsStat(fileURL(dir, 'assets', 'message.txt')), 'file')
-  t.assert.equal(state.getFsStat(fileURL(dir, 'assets')), 'directory')
-  t.assert.equal(state.getFsStat(fileURL(dir, 'assets', 'nope.txt')), undefined)
-}))
-
-test('getFsStat reports ancestor directories implied by a recorded file', withProject((t, dir) => {
-  const state = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'b.br'), resources: ['bin', 'txt'] })
-  mkdirSync(join(dir, 'assets', 'sub'))
-  writeFileSync(join(dir, 'assets', 'sub', 'deep.txt'), 'x\n')
-  // Only the file is recorded -- the intermediate dir 'assets/sub' is never readdir'd.
-  state.addFsFile(fileURL(dir, 'assets', 'sub', 'deep.txt'), Buffer.from('x\n'))
-  t.assert.equal(state.getFsStat(fileURL(dir, 'assets', 'sub', 'deep.txt')), 'file')
-  // ...yet every ancestor dir (and the project root) is provably a directory.
-  t.assert.equal(state.getFsStat(fileURL(dir, 'assets', 'sub')), 'directory')
-  t.assert.equal(state.getFsStat(fileURL(dir, 'assets')), 'directory')
-  t.assert.equal(state.getFsStat(pathToFileURL(dir).toString()), 'directory') // root
-  t.assert.equal(state.getFsStat(fileURL(dir, 'assets', 'other')), undefined) // not implied
-}))
+// --- A bundler plugin's sidecar ---
+// A plugin with a bundleFile of its own captures the bundler's module graph into a sidecar of the preload's ("main")
+// bundle, beside what --fs captures into main.
 
 test('--fs skips capturing a write-mode sidecar\'s graph file (attestedBySidecar / #sidecars)', withProject((t, dir) => {
-  // The split a `bundleFile` plugin produces during CAPTURE: a parent (preload/"main")
-  // bundle + a write-mode sidecar (StasisWebpack/StasisEsbuild/StasisMetro). The plugin
-  // captures the bundler's MODULE GRAPH into the sidecar; --fs must NOT re-record those
-  // graph reads into main, which is what attestedBySidecar (consulting the write-mode
-  // contributors in #sidecars) gates.
-  const parent = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'main.br') })
-  const sidecar = new State(dir, { parent, scope: 'full', lock: 'add', bundle: 'add', bundleFile: join(dir, 'sidecar.br') })
+  const parent = capturing(dir, { bundleFile: 'main.br' })
+  const sidecar = capturing(dir, { parent, bundleFile: 'sidecar.br' })
+  const source = 'export const x = 1\n'
+  writeTree(dir, { 'src/lib.js': source })
+  const libURL = fileURL(dir, 'src', 'lib.js')
+  sidecar.addFile(libURL, { source, isEntry: true })
 
-  mkdirSync(join(dir, 'src'))
-  writeFileSync(join(dir, 'src', 'lib.js'), 'export const x = 1\n') // addFile canonicalizes against disk
-  const libURL = fileURL(dir, 'src', 'lib.js')     // a graph file the plugin captured -> sidecar
-  const dataURL = fileURL(dir, 'src', 'data.txt')  // a file no sidecar owns (e.g. a --fs read)
-  sidecar.addFile(libURL, { source: 'export const x = 1\n', isEntry: true })
-
-  // attestedBySidecar: true only for a file a WRITE-mode SIDECAR carries (so --fs skips
-  // re-capturing the graph into main); a parent-only / unknown path is false (--fs records
-  // it as usual).
   t.assert.equal(parent.attestedBySidecar(libURL), true)
-  t.assert.equal(parent.attestedBySidecar(dataURL), false)
-
-  // The serve path (getFs*Family) consults #readSidecars only -- a WRITE-mode sidecar isn't
-  // there (it's a lockfile contributor; at load the bundler serves the graph through its own
-  // loader, not --fs). So at capture the family-serve doesn't see it; the load-mode
-  // round-trip below exercises the serving path.
+  t.assert.equal(parent.attestedBySidecar(fileURL(dir, 'src', 'data.txt')), false)
+  // Only a load-mode sidecar serves --fs: at capture, the bundler reads its graph itself.
   t.assert.equal(parent.getFsStatFamily(libURL), undefined)
   t.assert.equal(parent.getFsFileFamily(libURL), undefined)
 }))
 
 test('--fs serves a load-mode sidecar\'s graph file via the family (getFs*Family / #readSidecars)', withProject((t, dir) => {
-  const mainFile = join(dir, 'main.br')
-  const sidecarFile = join(dir, 'sidecar.br')
-  mkdirSync(join(dir, 'src'))
-  writeFileSync(join(dir, 'src', 'lib.js'), 'export const x = 1\n')    // graph file -> sidecar
-  writeFileSync(join(dir, 'src', 'helper.js'), 'export const y = 2\n') // a non-graph --fs read -> main
+  const source = 'export const x = 1\n'
+  writeTree(dir, { 'src/lib.js': source })
   const libURL = fileURL(dir, 'src', 'lib.js')
-  const helperURL = fileURL(dir, 'src', 'helper.js')
 
-  // Capture: the bundler's graph file goes into the SIDECAR (an entry), while a non-graph
-  // --fs read lands in MAIN (mirrors the real split: main always carries the bundler's own
-  // dev/runtime reads). Persist both -- the parent's lockfile unions the sidecar's edges.
-  const parent = new State(dir, { scope: 'full', lock: 'add', bundle: 'add', bundleFile: mainFile })
-  const sidecar = new State(dir, { parent, scope: 'full', lock: 'add', bundle: 'add', bundleFile: sidecarFile })
-  sidecar.addFile(libURL, { source: 'export const x = 1\n', isEntry: true })
-  parent.addFsFile(helperURL, Buffer.from('export const y = 2\n'))
+  const parent = capturing(dir, { bundleFile: 'main.br' })
+  const sidecar = capturing(dir, { parent, bundleFile: 'sidecar.br' })
+  sidecar.addFile(libURL, { source, isEntry: true })
+  const helperURL = captureRead(parent, dir, 'src/helper.js', 'export const y = 2\n') // of no graph: into main
   sidecar.write()
   parent.write()
 
-  // Reload both in load mode. The load-mode sidecar registers into the parent's READ-ONLY
-  // #readSidecars (not #sidecars), so getFs*Family serves its bytes while it never feeds the
-  // lockfile.
-  const loadParent = new State(dir, { scope: 'full', lock: 'frozen', bundle: 'load', bundleFile: mainFile })
-  const loadSidecar = new State(dir, { parent: loadParent, scope: 'full', lock: 'frozen', bundle: 'load', bundleFile: sidecarFile })
-
-  // main carries the non-graph read directly; the graph file is absent from main but served
-  // through the family from the load-mode sidecar.
+  const loadParent = loading(dir, { bundleFile: 'main.br' })
+  const loadSidecar = loading(dir, { parent: loadParent, bundleFile: 'sidecar.br' })
   t.assert.deepStrictEqual(loadParent.getFsFile(helperURL), Buffer.from('export const y = 2\n'))
-  t.assert.equal(loadParent.getFsFile(libURL), undefined)            // not in main
-  t.assert.equal(loadParent.getFsStat(libURL), undefined)            // ...nor stat-able from main alone
-  t.assert.equal(loadParent.getFsStatFamily(libURL), 'file')          // but the family has it
-  t.assert.deepStrictEqual(loadParent.getFsFileFamily(libURL), Buffer.from('export const x = 1\n'))
-  t.assert.deepStrictEqual(loadSidecar.getFsFile(libURL), Buffer.from('export const x = 1\n')) // the sidecar itself carries it
-
-  // attestedBySidecar is a CAPTURE concern (write-mode contributors); at load there are none.
-  t.assert.equal(loadParent.attestedBySidecar(libURL), false)
+  t.assert.equal(loadParent.getFsFile(libURL), undefined)
+  t.assert.equal(loadParent.getFsStat(libURL), undefined)
+  t.assert.deepStrictEqual(loadSidecar.getFsFile(libURL), Buffer.from(source))
+  t.assert.equal(loadParent.getFsStatFamily(libURL), 'file')
+  t.assert.deepStrictEqual(loadParent.getFsFileFamily(libURL), Buffer.from(source))
+  t.assert.equal(loadParent.attestedBySidecar(libURL), false, 'of a capture alone')
 }))

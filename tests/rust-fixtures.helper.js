@@ -1,8 +1,8 @@
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
+import { fixturePath } from './files.helper.js'
 import { readArchive, readProject, writeArchive, writeProject } from './fixture-archive.helper.js'
 
 // The Rust fixture projects the loader tests read from disk, held in one file,
@@ -17,7 +17,7 @@ import { readArchive, readProject, writeArchive, writeProject } from './fixture-
 // To edit them: `node tests/rust-fixtures.helper.js unpack <dir>`, change the files under
 // `<dir>/<project>/`, then `node tests/rust-fixtures.helper.js pack <dir>`.
 
-const archive = fileURLToPath(new URL('fixtures/rust-bundle.json.br', import.meta.url))
+const archive = fixturePath('rust-bundle.json.br')
 
 // The directory holding fixture project `name`, written out once per process (and removed when it
 // exits) for the tests to read; never to be written to.
@@ -38,7 +38,7 @@ export function rustFixture(name) {
   return written.get(name)
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   const [command, dir] = process.argv.slice(2)
   // `<dir>/<project>/…` -> the archive, every file of every project.
   if (command === 'pack' && dir) writeArchive(archive, Object.fromEntries(readdirSync(dir).toSorted().map((name) => [name, readProject(join(dir, name))])))

@@ -1431,7 +1431,8 @@ test('buildGitHubBundle needs the optional minimatch for extra and a pattern in 
     import fs from 'node:fs'
     const { buildGitHubBundle } = await import(${JSON.stringify(pathToFileURL(join(here, '..', 'stasis', 'src', 'vfs-bundle.js')).href)})
     const { buildBundle } = await import(${JSON.stringify(pathToFileURL(join(here, '..', 'stasis', 'src', 'cmd', 'bundle.js')).href)})
-    const { fakeClient, json } = await import(${JSON.stringify(pathToFileURL(join(here, 'vfs-bundle-github.helper.js')).href)})
+    const { json } = await import(${JSON.stringify(pathToFileURL(join(here, 'vfs.helper.js')).href)})
+    const { fakeClient } = await import(${JSON.stringify(pathToFileURL(join(here, 'vfs-bundle-github.helper.js')).href)})
     const files = ${JSON.stringify(files)}
     const sources = async (extra) => {
       const client = fakeClient({ ...files, 'stasis.config.json': json({ extra }) })

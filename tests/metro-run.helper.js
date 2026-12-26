@@ -1,146 +1,73 @@
-// Test harness: drives the StasisMetro plugin against the cwd as the project root,
-// then writes stasis state. Driven by tests/metro.test.js via spawn (one child per
-// test), so each test gets a fresh State per process (which keeps the
-// preload-singleton invariant happy across cases).
-//
-// Metro is not a dependency of this repo, and -- like webpack/esbuild -- the plugin
-// never imports its bundler; it only consumes the module graph Metro hands a
-// serializer. So instead of running a real Metro build, this helper builds a
-// FAITHFUL MOCK of Metro's ReadOnlyGraph from a JSON manifest and feeds it to the
-// plugin exactly as Metro's serializer would. The mock mirrors the real shape the
-// plugin reads: `graph.dependencies` (Map<absPath, Module>), `graph.entryPoints`
-// (Set<absPath>), per-module `path` / `dependencies` (Map<opaqueKey, { absolutePath,
-// data: { name } }>) / `getSource()` / `output`, and the separate `preModules` array
-// the customSerializer receives.
-//
+// Drives the StasisMetro plugin with the cwd as the project root, spawned by tests/metro.helper.js. Metro isn't
+// installed: this hands the plugin a module graph as Metro hands its serializer one, holding what the plugin reads of it.
 // See tests/plugin-run.helper.js for the options every such harness takes.
 //
-// Usage: node tests/metro-run.helper.js <entry> [<entry>...]
-// STASIS_TEST_METRO_GRAPH (JSON, required) -- the module graph manifest:
-//     { "modules": [ { "path": "src/entry.js", "deps": [["./hello.js","src/hello.js"]] }, ... ],
-//       "preModules": [ { "path": "runtime/polyfill.js", "deps": [] }, ... ] }
-//   `path` and each dep target are project-relative and resolved against cwd; each
-//   dep is a [specifier, targetRelativePath] pair (target null = unresolved/virtual edge),
-//   optionally with a third element: the specifiers written in the source (`stasisAsWritten`), or
-//   the fields the stasis worker transformer adds to its data otherwise (`{ stasisInserted: true }`).
-//   A module's `consumed` (optional) lists the imports a Babel plugin consumed, as the stasis worker
-//   transformer carries them on its output (`stasisConsumed`); `asset: true` makes it an asset
-//   module, its output typed as Metro's asset transformer types it (`js/module/asset`).
-//   `preModules` (optional) models Metro's prepended polyfills/runtime.
-// STASIS_TEST_METRO_MODE -- 'hook' (default) | 'customSerializer' | 'withStasis'.
-// STASIS_TEST_METRO_SERIALIZE_TWICE=1 -- serialize twice, modeling a dev-server rebuild
-//   (capture must refuse the second invocation, load must not).
-// STASIS_TEST_METRO_CACHE_STORES (JSON array) -- 'withStasis' mode only: a user-configured Metro
-//   transform cache on the input config.
-// STASIS_TEST_REPORT_CACHE_STORES=1 -- 'withStasis' mode only: print the returned + input
-//   cacheStores, so tests can pin that a capture/verify drops them and a load/inert run doesn't.
-// STASIS_TEST_METRO_TRANSFORMER_PATH -- 'withStasis' mode only: the input config's transformerPath.
-// STASIS_TEST_REPORT_TRANSFORMER=1 -- 'withStasis' mode only: print the returned transformerPath
-//   and transformer config.
+// Usage: node tests/metro-run.helper.js <entry>, printing as JSON { served, signalFlush, config, input }: what the base
+// serializer returned for each build, the flag that has the build's children flush their shard on SIGTERM, and, in
+// 'withStasis' mode, the config it returned and the one it was given.
+//
+// STASIS_TEST_METRO_GRAPH (JSON, required) -- the module graph, its paths from the cwd:
+//   deps: a module's path -> its imports, a specifier -> the target's path, null for one Metro didn't resolve, or
+//     { to, ...data } with what the stasis worker transformer adds to a dependency (stasisAsWritten, stasisInserted).
+//     A target that isn't listed is a module with no imports.
+//   consumed: a module's path -> the imports a Babel plugin consumed, as the worker transformer carries them.
+//   assets: the modules that are assets.
+//   preModules: the polyfills and runtime Metro prepends.
+// STASIS_TEST_METRO_MODE -- 'hook' (default), 'customSerializer' or 'withStasis'.
+// STASIS_TEST_METRO_BUILDS -- how many times to serialize, as a dev server does on a rebuild (default 1).
+// STASIS_TEST_METRO_CONFIG (JSON) -- the Metro config given to withStasis(), but for its serializer.
 
 import { resolve } from 'node:path'
-import { readFileSync } from 'node:fs'
 
 import { entriesOf, jsonEnv, pluginOptions, preload, writePreload } from './plugin-run.helper.js'
 
-const entries = entriesOf()
+const [entry] = entriesOf(1)
 const manifest = jsonEnv('METRO_GRAPH')
 if (!manifest) throw new Error('metro-run.helper.js requires STASIS_TEST_METRO_GRAPH')
 
 preload()
 const { StasisMetro, withStasis } = await import('../stasis/src/metro.js')
 
-// Build the Metro-shaped mock modules from the manifest.
-const abs = (rel) => resolve(process.cwd(), rel)
-const buildModule = (mod) => {
-  const modPath = abs(mod.path)
-  const deps = new Map()
-  let depIndex = 0
-  for (const [specifier, targetRel, extra] of mod.deps ?? []) {
-    // A null target models an unresolved/virtual edge (no absolutePath). Real Metro
-    // (>=0.72) keys module.dependencies by an OPAQUE hash, not the specifier -- key by a
-    // synthetic non-specifier value so the plugin can't accidentally come to rely on the
-    // key (it must read dep.data.name for the specifier and iterate .values()).
-    const absolutePath = targetRel == null ? undefined : abs(targetRel)
-    // An optional third element models what the stasis worker transformer carries: for a dependency
-    // Babel rewrote, the specifiers written in the source (`stasisAsWritten`); for one Babel or Metro
-    // added, that it did (`stasisInserted`).
-    const data = { name: specifier, ...(Array.isArray(extra) ? { stasisAsWritten: extra } : extra) }
-    deps.set(`dep${depIndex++}`, { absolutePath, data })
-  }
-  return {
-    path: modPath,
-    dependencies: deps,
-    getSource: () => readFileSync(modPath),
-    output: [{ type: mod.asset ? 'js/module/asset' : 'js/module', data: { code: '/* mock */', lineCount: 1, map: [], ...(mod.consumed && { stasisConsumed: mod.consumed }) } }],
-  }
+const buildModule = (rel) => {
+  const path = resolve(rel)
+  // Metro >= 0.72 keys them by an opaque hash, so a plugin reading the key for the specifier must fail here too.
+  const dependencies = new Map(Object.entries(manifest.deps[rel] ?? {}).map(([name, target], i) => {
+    const { to, ...data } = target !== null && typeof target === 'object' ? target : { to: target }
+    return [`dep${i}`, { absolutePath: to === null ? undefined : resolve(to), data: { name, ...data } }]
+  }))
+  const type = manifest.assets?.includes(rel) ? 'js/module/asset' : 'js/module'
+  return { path, dependencies, output: [{ type, data: { stasisConsumed: manifest.consumed?.[rel] } }] }
 }
 
-const dependencies = new Map()
-for (const mod of manifest.modules) {
-  const m = buildModule(mod)
-  dependencies.set(m.path, m)
-}
+const targets = Object.values(manifest.deps).flatMap(Object.values).map((target) => target?.to ?? target).filter((to) => to !== null)
+const modules = [...new Set([...Object.keys(manifest.deps), ...targets])].map(buildModule)
 const preModules = (manifest.preModules ?? []).map(buildModule)
 const graph = {
-  dependencies,
-  entryPoints: new Set(entries.map((e) => abs(e))),
+  dependencies: new Map(modules.map((module) => [module.path, module])),
+  entryPoints: new Set([resolve(entry)]),
   transformOptions: { platform: 'ios', dev: false, type: 'module' },
 }
-const delta = { added: dependencies, modified: new Map(), deleted: new Set(), reset: true }
 
-// A mock base serializer (Metro's customSerializer contract): records what it received so
-// tests can confirm delegation + that preModules were forwarded, and returns {code, map}.
-const baseSerializer = (entryPoint, pre, g, _options) =>
-  ({ code: `// stasis base: ${g.dependencies.size} modules, ${pre.length} preModules\n`, map: '' })
+const baseSerializer = (entryPoint, pre, { dependencies }) => ({ code: `${dependencies.size} modules, ${pre.length} preModules`, map: '' })
 
-const entryAbs = abs(entries[0])
-const mode = process.env.STASIS_TEST_METRO_MODE || 'hook'
-const serializeTwice = process.env.STASIS_TEST_METRO_SERIALIZE_TWICE === '1'
-const stasis = new StasisMetro(pluginOptions)
-
-// Invoke a wired customSerializer once, or twice under the TWICE knob (dev-server rebuild).
-const serializeAndPrint = (serialize) => {
-  for (let i = 0; i < (serializeTwice ? 2 : 1); i++) {
-    const out = serialize(entryAbs, preModules, graph, {})
-    process.stdout.write(typeof out === 'string' ? out : out.code)
-  }
+const mode = process.env.STASIS_TEST_METRO_MODE ?? 'hook'
+const report = { served: [] }
+const serialize = (customSerializer) => {
+  for (let i = 0; i < Number(process.env.STASIS_TEST_METRO_BUILDS ?? 1); i++) report.served.push(customSerializer(resolve(entry), preModules, graph, {}).code)
 }
 
-if (mode === 'customSerializer') {
-  serializeAndPrint(stasis.customSerializer(baseSerializer))
-} else if (mode === 'withStasis') {
-  // withStasis builds its OWN StasisMetro(pluginOptions) (which reuses the preload) and
-  // wires it onto the config's customSerializer, wrapping the base we provide.
-  // The values stand in for CacheStore instances -- withStasis only counts/replaces them, never
-  // calls in.
-  const cacheStores = jsonEnv('METRO_CACHE_STORES')
-  const input = { serializer: { customSerializer: baseSerializer } }
-  if (cacheStores) input.cacheStores = cacheStores
-  if (process.env.STASIS_TEST_METRO_TRANSFORMER_PATH) input.transformerPath = process.env.STASIS_TEST_METRO_TRANSFORMER_PATH
-  const config = withStasis(input, pluginOptions ?? {})
-  // Second line is the purity check: the input object we passed must come back unchanged.
-  if (process.env.STASIS_TEST_REPORT_CACHE_STORES) {
-    const show = (c) => ('cacheStores' in c ? JSON.stringify(c.cacheStores) : 'absent')
-    console.log(`CACHE_STORES=${show(config)}`)
-    console.log(`CACHE_STORES_INPUT=${show(input)}`)
-  }
-  if (process.env.STASIS_TEST_REPORT_TRANSFORMER) {
-    console.log(`TRANSFORMER_PATH=${config.transformerPath}`)
-    console.log(`TRANSFORMER=${JSON.stringify(config.transformer)}`)
-  }
-  serializeAndPrint(config.serializer.customSerializer)
+if (mode === 'withStasis') {
+  report.input = { ...jsonEnv('METRO_CONFIG'), serializer: { customSerializer: baseSerializer } }
+  report.config = withStasis(report.input, pluginOptions)
+  serialize(report.config.serializer.customSerializer)
+} else if (mode === 'customSerializer') {
+  serialize(new StasisMetro(pluginOptions).customSerializer(baseSerializer))
 } else {
-  // experimentalSerializerHook signature: (graph, delta) -- no preModules.
-  stasis.serializerHook(graph, delta)
+  // experimentalSerializerHook, which Metro hands no preModules.
+  new StasisMetro(pluginOptions).serializerHook(graph)
 }
 
 writePreload()
 
-// Test-only visibility (STASIS_TEST_REPORT_SIGNAL_FLUSH=1): report whether the plugin opted
-// this build's children into the loader's SIGTERM shard flush -- metro.js sets
-// EXODUS_STASIS_SHARD_SIGNAL_FLUSH on process.env for CAPTURING runs so the workers Metro
-// forks inherit it; non-writing runs (frozen/load/inert) must leave it unset.
-if (process.env.STASIS_TEST_REPORT_SIGNAL_FLUSH) {
-  console.log(`SIGNAL_FLUSH=${process.env.EXODUS_STASIS_SHARD_SIGNAL_FLUSH ?? ''}`)
-}
+report.signalFlush = process.env.EXODUS_STASIS_SHARD_SIGNAL_FLUSH
+console.log(JSON.stringify(report))
