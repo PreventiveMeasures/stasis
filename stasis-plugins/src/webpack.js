@@ -136,7 +136,7 @@ export class StasisWebpack {
     this.#patchModuleResolver()
     compiler.hooks.normalModuleFactory.tap('Stasis', (nmf) => {
       // webpack 4 reuses rrd.context.issuer across factory calls, so by afterResolve it can hold an earlier
-      // resolution's (tests/fixtures/webpack-stale-issuer-repro/NOTES.md); beforeResolve's is fresh, by dep[0].
+      // resolution's; beforeResolve's is fresh, by dep[0].
       const issuerByDep = new WeakMap()
       nmf.hooks.beforeResolve.tap('Stasis', (data) => {
         const dep = data?.dependencies?.[0]
