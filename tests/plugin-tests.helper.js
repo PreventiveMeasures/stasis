@@ -125,6 +125,21 @@ export const pluginTests = ({ name, fixtures = name, env: always, output, esm, i
     for (const external of externals) t.assert.match(emitted, imported(external))
   }))
 
+  // A bundle tampered with to redirect a built-in of src/entry.js to `target`, a file it has: the load, by `check(t, dir,
+  // env)`, is to leave the built-in to the bundler. It has to be no external there, which no plugin is asked for.
+  const builtinsNotRedirected = (title, { fixture = 'full', target = 'src/hello.js', env, check }) => test(title, inFixture(fixture, async (t, dir) => {
+    await capture(t, dir, env)
+    dropLock(dir)
+    const builtins = ['fs', 'node:fs']
+    const entry = `${builtins.map((builtin, i) => (esm ? `import * as m${i} from '${builtin}'` : `const m${i} = require('${builtin}')`)).join('\n')}\nconsole.log(m0, m1)\n`
+    writeTree(dir, { 'src/entry.js': entry })
+    const bundle = readCaptured(dir)
+    if (fixture === 'full') bundle.sources['.'].files['src/entry.js'] = entry
+    Object.assign(bundle.imports['*']['src/entry.js'], Object.fromEntries(builtins.map((builtin) => [builtin, target])))
+    writeBundleJson(bundleOf(dir), bundle)
+    await check(t, dir, { ...loadEnv(dir), ...env })
+  }))
+
   // What every bundler's plugin is tested for, webpack 5's for little more.
   const coreTests = () => {
     test('lock=add records the entry and its imports', inFixture('full', async (t, dir) => {
@@ -295,5 +310,5 @@ export const pluginTests = ({ name, fixtures = name, env: always, output, esm, i
     }))
   }
 
-  return { build, capture, load, fails, inFixture, cleanDir, roundTrip, leavesLockfile, rejects, failsClosed, defers, coreTests, sharedTests, lockTests }
+  return { build, capture, load, fails, inFixture, cleanDir, roundTrip, leavesLockfile, rejects, failsClosed, defers, builtinsNotRedirected, coreTests, sharedTests, lockTests }
 }

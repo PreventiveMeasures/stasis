@@ -44,7 +44,13 @@ const PKG = 'node_modules/fake-cjs-pkg'
 const removeModules = (dir) => rmSync(join(dir, 'node_modules'), { recursive: true })
 const NO_PACKAGE = /Can't resolve 'fake-cjs-pkg'/
 
-const nodeModulesTests = ({ capture, load, fails, inFixture, roundTrip }) => {
+const loadTests = ({ capture, load, fails, inFixture, roundTrip, builtinsNotRedirected }) => {
+  // For the web, webpack has no `fs`, and the build fails, where a redirected one would pass. The edge is one of a file
+  // the bundle serves, and of one it doesn't.
+  const check = (t, dir, env) => fails(t, dir, { ...env, STASIS_TEST_WEBPACK_TARGET: 'web' }, /Can't resolve 'fs'[^]*(?:Can't resolve 'node:fs'|Reading from "node:fs" is not handled)/)
+  builtinsNotRedirected("bundle=load does not follow a tampered bundle's edge for a built-in", { check })
+  builtinsNotRedirected("node_modules scope bundle=load does not follow a tampered bundle's edge for a built-in", { fixture: 'nm', target: `${PKG}/index.js`, env: NM, check })
+
   test('node_modules scope bundle=load serves the package from the bundle after node_modules is deleted', inFixture('nm', async (t, dir) => {
     const captured = await capture(t, dir, NM)
     t.assert.match(captured, /exports\.x = 42/)
@@ -117,7 +123,7 @@ describe('StasisWebpack (spawned, concurrent)', { concurrency: CONCURRENCY }, ()
     STASIS_TEST_WEBPACK_EXTERNALS: JSON.stringify({ 'fake-external-lib': 'commonjs fake-external-lib' }),
   })
 
-  nodeModulesTests(webpack)
+  loadTests(webpack)
 
   // Without a preload in the plugin's stasis-core, a separate copy from the binary's, EXODUS_STASIS_LOCK still says that
   // `stasis run` covers the lockfile, and the plugin's State is a sidecar to it, at its own bundle and lockfile.
@@ -217,7 +223,7 @@ module.exports = function (source) {
 describe('StasisWebpack5 (spawned, concurrent)', { concurrency: CONCURRENCY }, () => {
   const { build, capture, inFixture, cleanDir, roundTrip, defers } = webpack5
   webpack5.coreTests()
-  nodeModulesTests(webpack5)
+  loadTests(webpack5)
 
   defers('bundle=load defers bare and node:-prefixed builtins to webpack', ['constants', 'node:os'])
   defers(...ELECTRON)
