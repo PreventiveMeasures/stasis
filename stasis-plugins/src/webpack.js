@@ -86,6 +86,7 @@ export class StasisWebpack {
       // Last, by its stage: a sibling's hook (NormalModuleReplacementPlugin, IgnorePlugin) matches the request as
       // written, and at capture the edge was recorded by what it left.
       nmf.hooks.beforeResolve.tap({ name: 'Stasis', stage: 100 }, (data) => {
+        if (!data) return // ignored: webpack 4's IgnorePlugin hands on null
         const { request } = data
         const issuer = data.contextInfo?.issuer
         if (!issuer || !path.isAbsolute(issuer) || !isPathWithin(state.root, issuer)) return

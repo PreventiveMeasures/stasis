@@ -105,6 +105,12 @@ const loadTests = ({ capture, load, fails, inFixture, roundTrip, builtinsNotRedi
     await fails(t, dir, { ...loadEnv(dir), ...NM }, NO_PACKAGE)
   }))
 
+  test('bundle=load leaves out what an IgnorePlugin ignores', inFixture('full', async (t, dir) => {
+    writeTree(dir, { 'src/entry.js': "const load = () => require('ignored')\nconsole.log(load, require('./hello'))\n" })
+    dropLock(dir)
+    await roundTrip(t, dir, { STASIS_TEST_WEBPACK_IGNORE: '^ignored$' })
+  }))
+
   test('full scope bundle=load serves a package from a clean dir', inFixture('nm', async (t, dir) => {
     dropLock(dir)
     rmSync(join(dir, 'stasis.config.json')) // it has the scope
