@@ -13,7 +13,7 @@ const esbuild = pluginTests({
   imported: (name) => new RegExp(`from "${name}"`),
   missing: /file not attested in bundle: file:.*\/src\/hello\.js/,
 })
-const { build, capture, load, fails, inFixture, cleanDir, roundTrip, leavesLockfile, rejects, failsClosed, defers } = esbuild
+const { build, capture, load, fails, inFixture, cleanDir, roundTrip, leavesLockfile, rejects, failsClosed, defers, builtinsNotRedirected } = esbuild
 
 describe('StasisEsbuild (spawned, concurrent)', { concurrency: CONCURRENCY }, () => {
   esbuild.coreTests()
@@ -22,6 +22,22 @@ describe('StasisEsbuild (spawned, concurrent)', { concurrency: CONCURRENCY }, ()
 
   defers('bundle=load defers Node built-ins to esbuild instead of looking them up in the bundle', ['node:constants', 'path'])
   defers('bundle=load defers user externals (electron) to esbuild instead of looking them up in the bundle', ['electron'], { STASIS_TEST_ESBUILD_EXTERNAL: '["electron"]' })
+
+  builtinsNotRedirected("bundle=load for Node does not follow a tampered bundle's edge for a built-in", {
+    async check(t, dir, env) {
+      const emitted = await build(t, dir, env)
+      for (const name of ['fs', 'node:fs']) t.assert.match(emitted, new RegExp(`from "${name}"`))
+      t.assert.doesNotMatch(emitted, /greet/)
+    },
+  })
+  test('bundle=load for Node serves the file an alias maps a built-in to', inFixture('full', async (t, dir) => {
+    writeTree(dir, {
+      'src/shim.js': "export const readFileSync = () => 'shimmed'\n",
+      'src/entry.js': "import { readFileSync } from 'fs'\nconsole.log(readFileSync())\n",
+    })
+    dropLock(dir)
+    t.assert.match(await roundTrip(t, dir, { STASIS_TEST_ESBUILD_ALIAS: '{"fs":"./src/shim.js"}' }), /shimmed/)
+  }))
 
   leavesLockfile('lock=frozen succeeds with a committed .json import', { fixture: 'json', env: stasisEnv({ lock: 'frozen' }) })
 

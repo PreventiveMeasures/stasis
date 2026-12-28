@@ -660,13 +660,16 @@ describe('stasis run CLI (spawned, concurrent)', { concurrency: CONCURRENCY }, (
     }))
   }
 
-  test('run --lock=add --bundle=frozen persists nothing when a frozen rejection is swallowed and the run exits clean', withCopy(runFixture, async (t, tmp) => {
+  test('run --lock=add --bundle=frozen persists nothing, and fails, when a frozen rejection is swallowed and the program exits clean', withCopy(runFixture, async (t, tmp) => {
     rmSync(join(tmp, 'stasis.lock.json'))
     writeTree(tmp, { 'src/entry.js': "try { await import('./hello.js') } catch {}\nconsole.log('survived')\n" })
     await succeeds(t, tmp, 'run --lock=none --bundle=add --bundle-file=snapshot.br src/entry.js')
     writeTree(tmp, { 'src/hello.js': PWNED })
-    const r = await succeeds(t, tmp, 'run --lock=add --bundle=frozen --bundle-file=snapshot.br src/entry.js')
+    const r = await fails(t, tmp, 'run --lock=add --bundle=frozen --bundle-file=snapshot.br src/entry.js', /\[stasis\] capture aborted, no bundle\/lockfile will be written/)
+    t.assert.equal(r.status, 1)
     t.assert.equal(r.stdout, 'survived\n')
+    // One that was to write nothing has the program's exit code.
+    t.assert.equal((await succeeds(t, tmp, 'run --lock=none --bundle=frozen --bundle-file=snapshot.br src/entry.js')).stdout, 'survived\n')
     t.assert.ok(!existsSync(join(tmp, 'stasis.lock.json')), 'a swallowed frozen rejection must not persist a poisoned lockfile')
   }))
 

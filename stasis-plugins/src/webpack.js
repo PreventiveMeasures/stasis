@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 import { PluginState, fileURL, resolvePluginState } from './plugins.js'
 import { realReadFileSync, servedByBundle, sourceBytes } from '@exodus/stasis-core/state-util'
-import { upsert } from '@exodus/stasis-core/util'
+import { isPathWithin, upsert } from '@exodus/stasis-core/util'
 
 const require = createRequire(import.meta.url)
 
@@ -83,15 +83,29 @@ export class StasisWebpack {
     })
 
     compiler.hooks.normalModuleFactory.tap('Stasis', (nmf) => {
-      nmf.hooks.beforeResolve.tap('Stasis', (data) => {
+      // Last, by its stage: a sibling's hook (NormalModuleReplacementPlugin, IgnorePlugin) matches the request as
+      // written, and at capture the edge was recorded by what it left.
+      nmf.hooks.beforeResolve.tap({ name: 'Stasis', stage: 100 }, (data) => {
+        if (!data) return // ignored: webpack 4's IgnorePlugin hands on null
+        const { request } = data
         const issuer = data.contextInfo?.issuer
-        if (!issuer || !served(issuer)) return
+        if (!issuer || !path.isAbsolute(issuer) || !isPathWithin(state.root, issuer)) return
         // SECURITY: never consult getImport for a builtin, so a tampered bundle can't redirect `fs`.
-        if (isBuiltin(data.request)) return
-        const resolved = this.#stasis.attestedImport(issuer, data.request)
+        if (isBuiltin(request)) return
+        const resolved = this.#stasis.attestedImport(issuer, request)
         if (resolved === undefined) return
+        const target = fileURLToPath(resolved.url)
         // The stat wrapper then reports it exists.
-        data.request = fileURLToPath(resolved.url)
+        if (served(issuer)) {
+          data.request = target
+          return
+        }
+        // node_modules scope: the project's own files, and what they import of each other, are the disk's, but a package
+        // they import is the bundle's, and need not be on disk. Their inline loaders and query apply to it as before.
+        if (!served(target)) return
+        const start = request.lastIndexOf('!') + 1
+        const query = request.indexOf('?', start)
+        data.request = `${request.slice(0, start)}${target}${query === -1 ? '' : request.slice(query)}`
       })
     })
   }
@@ -136,7 +150,7 @@ export class StasisWebpack {
     this.#patchModuleResolver()
     compiler.hooks.normalModuleFactory.tap('Stasis', (nmf) => {
       // webpack 4 reuses rrd.context.issuer across factory calls, so by afterResolve it can hold an earlier
-      // resolution's (tests/fixtures/webpack-stale-issuer-repro/NOTES.md); beforeResolve's is fresh, by dep[0].
+      // resolution's; beforeResolve's is fresh, by dep[0].
       const issuerByDep = new WeakMap()
       nmf.hooks.beforeResolve.tap('Stasis', (data) => {
         const dep = data?.dependencies?.[0]

@@ -27,6 +27,16 @@ const greeting = (entry) => ({
 })
 
 describe('stasis build (spawned, concurrent)', { concurrency: CONCURRENCY }, () => {
+  // As a `browser` field maps one, which --mainFields has the build look up; for Node alone, none is recorded.
+  test("a built-in's edge is followed as a bundler's (--mainFields), and never as Node's", withTmp(async (t, tmp) => {
+    writeBundle(tmp, {
+      'src/entry.js': "import * as fs from 'fs'\nconsole.log(fs.shim ?? typeof fs.readFileSync)\n",
+      'src/shim.js': "export const shim = 'shim'\n",
+    }, { imports: { 'src/entry.js': { fs: 'src/shim.js' } } })
+    t.assert.equal((await builds(t, tmp, ['app.code.br'], 'node.mjs')).printed, 'function')
+    t.assert.equal((await builds(t, tmp, ['--mainFields=browser,main', 'app.code.br'], 'browser.mjs')).printed, 'shim')
+  }))
+
   // app.code.br, `stasis bundle` of the fixture's entry.
   let bundled
   before(async () => {

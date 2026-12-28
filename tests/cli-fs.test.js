@@ -179,13 +179,32 @@ describe('stasis run --fs (spawned, concurrent)', { concurrency: CONCURRENCY }, 
 
   test('run --fs taints the run (writes nothing) on a read of an undeclared extension', withProject(async (t, tmp) => {
     // .dat is neither code nor in the fixture's resources allowlist: the program still runs, but its capture is aborted
-    // with a warning, rather than widen what is attested.
+    // with a warning, and the run fails, rather than widen what is attested.
     writeTree(tmp, DAT_READER)
-    const { stdout, stderr } = await capture(t, tmp)
+    const { status, stdout, stderr } = await capture(t, tmp, { fails: true })
+    t.assert.equal(status, 1)
     t.assert.equal(stdout, 'dat:PAYLOAD\n')
     t.assert.match(stderr, /--fs: capture aborted/)
     t.assert.match(stderr, /neither code nor a declared resource/)
     t.assert.ok(!existsSync(join(tmp, 'snapshot.br')), 'an undeclared read writes no bundle')
+  }))
+
+  for (const [title, end, expected] of [
+    ['fails a run that calls process.exit(0)', 'process.exit(0)', 1],
+    ["keeps the program's own failing exit code", 'process.exit(3)', 3],
+  ]) {
+    test(`run --fs: an aborted capture ${title}`, withProject(async (t, tmp) => {
+      writeTree(tmp, { ...DAT_READER, 'src/entry.js': `${DAT_READER['src/entry.js']}\n${end}\n` })
+      const { status, stderr } = await capture(t, tmp, { fails: true })
+      t.assert.equal(status, expected)
+      t.assert.equal(stderr.match(/capture aborted/g)?.length, 1)
+    }))
+  }
+
+  test('run --fs --mock: an aborted capture fails a run left on an unsettled await, which --mock exits 0', withProject(async (t, tmp) => {
+    writeTree(tmp, { ...DAT_READER, 'stasis.config.json': { scope: 'full' }, 'src/entry.js': `${DAT_READER['src/entry.js']}\nawait new Promise(() => {})\n` })
+    t.assert.equal((await capture(t, tmp, { flags: ['--fs=sync', '--mock'], fails: true })).status, 1)
+    t.assert.equal((await capture(t, tmp, { flags: ['--fs=sync', '--mock', '--resources=dat'] })).stdout, 'dat:PAYLOAD\n')
   }))
 
   test('run --fs --resources declares an extra extension so its read is captured', withProject(async (t, tmp) => {
@@ -298,7 +317,8 @@ describe('stasis run --fs (spawned, concurrent)', { concurrency: CONCURRENCY }, 
         console.log('done')
       `,
     })
-    const { stdout, stderr } = await capture(t, tmp)
+    const { status, stdout, stderr } = await capture(t, tmp, { fails: true })
+    t.assert.equal(status, 1)
     t.assert.equal(stdout, 'done\n')
     t.assert.match(stderr, /--fs: capture aborted/)
     t.assert.ok(!existsSync(join(tmp, 'snapshot.br')), 'a tainted capture writes no bundle')
