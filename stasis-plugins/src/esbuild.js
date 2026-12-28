@@ -1,3 +1,4 @@
+import { isBuiltin } from 'node:module'
 import { dirname, extname, isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
@@ -142,6 +143,12 @@ export class StasisEsbuild {
       })
     }
 
+    // esbuild leaves a built-in external for Node, a package of its name installed or not, but where an alias maps it. Not
+    // for a bundler's lookup, whose edges are a browser field's too, whatever the platform.
+    const isNodeBuiltin = (specifier, kind) => initialOptions.platform === 'node' && this.#mainFields === undefined &&
+      !CSS_RESOLVE_KINDS.has(kind) && isBuiltin(specifier) &&
+      !Object.keys(initialOptions.alias ?? {}).some((alias) => specifier === alias || specifier.startsWith(`${alias}/`))
+
     // namespace 'file' with the original path (esbuild doesn't stat a plugin's) keeps the output a capture's.
     if (loadBundle) {
       onResolve({ filter: /$/ }, ({ path: specifier, importer, kind: resolveKind, with: attrs }) => {
@@ -152,8 +159,10 @@ export class StasisEsbuild {
           url = specifier.startsWith('file:') ? specifier : fileURL(resolvePath(process.cwd(), specifier))
           if (state.config.full) state.assertEntry(url)
         } else {
-          // Even for a built-in's name: a browser build records `fs` where a `browser` field disables it or a package
-          // serves it. KNOWN GAP: a Node-loader capture keys an attributed edge under conditions a `*` lookup misses.
+          // SECURITY: never consult getImport for a built-in of a Node build, so a tampered bundle can't redirect `fs`.
+          if (isNodeBuiltin(specifier, resolveKind)) return undefined
+          // Else even for a built-in's name: a browser build records `fs` where a `browser` field disables it or a
+          // package serves it. KNOWN GAP: a Node-loader capture keys an attributed edge under conditions a `*` lookup misses.
           url = stasis.attestedImport(importer, specifier, { importAttributes: attrs, platform: this.#platform, mainFields: this.#mainFields, ...(this.#conditions && { conditions: this.#conditions(resolveKind) }) })?.url
           if (url === undefined) return undefined
         }

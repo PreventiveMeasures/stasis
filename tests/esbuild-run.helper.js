@@ -3,6 +3,7 @@
 //
 // Usage: node tests/esbuild-run.helper.js <entry>
 // STASIS_TEST_ESBUILD_EXTERNAL (JSON array) -- esbuild's `external`, as esbuild has no preset for electron.
+// STASIS_TEST_ESBUILD_ALIAS (JSON)          -- esbuild's `alias`.
 // STASIS_TEST_ESBUILD_PLATFORM              -- esbuild's `platform`, node by default.
 // STASIS_TEST_ESBUILD_PLAIN=1               -- build without the plugin, for the output a capture's must equal.
 //                                              With STASIS_TEST_PRELOAD=0.
@@ -25,6 +26,7 @@ await esbuild.build({
   logLevel: 'silent',
   loader: { '.png': 'file', '.svg': 'file', '.woff2': 'file' },
   external: jsonEnv('ESBUILD_EXTERNAL'),
+  alias: jsonEnv('ESBUILD_ALIAS'),
   plugins: process.env.STASIS_TEST_ESBUILD_PLAIN === '1' ? [] : [new StasisEsbuild(pluginOptions)],
 })
 
