@@ -125,7 +125,7 @@ function recording(fn) {
   try {
     return fn()
   } catch (err) {
-    aborted ??= { cause: err }
+    abort(err)
     throw err
   }
 }
@@ -212,6 +212,35 @@ function failAborted() {
   process.exitCode = 1
 }
 
+// The program's own `exit` handlers run after writeArtifacts(), and may reset the exit code: node looks `emit` up on
+// process, so the run still fails after the last of them.
+function failAfterExitHandlers() {
+  const { emit } = process
+  process.emit = function (...args) {
+    try {
+      return Reflect.apply(emit, this, args)
+    } finally {
+      if (args[0] === 'exit') failAborted()
+    }
+  }
+}
+
+// Gives the capture up.
+function abort(cause) {
+  if (aborted) return
+  aborted = { cause }
+  if (isChild || saved || !writesArtifacts()) return
+  failAfterExitHandlers()
+  // Again, around what has wrapped it since, as signal-exit does to run its handlers last.
+  process.once('beforeExit', failAfterExitHandlers)
+  // A handler's process.exit() leaves `exit` at once, by this.
+  const { reallyExit } = process
+  process.reallyExit = function (code) {
+    failAborted()
+    return Reflect.apply(reallyExit, this, [Number(code) || process.exitCode])
+  }
+}
+
 function writeArtifacts() {
   try {
     if (aborted) return failAborted()
@@ -239,7 +268,7 @@ function initState(root) {
       isLoadingModule: () => loadingModule > 0,
       // Warned at once, as the read itself succeeds.
       markAborted: (err) => {
-        aborted ??= { cause: err }
+        abort(err)
         reportAborted('--fs: ', err)
       },
     })
