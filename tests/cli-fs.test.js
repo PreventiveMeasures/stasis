@@ -192,6 +192,12 @@ describe('stasis run --fs (spawned, concurrent)', { concurrency: CONCURRENCY }, 
   for (const [title, end, expected] of [
     ['fails a run that calls process.exit(0)', 'process.exit(0)', 1],
     ["keeps the program's own failing exit code", 'process.exit(3)', 3],
+    ['fails a run whose exit handler resets the exit code', "process.on('exit', () => { process.exitCode = 0 })", 1],
+    ['fails a run that exits by process.exit(0), its exit handler resetting the exit code', "process.on('exit', () => { process.exitCode = 0 })\nprocess.exit(0)", 1],
+    ['fails a run whose exit handler calls process.exit(0)', "process.on('exit', () => process.exit(0))", 1],
+    ['fails a run whose exit handler throws, after another resets the exit code', "process.on('exit', () => { process.exitCode = 0 })\nprocess.on('exit', () => { throw new Error('late') })", 1],
+    ['fails a run that resets the exit code after its exit handlers, as signal-exit can', "const { emit } = process\nprocess.emit = (...args) => { emit.apply(process, args); process.exitCode = 0 }", 1],
+    ['keeps the failing exit code an exit handler sets', "process.on('exit', () => { process.exitCode = 3 })", 3],
   ]) {
     test(`run --fs: an aborted capture ${title}`, withProject(async (t, tmp) => {
       writeTree(tmp, { ...DAT_READER, 'src/entry.js': `${DAT_READER['src/entry.js']}\n${end}\n` })
