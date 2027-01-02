@@ -43,6 +43,7 @@ const NM = { EXODUS_STASIS_LOCK: 'ignore', EXODUS_STASIS_SCOPE: 'node_modules' }
 const PKG = 'node_modules/fake-cjs-pkg'
 const removeModules = (dir) => rmSync(join(dir, 'node_modules'), { recursive: true })
 const NO_PACKAGE = /Can't resolve 'fake-cjs-pkg'/
+const LOADER = "module.exports = function (source) { return source.replace('42', JSON.stringify(`loaded${this.resourceQuery}`)) }\n"
 
 const loadTests = ({ capture, load, fails, inFixture, roundTrip, builtinsNotRedirected }) => {
   // For the web, webpack has no `fs`, and the build fails, where a redirected one would pass. The edge is one of a file
@@ -60,7 +61,7 @@ const loadTests = ({ capture, load, fails, inFixture, roundTrip, builtinsNotRedi
 
   test('node_modules scope bundle=load keeps the inline loader, the query and the replaced request of an import from src/', inFixture('nm', async (t, dir) => {
     writeTree(dir, {
-      'loader.cjs': "module.exports = function (source) { return source.replace('42', JSON.stringify(`loaded${this.resourceQuery}`)) }\n",
+      'loader.cjs': LOADER,
       'src/entry.js': "module.exports = [require('fake-cjs-pkg'), require('../loader.cjs!fake-cjs-pkg?q=1'), require('to-replace')]\n",
     })
     const env = { ...NM, STASIS_TEST_WEBPACK_REPLACE: JSON.stringify(['^to-replace$', 'fake-cjs-pkg?replaced']) }
@@ -115,6 +116,25 @@ const loadTests = ({ capture, load, fails, inFixture, roundTrip, builtinsNotRedi
     dropLock(dir)
     rmSync(join(dir, 'stasis.config.json')) // it has the scope
     t.assert.match(await roundTrip(t, dir), /exports\.x = 42/)
+  }))
+
+  test('full scope bundle=load keeps the inline loader and the query of an import', inFixture('nm', async (t, dir) => {
+    dropLock(dir)
+    rmSync(join(dir, 'stasis.config.json'))
+    writeTree(dir, {
+      '../loader.cjs': LOADER, // beside the clean dir too
+      'src/entry.js': "module.exports = [require('fake-cjs-pkg'), require('fake-cjs-pkg?q=0'), require('../../loader.cjs!fake-cjs-pkg?q=1')]\n",
+    })
+    t.assert.match(await roundTrip(t, dir), /exports\.x = "loaded\?q=1"/)
+  }))
+
+  test("full scope bundle=load fails on an inline loader in the project's root, which the bundle lacks", inFixture('nm', async (t, dir) => {
+    dropLock(dir)
+    rmSync(join(dir, 'stasis.config.json'))
+    writeTree(dir, { 'loader.cjs': LOADER, 'src/entry.js': "module.exports = require('../loader.cjs!fake-cjs-pkg')\n" })
+    t.assert.match(await capture(t, dir), /exports\.x = "loaded"/)
+    dropLock(dir)
+    await fails(t, dir, loadEnv(dir), /Can't resolve '\.\.\/loader\.cjs'/)
   }))
 }
 

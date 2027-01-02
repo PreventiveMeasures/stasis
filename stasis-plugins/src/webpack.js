@@ -42,7 +42,8 @@ export class StasisWebpack {
     else this.#applyCaptureMode(compiler)
   }
 
-  // KNOWN LIMITATION: a package.json the resolver reads that no family bundle carries fails closed.
+  // KNOWN LIMITATION: a package.json the resolver reads that no family bundle carries fails closed, as does, in full
+  // scope, a loader in the project's root.
   #applyLoadMode(compiler) {
     const { state } = this.#stasis
     const orig = compiler.inputFileSystem
@@ -95,14 +96,11 @@ export class StasisWebpack {
         const resolved = this.#stasis.attestedImport(issuer, request)
         if (resolved === undefined) return
         const target = fileURLToPath(resolved.url)
-        // The stat wrapper then reports it exists.
-        if (served(issuer)) {
-          data.request = target
-          return
-        }
         // node_modules scope: the project's own files, and what they import of each other, are the disk's, but a package
-        // they import is the bundle's, and need not be on disk. Their inline loaders and query apply to it as before.
-        if (!served(target)) return
+        // they import is the bundle's, and need not be on disk.
+        if (!served(issuer) && !served(target)) return
+        // The stat wrapper then reports it exists. The edge leads to the file alone: the request's inline loaders and
+        // query apply to it as they did at capture.
         const start = request.lastIndexOf('!') + 1
         const query = request.indexOf('?', start)
         data.request = `${request.slice(0, start)}${target}${query === -1 ? '' : request.slice(query)}`
