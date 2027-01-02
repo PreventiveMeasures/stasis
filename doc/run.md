@@ -12,7 +12,10 @@ Arguments after the options go to node as is. The exit code is the entry's, or
 128 plus the signal number if a signal killed it; but 1 where the entry's is 0
 and the run was to write a lockfile or a bundle but wrote none, as it had to
 refuse a file the program loaded or read and the program went on regardless
-(stderr says `capture aborted`, and why). The effective configuration is printed to stderr first.
+(stderr says `capture aborted`, and why). A file refused after they are written,
+in an `exit` handler of the program's own, fails the run alike, but what was
+written stays, without that file (stderr says it is incomplete): build it anew.
+The effective configuration is printed to stderr first.
 
 | Flag | Meaning |
 | - | - |
@@ -163,5 +166,11 @@ network and timers throw. Reads are allowed.
 Metro's transform workers, and those `worker_threads` workers load: each child
 sends the paths and edges it captured to the root process, which reads their
 content from disk. It takes effect with a writing `--lock` or `--bundle` mode.
+A file a child or a worker must refuse counts as one the root process refuses:
+the run writes nothing and [fails](#stasis-run). Not so in a child whose project
+root is neither within the run's nor above it: its files aren't this run's.
+
 Without it, what a child or a worker loads is not recorded, so a frozen run, or
-one under `--bundle=load`, refuses it.
+one under `--bundle=load`, refuses it. Nor does a file refused there stop the
+run from writing its own, or fail it: under `--fs`, stderr says that the file
+is not recorded.

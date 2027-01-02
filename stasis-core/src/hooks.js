@@ -11,7 +11,7 @@ import { State } from './state.js'
 import { excludedText } from './policy.js'
 import { installFsHooks } from './fs.js'
 import { inScope, sha512integrity, sourceBytes } from './state-util.js'
-import { GENERIC_FORMATS, MDX_FORMATS, NATIVE_BUILD_FORMATS, NODE_FORMATS, RESOURCE_FORMATS, SOURCE_LANGUAGE_FORMATS, STYLESHEET_FORMATS, WASM_EXT, erasedTypeScriptFormat, splitSuffix, upsert } from './util.js'
+import { GENERIC_FORMATS, MDX_FORMATS, NATIVE_BUILD_FORMATS, NODE_FORMATS, RESOURCE_FORMATS, SOURCE_LANGUAGE_FORMATS, STYLESHEET_FORMATS, WASM_EXT, erasedTypeScriptFormat, isPathWithin, splitSuffix, upsert } from './util.js'
 
 // Snapshot off the namespace so `--fs` can't redirect stasis's own capture/shard reads.
 const { mkdtempSync, opendirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = fs
@@ -147,24 +147,36 @@ function shardForwardingEnabled() {
   return state.config.childProcess && writesArtifacts()
 }
 
-function writeChildShard() {
-  if (!shardForwardingEnabled() || aborted) return
+const SHARD_EXT = '.json'
+// Of a child's refusal, which the root is to give the capture up for.
+const REFUSAL_EXT = '.refusal'
+
+// Whether the root is there to read it.
+function sendToRoot(text, ext) {
   const dir = process.env.EXODUS_STASIS_SHARD_DIR
   const keyB64 = process.env.EXODUS_STASIS_SHARD_KEY
-  if (!dir || !keyB64) return
+  if (!shardForwardingEnabled() || !dir || !keyB64) return false
   try {
     // Sign the exact string, never a re-stringify; temp + rename so the merge never reads half a shard.
-    const shard = state.shardSnapshot()
-    if (shard === lastShardWritten) return
     const privateKey = createPrivateKey({ key: Buffer.from(keyB64, 'base64'), format: 'der', type: 'pkcs8' })
     const pubId = createPublicKey(privateKey).export({ format: 'jwk' }).x
-    const signature = sign(null, Buffer.from(shard), privateKey).toString('base64url')
+    const signature = sign(null, Buffer.from(text), privateKey).toString('base64url')
     const unique = `${OWN_PID}-${randomBytes(6).toString('hex')}`
     const tmpPath = join(dir, `.${pubId}-${unique}.tmp`)
-    writeFileSync(tmpPath, JSON.stringify({ shard, signature }))
-    renameSync(tmpPath, join(dir, `${pubId}-${unique}.json`))
-    lastShardWritten = shard
-  } catch { /* best-effort: a child that can't snapshot/sign/write just doesn't contribute */ }
+    writeFileSync(tmpPath, JSON.stringify({ shard: text, signature }))
+    renameSync(tmpPath, join(dir, `${pubId}-${unique}${ext}`))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function writeChildShard() {
+  if (!shardForwardingEnabled() || aborted) return
+  try {
+    const shard = state.shardSnapshot()
+    if (shard !== lastShardWritten && sendToRoot(shard, SHARD_EXT)) lastShardWritten = shard
+  } catch { /* best-effort: a child that can't snapshot just doesn't contribute */ }
 }
 
 // So a hostile/runaway shard set can't OOM the root.
@@ -180,15 +192,25 @@ function mergeChildShards({ dir, publicKey, pubId }) {
   try {
     for (let dirent = handle.readSync(); dirent !== null; dirent = handle.readSync()) {
       const { name } = dirent
-      if (!name.startsWith(prefix) || !name.endsWith('.json')) continue
-      if (++count > MAX_SHARDS) break
+      const isRefusal = name.endsWith(REFUSAL_EXT)
+      if (!name.startsWith(prefix) || !(isRefusal || name.endsWith(SHARD_EXT))) continue
+      // No break: a refusal past the cap still counts.
+      if (!isRefusal && ++count > MAX_SHARDS) continue
       const path = join(dir, name)
       try {
         if (statSync(path).size > MAX_SHARD_BYTES) continue
         const { shard, signature } = JSON.parse(readFileSync(path, 'utf-8'))
         if (typeof shard !== 'string' || typeof signature !== 'string') continue
         if (!verify(null, Buffer.from(shard), publicKey, Buffer.from(signature, 'base64url'))) continue
-        state.mergeShard(shard)
+        if (!isRefusal) {
+          state.mergeShard(shard)
+          continue
+        }
+        const { root, message } = JSON.parse(shard)
+        // A child rooted in another project refused a file of that one's, which this run wouldn't record.
+        if (!isPathWithin(state.root, root) && !isPathWithin(root, state.root)) continue
+        abort(`in a child process or worker: ${message}`)
+        return
       } catch { /* a malformed/partial shard is skipped */ }
     }
   } finally {
@@ -198,17 +220,48 @@ function mergeChildShards({ dir, publicKey, pubId }) {
 
 const writesArtifacts = () => state.config.writeLockfile || state.config.writeBundle
 
-function reportAborted(label, cause) {
+const messageOf = (cause) => cause?.message ?? cause
+
+// Gives the capture up.
+function abort(cause, label = '') {
+  if (aborted) return
+  aborted = { cause, label }
+  // At once, not at exit: a worker may be terminated, and a child killed, before its own.
+  if (isChild) aborted.told = sendToRoot(JSON.stringify({ root: state.root, message: String(messageOf(cause)) }), REFUSAL_EXT)
+  if (isChild || !writesArtifacts()) return
+  failAfterExitHandlers()
+  // Again, around what has wrapped it since, as signal-exit does to run its handlers last.
+  process.once('beforeExit', failAfterExitHandlers)
+  // A handler's process.exit() leaves `exit` at once, by this.
+  const { reallyExit } = process
+  process.reallyExit = function (code) {
+    failAborted()
+    return Reflect.apply(reallyExit, this, [Number(code) || process.exitCode])
+  }
+  if (!saved) return
+  // In an exit handler that runs after writeArtifacts(). Said whatever the exit code: what was written is there.
+  reportAborted()
+  failAborted()
+}
+
+function abortOutcome() {
+  if (saved) return 'capture aborted after the bundle/lockfile was written, which is incomplete'
+  if (!isChild || aborted.told) return 'capture aborted, no bundle/lockfile will be written'
+  if (shardForwardingEnabled()) return 'capture aborted, but the run could not be told: its bundle/lockfile may be incomplete'
+  return 'not recorded, as nothing a child process or worker loads or reads is without --child-process'
+}
+
+function reportAborted() {
   if (abortReported) return
   abortReported = true
-  console.warn(`[stasis] ${label}capture aborted, no bundle/lockfile will be written -- ${cause?.message ?? cause}`)
+  console.warn(`[stasis] ${aborted.label}${abortOutcome()} -- ${messageOf(aborted.cause)}`)
 }
 
 // Else a run asked for an artifact it didn't write would pass. A failure of the program's own keeps its exit code, read
 // off process, as a preload's handler (--mock's) may have changed the one `exit` was emitted with.
 function failAborted() {
   if (!writesArtifacts() || Number(process.exitCode)) return
-  reportAborted('', aborted.cause)
+  reportAborted()
   process.exitCode = 1
 }
 
@@ -225,26 +278,10 @@ function failAfterExitHandlers() {
   }
 }
 
-// Gives the capture up.
-function abort(cause) {
-  if (aborted) return
-  aborted = { cause }
-  if (isChild || saved || !writesArtifacts()) return
-  failAfterExitHandlers()
-  // Again, around what has wrapped it since, as signal-exit does to run its handlers last.
-  process.once('beforeExit', failAfterExitHandlers)
-  // A handler's process.exit() leaves `exit` at once, by this.
-  const { reallyExit } = process
-  process.reallyExit = function (code) {
-    failAborted()
-    return Reflect.apply(reallyExit, this, [Number(code) || process.exitCode])
-  }
-}
-
 function writeArtifacts() {
   try {
+    if (!aborted && shardChannel) mergeChildShards(shardChannel)
     if (aborted) return failAborted()
-    if (shardChannel) mergeChildShards(shardChannel)
     // In every mode: write() also VERIFIES in read-only frozen modes.
     state.write()
     // A read-only run persists nothing, so a later first load (another exit handler's) is still attested.
@@ -268,8 +305,8 @@ function initState(root) {
       isLoadingModule: () => loadingModule > 0,
       // Warned at once, as the read itself succeeds.
       markAborted: (err) => {
-        abort(err)
-        reportAborted('--fs: ', err)
+        abort(err, '--fs: ')
+        reportAborted()
       },
     })
   }
@@ -363,7 +400,7 @@ function load(url, context, nextLoad) {
   entryUnseen = false
   if (!state) initStateFromPackage(url)
 
-  assert.equal(saved, false)
+  recording(() => assert.equal(saved, false, `can't record '${url}': the bundle/lockfile is already written`))
   addLoaded(url, source, format, isEntry)
 
   return result

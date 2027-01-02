@@ -843,6 +843,16 @@ describe('stasis run CLI (spawned, concurrent)', { concurrency: CONCURRENCY }, (
     t.assert.deepStrictEqual(shardDirs(), [], 'shard dir removed even after an aborted run')
   }))
 
+  test('run --child-process: an import refused in a forked child, and caught there, fails the run, which writes nothing', withCopy(forkShardFixture, async (t, tmp) => {
+    writeTree(tmp, {
+      'stasis.config.json': { scope: 'full', disallowedPaths: ['src/childdep.js'] },
+      'src/worker.js': "try { await import('./childdep.js') } catch (err) { console.log('caught', err.message) }\nprocess.exit(0)\n",
+    })
+    const { stdout } = await fails(t, tmp, 'run --lock=add --child-process src/entry.js', /\[stasis\] capture aborted, no bundle\/lockfile will be written -- in a child process or worker: .*disallowedPaths refuses src\/childdep\.js/)
+    t.assert.match(stdout, /caught .*disallowedPaths refuses/)
+    t.assert.ok(!existsSync(join(tmp, 'stasis.lock.json')))
+  }))
+
   test('run --child-process: a worker pool (2 forks) -- both contribute without conflict on shared modules', withCopy(forkShardFixture, async (t, tmp) => {
     const { stdout, lock } = await captureChild(t, tmp, { WORKER_COUNT: '2' })
     t.assert.equal(stdout.match(/WORKER extra=child-only-dep/g)?.length, 2, 'both forked workers ran')

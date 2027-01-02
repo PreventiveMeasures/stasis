@@ -207,6 +207,88 @@ describe('stasis run --fs (spawned, concurrent)', { concurrency: CONCURRENCY }, 
     }))
   }
 
+  // thing.dat, which the capture must refuse, is read by reader.js, in a process or a thread that isn't the root's.
+  const READER = { 'src/thing.dat': DAT_READER['src/thing.dat'], 'src/reader.js': DAT_READER['src/entry.js'] }
+  const WORKER = `
+    import { Worker } from 'node:worker_threads'
+    const child = new Worker(new URL('./reader.js', import.meta.url))
+  `
+  const FORK = `
+    import { fork } from 'node:child_process'
+    const child = fork(new URL('./reader.js', import.meta.url))
+  `
+  const FORWARDED = ['--fs=sync', '--child-process']
+  const wrote = (cwd) => ['snapshot.br', 'stasis.lock.json'].filter((name) => existsSync(join(cwd, name)))
+  const BOTH = ['snapshot.br', 'stasis.lock.json']
+
+  for (const [where, entry] of [['a worker', WORKER], ['a forked child', FORK]]) {
+    test(`run --fs --child-process: a read refused in ${where} aborts the capture and fails the run`, withProject(async (t, tmp) => {
+      writeTree(tmp, { ...READER, 'src/entry.js': entry })
+      const { status, stdout, stderr } = await capture(t, tmp, { flags: FORWARDED, fails: true })
+      t.assert.equal(status, 1)
+      t.assert.equal(stdout, 'dat:PAYLOAD\n')
+      t.assert.deepStrictEqual(wrote(tmp), [])
+      t.assert.match(stderr, /--fs: capture aborted, no bundle\/lockfile will be written/)
+      t.assert.match(stderr, /will be written -- in a child process or worker: addFsFile: .*thing\.dat/)
+    }))
+
+    test(`run --fs: without --child-process, a read refused in ${where} is said not to be recorded, and the run passes`, withProject(async (t, tmp) => {
+      writeTree(tmp, { ...READER, 'src/entry.js': entry })
+      const { stdout, stderr } = await capture(t, tmp)
+      t.assert.equal(stdout, 'dat:PAYLOAD\n')
+      t.assert.deepStrictEqual(wrote(tmp), BOTH)
+      t.assert.deepStrictEqual(captured(bundleOf(tmp)), { formats: {}, files: {} })
+      t.assert.match(stderr, /--fs: not recorded, .* without --child-process -- addFsFile: .*thing\.dat/)
+      t.assert.doesNotMatch(stderr, /capture aborted/)
+    }))
+  }
+
+  for (const [title, entry] of [
+    // Neither runs an exit handler of its own.
+    ['a worker then terminated', `${WORKER}\nchild.on('message', () => child.terminate())`],
+    ['a child then killed', `${FORK}\nchild.on('message', () => child.kill('SIGKILL'))`],
+  ]) {
+    test(`run --fs --child-process: a read refused in ${title} still fails the run`, withProject(async (t, tmp) => {
+      const tell = `
+        import { parentPort } from 'node:worker_threads'
+        if (parentPort) parentPort.postMessage('read')
+        else process.send('read')
+        setInterval(() => {}, 1000)
+      `
+      writeTree(tmp, { ...READER, 'src/reader.js': `${READER['src/reader.js']}\n${tell}`, 'src/entry.js': entry })
+      t.assert.equal((await capture(t, tmp, { flags: FORWARDED, fails: true })).status, 1)
+      t.assert.deepStrictEqual(wrote(tmp), [])
+    }))
+  }
+
+  test("run --fs --child-process: a read refused in a child of another project is not the run's", withTmp(async (t, tmp) => {
+    const [app, other] = [join(tmp, 'app'), join(tmp, 'other')]
+    cpSync(fixture, app, { recursive: true })
+    writeTree(other, { ...READER, 'package.json': { name: 'other', version: '0.0.0', type: 'module' } })
+    writeTree(app, { 'src/entry.js': "import { fork } from 'node:child_process'\nfork(new URL('../../other/src/reader.js', import.meta.url))\n" })
+    const { stdout } = await capture(t, app, { flags: FORWARDED })
+    t.assert.equal(stdout, 'dat:PAYLOAD\n')
+    t.assert.deepStrictEqual(wrote(app), BOTH)
+  }))
+
+  const LATE = {
+    'a read': "import { readFileSync } from 'node:fs'\nprocess.on('exit', () => { readFileSync('src/thing.dat') })",
+    'an import the program catches': "import { createRequire } from 'node:module'\nconst require = createRequire(import.meta.url)\nprocess.on('exit', () => { try { require('./late.cjs') } catch {} })",
+  }
+  for (const [what, entry] of Object.entries(LATE)) {
+    for (const [flags, code, expected] of [[['--fs=sync'], 0, 1], [FORWARDED, 0, 1], [['--fs=sync'], 3, 3]]) {
+      test(`run ${flags.join(' ')}: ${what} refused in an exit handler, once the artifacts are written, fails a run exiting ${code}`, withProject(async (t, tmp) => {
+        writeTree(tmp, { 'src/thing.dat': 'PAYLOAD', 'src/late.cjs': 'module.exports = 1\n', 'src/entry.js': `${entry}\nprocess.exitCode = ${code}\n` })
+        const { status, stderr } = await capture(t, tmp, { flags, fails: true })
+        t.assert.equal(status, expected)
+        t.assert.deepStrictEqual(wrote(tmp), BOTH)
+        t.assert.deepStrictEqual(captured(bundleOf(tmp)).files, {})
+        t.assert.match(stderr, /capture aborted after the bundle\/lockfile was written, which is incomplete -- .*(?:thing\.dat|late\.cjs)/)
+        t.assert.doesNotMatch(stderr, /will be written/)
+      }))
+    }
+  }
+
   test('run --fs --mock: an aborted capture fails a run left on an unsettled await, which --mock exits 0', withProject(async (t, tmp) => {
     writeTree(tmp, { ...DAT_READER, 'stasis.config.json': { scope: 'full' }, 'src/entry.js': `${DAT_READER['src/entry.js']}\nawait new Promise(() => {})\n` })
     t.assert.equal((await capture(t, tmp, { flags: ['--fs=sync', '--mock'], fails: true })).status, 1)

@@ -1487,7 +1487,11 @@ into the bundle (`--bundle=add|replace`) and served back (`--bundle=load`, with
 the same `--fs`). An uncaptured read falls through to disk. A read the capture
 must refuse (an undeclared resource, a disallowed path, a file whose bytes
 changed since) succeeds, with a warning, but the run writes nothing and exits 1,
-or with the program's own exit code if that is not 0.
+or with the program's own exit code if that is not 0. A read in a child process
+or a worker counts only with
+[`--child-process`](run.md#child-processes---child-process); one in an `exit`
+handler that runs after the bundle is written fails the run, but
+[leaves the bundle](run.md#stasis-run), without the file.
 
 | Patched call (sync forms) | Captured as | Load behavior |
 | --- | --- | --- |
